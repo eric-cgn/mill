@@ -153,3 +153,7 @@ binary or disk image.
 
 The splash screen is George A. Harker's drawing of Don Quixote and the windmills, from James
 Baldwin's *Stories of Don Quixote* (1910), in the public domain (see `art/README`).
+
+The MIT License covers Mill's code. It doesn't cover the name Mill, its icons or its branding, and
+OneInAMillion Software keeps all rights to those. If you fork Mill, give it a new name and icon. You
+can (and are encouraged to) say it's based on Mill.
