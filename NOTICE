@@ -1,8 +1,8 @@
 Mill is under the MIT License, in LICENSE beside this file, except as noted here.
 
 The MIT License doesn't cover the name Mill, its icons or its branding. OneInAMillion Software
-reserves all rights to them. If you fork Mill, give it a new name and icon. You can say it's based
-on Mill.
+reserves all rights to them. If you fork Mill, give it a new name and icon. You can (and are
+encouraged to) say it's based on Mill.
 
 tools/systemdisk/ is licensed separately, under the GNU Lesser General Public License,
 version 2.1 or (at your option) any later version. Its license is in tools/systemdisk/LICENSE.
