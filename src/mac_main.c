@@ -6066,7 +6066,7 @@ static void skipped_alert(void)
 int mill_run(WindowPtr splash)
 {
     EventRecord ev;
-    Boolean reached, welcome;
+    Boolean welcome;
 
     sys_init();  /* System 6 or 7: which calls to use */
     mem_init();
@@ -6081,12 +6081,11 @@ int mill_run(WindowPtr splash)
     plugins_init();
     settings_migrate();
     fonts_choose();
-    /* the connection check, when it's on (not without MacTCP: the first page says so).
+    /* Connect at launch, when it's on (not without MacTCP: the first page says so).
        Only it opens MacTCP at launch; else the first page that needs it does. */
-    reached = true;
     if (!strcmp(setting("net_check", "yes"), "yes")) {
         if (splash_say) splash_say("MacTCP");
-        if (net_open() == noErr) reached = net_check();
+        if (net_open() == noErr) net_check();
     }
     net_status = net_progress;
     splash_say = NULL;      /* it's in the splash's segment, which goes below */
@@ -6099,7 +6098,6 @@ int mill_run(WindowPtr splash)
     memreport_snapshot("the window is up, before the first page", true);
 #endif
 
-    if (!reached) fail_alert("The Internet wasn\325t reachable. If that\325s expected, turn off Connection check from the Settings page.");
     /* the welcome page while that setting is on, until it loads without an error; else the
        home page. One that fails shows Mill's error page, as any page would. */
     welcome = !strcmp(setting("welcome", "yes"), "yes");
