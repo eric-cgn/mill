@@ -118,8 +118,8 @@ It goes on the disk unchanged. It adds about 48K. Config PPP reserves 128K of sy
 so on a 1 MB Plus Mill gets about 30K less memory than with the Network Edition. Choose PPP
 in MacTCP, and set up the modem and number in Config PPP.
 
-Mill opens MacTCP only when it needs the network, so it doesn't dial when it starts, unless
-Connection check is turned on from the Settings page.
+Connect at launch, on the Settings page, makes Mill dial as it starts. With it turned off,
+Mill opens MacTCP only when a page first needs the network.
 
 ### MacTCP
 

@@ -13,9 +13,9 @@ extern short net_ipp;       /* the .IPP driver */
 extern Handle net_dnr;      /* the resolver's code */
 void net_shutdown(void);
 OSErr net_resolve(const char *host, ip_addr *addr);
-/* At startup, when Settings asks: whether the name to look up is found, saying
-   "Connection check" on the splash (mac_init.c) */
-Boolean net_check(void);
+/* At startup, when Settings asks: looks a name up so that a modem dials or the network
+   comes up while the splash says "Connecting" (mac_init.c) */
+void net_check(void);
 
 /* Progress, for the status line ("Looking up host...", "Connecting..."); may be NULL */
 extern void (*net_status)(const char *msg);

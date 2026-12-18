@@ -57,6 +57,7 @@ typedef struct {
     short aw, ah;       /* WIDTH and HEIGHT from the page, -1 when not given */
     char state;         /* PIC_WAITING, PIC_SHOWN, PIC_FAILED */
     Boolean owned;      /* its bits are its own, not the picture memory's */
+    Boolean unplaced;   /* shown, but the page hasn't made room for it yet: it gave no size */
     Bitmap1 bm;
 } Pic;
 enum { PIC_WAITING, PIC_SHOWN, PIC_FAILED };
@@ -99,6 +100,7 @@ typedef struct Browser {
     Rect focus_clip;            /* and where */
     unsigned long refresh_at;   /* client pull: the TickCount to load again at, 0 for none */
     char refresh_url[300];      /* ...the address to load, "" for this page */
+    Boolean relayout_due;       /* pictures came that need room, after a click stopped them */
 } Browser;
 
 static Browser *browsers;       /* every window, front or not */
@@ -920,6 +922,7 @@ static Boolean kept_add(const char *url, short aw, short ah, const Bitmap1 *bm)
 static void pics_free(void)
 {
     short i;
+    br->relayout_due = false;
     for (i = 0; i < br->npics; i++) {
         Pic *p = &br->pics[i];
         Kept *k;
@@ -1411,7 +1414,7 @@ static void draw_picture(const Run *r, short top)
         PenNormal();
         InsetRect(&in, r->face, r->face);
     }
-    if (p && p->state == PIC_SHOWN) {
+    if (p && p->state == PIC_SHOWN && !p->unplaced) {
         BitMap bm;
         bm.rowBytes = p->bm.row_bytes;
         SetRect(&bm.bounds, 0, 0, p->bm.w, p->bm.h);
@@ -1730,6 +1733,7 @@ static int relayout(void)
     }
     qd_m.progress = NULL;
     br->have_page = true;
+    for (i = 0; i < br->npics; i++) br->pics[i].unplaced = false;   /* each has its room now */
     /* the page's width: its widest run or frame, and the margin to its right */
     br->page_w = 0;
     for (i = 0; i < br->lay.nruns; i++) if (br->lay.runs[i].x + br->lay.runs[i].width > br->page_w) br->page_w = br->lay.runs[i].x + br->lay.runs[i].width;
@@ -2187,6 +2191,8 @@ static Boolean response_buffer(Response *r)
 static char activity[40];   /* what's loading, ahead of the network's progress */
 static Boolean stopped;
 static Boolean ran_out;     /* memory ran out while loading, which stopped it */
+static Boolean scroll_while_loading;   /* load_images: the page scrolls while its pictures load */
+static Boolean click_stopped;          /* ...and a click that leaves the page stopped them */
 
 /* Out of memory: loading stops, as if the person had pressed Stop, and what's loaded
    so far stays; out_of_memory_alert says so once it's over */
@@ -2214,20 +2220,64 @@ static void progress(const char *msg)
     else set_status(msg);
 }
 
+static pascal void scroll_action(ControlHandle c, short part);
+static Boolean leaves_page(Point p, const EventRecord *ev);
+
+/* A click in a scroll bar: the thumb is dragged, or the page moves while an arrow or the
+   gray is held */
+static void track_scroll(ControlHandle c, short part, Point p)
+{
+    if (part == inThumb) {
+        TrackControl(c, p, NULL);
+        if (c == br->hscroll) scroll_x_to(GetControlValue(c));
+        else scroll_to((long)GetControlValue(c) * br->scroll_scale);
+    } else {
+        TrackControl(c, p, (ControlActionUPP)scroll_action);
+    }
+}
+
+/* Page Up, Page Down, Home, End, and the up and down arrows move the page, except that the
+   arrows move the insertion point in a text area. In full screen, with no field to type in,
+   the left and right arrows and Space move it too. Returns whether c moved the page. */
+static Boolean scroll_key(char c, short modifiers)
+{
+    long page = (br->view_r.bottom - br->view_r.top) * 2 / 3;    /* as a click in the scroll bar's gray */
+    Boolean in_area = br->focus >= 0 && br->forms.fields[br->focus].type == FIELD_TEXTAREA;
+    switch (c) {
+    case 0x0B: scroll_to(br->scroll_y - page); return true;   /* page up */
+    case 0x0C: scroll_to(br->scroll_y + page); return true;   /* page down */
+    case 0x01: scroll_to(0); return true;                 /* home */
+    case 0x04: scroll_to(max_scroll()); return true;      /* end */
+    case 0x1E: if (!in_area) { scroll_to(br->scroll_y - 16); return true; } break;  /* up arrow */
+    case 0x1F: if (!in_area) { scroll_to(br->scroll_y + 16); return true; } break;  /* down arrow */
+    }
+    if (br == full && br->focus < 0) {
+        if (c == 0x1C) { scroll_x_to(br->scroll_x - 16); return true; }     /* left arrow */
+        if (c == 0x1D) { scroll_x_to(br->scroll_x + 16); return true; }     /* right arrow */
+        if (c == ' ') { scroll_to(br->scroll_y + ((modifiers & shiftKey) ? -page : page)); return true; }
+    }
+    return false;
+}
+
 /* Command-period or Escape (Clear, on the Plus's keypad) stops loading, and so does a
-   click on the stop sign, and running out of memory */
+   click on the stop sign, and running out of memory. While a page's pictures load, the
+   page scrolls, and a click that leaves the page (a link, an area of an image map, Back,
+   or Forward) stops them. That click stays in the queue, and the main loop handles it
+   once loading is over, on the page as it was when it was clicked. */
 static Boolean stop_asked(void)
 {
     EventRecord e;
+    GrafPtr old;
     /* other windows uncovered meanwhile are drawn; only this one loads */
     while (GetNextEvent(updateMask, &e)) update_window((WindowPtr)e.message);
     if (!stopped && memory_short()) out_of_memory();
+    GetPort(&old);
     if (!stopped && EventAvail(mDownMask, &e)) {
         WindowPtr w;
         if (FindWindow(e.where, &w) == inContent && w == br->win) {
-            GrafPtr old;
             Point p = e.where;
-            GetPort(&old);
+            ControlHandle c;
+            short part;
             SetPort(br->win);
             GlobalToLocal(&p);
             if (PtInRect(p, &br->reload_r)) {
@@ -2236,17 +2286,27 @@ static Boolean stop_asked(void)
                 while (StillDown()) {}
                 InvertRect(&br->reload_r);
                 stopped = true;
+            } else if (scroll_while_loading && w == FrontWindow()) {
+                if ((part = FindControl(p, w, &c))) {
+                    GetNextEvent(mDownMask, &e);
+                    track_scroll(c, part, p);
+                } else if (leaves_page(p, &e)) {
+                    stopped = click_stopped = true;
+                }
             }
-            SetPort(old);
         }
     }
-    if (!stopped && EventAvail(keyDownMask, &e)) {
+    if (!stopped && EventAvail(keyDownMask | autoKeyMask, &e)) {
         char c = e.message & charCodeMask;
         if ((c == '.' && (e.modifiers & cmdKey)) || c == 27) {
-            GetNextEvent(keyDownMask, &e);
+            GetNextEvent(keyDownMask | autoKeyMask, &e);
             stopped = true;
+        } else if (scroll_while_loading && br->win == FrontWindow() && !(e.modifiers & cmdKey)) {
+            SetPort(br->win);
+            if (scroll_key(c, e.modifiers)) GetNextEvent(keyDownMask | autoKeyMask, &e);
         }
     }
+    SetPort(old);
     return stopped;
 }
 
@@ -3548,6 +3608,21 @@ static int decode_image(Pic *p, Response *resp, long body)
 #define PICTURE_ROOM (32L * 1024)
 #define PICTURE_BUFFER (16L * 1024)  /* a picture's reply: headers, and icons kept whole */
 
+/* Pictures came whose size the page didn't give: the page is laid out again to make room
+   for them. Returns false if memory ran out doing it. */
+static Boolean room_for_pictures(void)
+{
+    Boolean ok = true;
+    br->relayout_due = false;
+    if (!br->have_page) return true;
+    if (relayout() == -1) ok = false;
+    if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
+    update_scroll();
+    SetPort(br->win);
+    draw_view();
+    return ok;
+}
+
 static Boolean wanted(const Pic *p, short which, short i)
 {
     if (p->state != PIC_WAITING) return false;
@@ -3563,6 +3638,8 @@ static void load_images(Response *resp, short which)
     short i, waiting = 0, n = 0;
     Boolean resized = false;
     for (i = 0; i < br->npics; i++) if (wanted(&br->pics[i], which, i)) waiting++;
+    scroll_while_loading = true;
+    click_stopped = false;
     for (i = 0; i < br->npics && !stop_asked(); i++) {
         Pic *p = &br->pics[i];
         char target[300];
@@ -3576,7 +3653,7 @@ static void load_images(Response *resp, short which)
             p->state = PIC_SHOWN;
             keep->used = page_number;
             keep->users++;
-            if (p->aw < 0 || p->ah < 0) resized = true;
+            if (p->aw < 0 || p->ah < 0) p->unplaced = resized = true;
             else { SetPort(br->win); draw_page(i); }
             continue;
         }
@@ -3606,8 +3683,10 @@ static void load_images(Response *resp, short which)
             if (err == memFullErr) out_of_memory();
             if (resp->run) {
                 if (!stopped) progress("Drawing\311");     /* the rest is decoded and drawn */
+                /* a stopped picture isn't kept, so it isn't finished either: that's the
+                   dithering, which takes a large picture seconds on a Plus */
                 got = format_end(resp->run, stopped ? millCutStop : resp->failed ? millCutBroken :
-                                 resp->closed ? millCutClosed : 0, &p->bm, NULL);
+                                 resp->closed ? millCutClosed : 0, stopped ? NULL : &p->bm, NULL);
                 resp->run = NULL;
                 if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { image_free(&p->bm); got = -1; }
                 if (got == IMAGE_NO_MEMORY) out_of_memory();
@@ -3625,16 +3704,16 @@ static void load_images(Response *resp, short which)
         }
         p->state = PIC_SHOWN;
         p->owned = !kept_add(p->url, p->aw, p->ah, &p->bm);
-        if (p->aw < 0 || p->ah < 0) resized = true;  /* the page has to make room for it */
+        if (p->aw < 0 || p->ah < 0) p->unplaced = resized = true;  /* the page has to make room for it */
         else { SetPort(br->win); draw_page(i); }
     }
+    scroll_while_loading = false;
     activity[0] = 0;
     if (resized) {
-        if (relayout() == -1) out_of_memory();
-        if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
-        update_scroll();
-        SetPort(br->win);
-        draw_view();
+        /* a click that stopped the pictures is aimed at the page as it is now: the main
+           loop makes room for them after that click, if it didn't leave the page */
+        if (click_stopped) br->relayout_due = true;
+        else if (!room_for_pictures()) out_of_memory();
     }
     if (stopped) set_status("Stopped.");
 }
@@ -4641,6 +4720,19 @@ static void copy_sel(void)
     free(buf);
 }
 
+/* Whether a click at p leaves the page, as page_click would handle it: a link, or an area
+   of an image map; or Back or Forward, when there's a page to go to */
+static Boolean leaves_page(Point p, const EventRecord *ev)
+{
+    const Run *r;
+    char target[300];
+    if (br != full && PtInRect(p, &br->back_r)) return br->hist_pos > 0;
+    if (br != full && PtInRect(p, &br->fwd_r)) return br->hist_pos < br->hist_len - 1;
+    if ((ev->modifiers & ControlKey) || !(r = run_at(p))) return false;  /* Control: the context menu */
+    if (waiting_image_at(p)) return r->link != 0;
+    return map_target(p, r, target, sizeof target) > 0 || link_at(p) != NULL;
+}
+
 /* A click on the page: a link opens and an image waiting to load loads, when the button
    comes up over it; held down, or with Control, it's the menu */
 static void page_click(Point p, EventRecord *ev)
@@ -4650,7 +4742,7 @@ static void page_click(Point p, EventRecord *ev)
     if (!(ev->modifiers & ControlKey)) {
         long *dbl = (long *)0x2F0;     /* DoubleTime: GetDblTime is this low-memory read */
         unsigned long hold, start = ev->when;
-        Boolean moved = false;
+        Boolean moved = false, late = TickCount() - ev->when > 6 && !StillDown();
         __asm__("" : "+a"(dbl));       /* hidden from GCC, which flags a fixed address */
         hold = *dbl > HOLD ? *dbl : HOLD;
         if (TickCount() - start > 6) start = TickCount();  /* a press that waited: from now */
@@ -4662,7 +4754,10 @@ static void page_click(Point p, EventRecord *ev)
         if (moved) { drag_select(p); return; }
         if (!StillDown()) {
             page_focus();
-            GetMouse(&now);
+            /* a click that waited until the button was up (loading kept it in the queue)
+               counts where it was made */
+            if (late) now = p;
+            else GetMouse(&now);
             if (r && run_at(now) == r) {
                 char target[300];
                 int m;
@@ -5585,6 +5680,21 @@ static void zoom_by(int dir)
     if (failed) out_of_memory_alert("it shows only part of this page.");
 }
 
+/* After the click that stopped a page's pictures: room for those that came, in any window
+   whose page that click didn't replace. The main loop calls this when no click is queued. */
+static void relayouts_due(void)
+{
+    Browser *x, *was = br;
+    Boolean failed = false;
+    for (x = browsers; x; x = x->next) {
+        if (!x->relayout_due) continue;
+        use(x);
+        if (!room_for_pictures()) failed = true;
+    }
+    use(was);
+    if (failed) out_of_memory_alert("it shows only part of this page.");
+}
+
 static void resized(void)
 {
     Rect t;
@@ -5787,15 +5897,8 @@ static void do_mouse(EventRecord *ev)
         ControlHandle c;
         short cpart;
         GlobalToLocal(&p);
-        if ((cpart = FindControl(p, w, &c))) {
-            if (cpart == inThumb) {
-                TrackControl(c, p, NULL);
-                if (c == br->hscroll) scroll_x_to(GetControlValue(c));
-                else scroll_to((long)GetControlValue(c) * br->scroll_scale);
-            } else {
-                TrackControl(c, p, (ControlActionUPP)scroll_action);
-            }
-        } else if (PtInRect(p, &br->back_r)) { if (br->hist_pos > 0 && press(&br->back_r)) go_history(-1); }
+        if ((cpart = FindControl(p, w, &c))) track_scroll(c, cpart, p);
+        else if (PtInRect(p, &br->back_r)) { if (br->hist_pos > 0 && press(&br->back_r)) go_history(-1); }
         else if (PtInRect(p, &br->fwd_r)) { if (br->hist_pos < br->hist_len - 1 && press(&br->fwd_r)) go_history(1); }
         else if (PtInRect(p, &br->reload_r)) { if (br->hist_pos >= 0 && press(&br->reload_r)) reload(); }
         else if (PtInRect(p, &(*br->url_te)->viewRect)) { blur(); te_click(p, (ev->modifiers & shiftKey) != 0, br->url_te); }
@@ -5809,7 +5912,6 @@ static void do_mouse(EventRecord *ev)
 static void do_key(EventRecord *ev)
 {
     char c = ev->message & charCodeMask;
-    long page;
     Boolean in_area;
     if (br && br->refresh_at && (c == 27 || (c == '.' && (ev->modifiers & cmdKey)))) {
         /* Stop, with nothing loading: a refresh asked for is off */
@@ -5831,26 +5933,12 @@ static void do_key(EventRecord *ev)
     if (!br) return;
     /* Escape leaves full screen; one pressed while loading stopped it (stop_asked) */
     if (c == 0x1B && br == full) { if (ev->when > loaded_tick) full_screen(false); return; }
-    page = (br->view_r.bottom - br->view_r.top) * 2 / 3;    /* as a click in the scroll bar's gray */
     in_area = br->focus >= 0 && br->forms.fields[br->focus].type == FIELD_TEXTAREA;
     /* control characters TextEdit would draw as boxes: Escape, Clear, forward delete... */
     if (((unsigned char)c < ' ' && !strchr("\b\t\r\003\001\004\013\014\034\035\036\037", c)) || c == 0x7F) return;
     if (c == '\t' && br->forms.n) { next_field((ev->modifiers & shiftKey) ? -1 : 1); return; }
-    switch (c) {
-    case 0x0B: scroll_to(br->scroll_y - page); return;   /* page up */
-    case 0x0C: scroll_to(br->scroll_y + page); return;   /* page down */
-    case 0x01: scroll_to(0); return;                 /* home */
-    case 0x04: scroll_to(max_scroll()); return;      /* end */
-    case 0x1E: if (!in_area) { scroll_to(br->scroll_y - 16); return; } break;  /* up arrow */
-    case 0x1F: if (!in_area) { scroll_to(br->scroll_y + 16); return; } break;  /* down arrow */
-    }
-    if (br == full && br->focus < 0) {
-        /* the address isn't there to type in: keys move the page */
-        if (c == 0x1C) scroll_x_to(br->scroll_x - 16);      /* left arrow */
-        if (c == 0x1D) scroll_x_to(br->scroll_x + 16);      /* right arrow */
-        if (c == ' ') scroll_to(br->scroll_y + ((ev->modifiers & shiftKey) ? -page : page));
-        return;
-    }
+    if (scroll_key(c, ev->modifiers)) return;
+    if (br == full && br->focus < 0) return;    /* the address isn't there to type in */
     if (br->focus >= 0) {
         if ((c == '\r' && !in_area) || c == 3) { submit(br->forms.fields[br->focus].form, -1, 0, 0); return; }
         type_in_field(c, ev);
@@ -5978,7 +6066,7 @@ static void skipped_alert(void)
 int mill_run(WindowPtr splash)
 {
     EventRecord ev;
-    Boolean reached, welcome;
+    Boolean welcome;
 
     sys_init();  /* System 6 or 7: which calls to use */
     mem_init();
@@ -5993,12 +6081,11 @@ int mill_run(WindowPtr splash)
     plugins_init();
     settings_migrate();
     fonts_choose();
-    /* the connection check, when it's on (not without MacTCP: the first page says so).
+    /* Connect at launch, when it's on (not without MacTCP: the first page says so).
        Only it opens MacTCP at launch; else the first page that needs it does. */
-    reached = true;
     if (!strcmp(setting("net_check", "yes"), "yes")) {
         if (splash_say) splash_say("MacTCP");
-        if (net_open() == noErr) reached = net_check();
+        if (net_open() == noErr) net_check();
     }
     net_status = net_progress;
     splash_say = NULL;      /* it's in the splash's segment, which goes below */
@@ -6011,7 +6098,6 @@ int mill_run(WindowPtr splash)
     memreport_snapshot("the window is up, before the first page", true);
 #endif
 
-    if (!reached) fail_alert("The Internet wasn\325t reachable. If that\325s expected, turn off Connection check from the Settings page.");
     /* the welcome page while that setting is on, until it loads without an error; else the
        home page. One that fails shows Mill's error page, as any page would. */
     welcome = !strcmp(setting("welcome", "yes"), "yes");
@@ -6025,6 +6111,9 @@ int mill_run(WindowPtr splash)
     skipped_alert();
 
     while (!quitting) {
+        EventRecord down;
+        /* pictures a click stopped get their room once that click is out of the queue */
+        if (!EventAvail(mDownMask, &down)) relayouts_due();
         use(front());
         if (br && br->focus >= 0 && br->focus_shown && br->forms.fields[br->focus].type != FIELD_PASSWORD) {
             RgnHandle save = clip_to(&br->focus_clip);

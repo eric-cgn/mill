@@ -899,10 +899,10 @@ static void config(Out *o, const Url *u, const char *body, long len)
              "<TR><TD VALIGN=TOP WIDTH=110><B>Add upload file extension</B><TD><INPUT TYPE=checkbox NAME=upload_ext VALUE=yes");
     if (strcmp(setting("upload_ext", "yes"), "no")) out_s(o, " CHECKED");
     out_s(o, "> Automatically appends .bin or .hqx if uploading a file as MacBinary or BinHex"
-             "<TR><TD VALIGN=TOP WIDTH=110><B>Connection check</B><TD><INPUT TYPE=checkbox NAME=net_check VALUE=yes");
+             "<TR><TD VALIGN=TOP WIDTH=110><B>Connect at launch</B><TD><INPUT TYPE=checkbox NAME=net_check VALUE=yes");
     if (!strcmp(setting("net_check", "yes"), "yes")) out_s(o, " CHECKED");
-    out_s(o, "> Warns at launch if connection check hostname does not resolve."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>Connection check hostname</B><TD><INPUT NAME=check_host SIZE=36 VALUE=\"");
+    out_s(o, "> Looks up the hostname below at launch, so a modem dials before the first page."
+             "<TR><TD VALIGN=TOP WIDTH=110><B>Hostname to look up</B><TD><INPUT NAME=check_host SIZE=36 VALUE=\"");
     out_text(o, setting("check_host", MILL_DEFAULT_CHECK));
     out_s(o, "\"><TR><TD VALIGN=TOP WIDTH=110><B>Show welcome</B><TD><INPUT TYPE=checkbox NAME=welcome VALUE=yes");
     if (!strcmp(setting("welcome", "yes"), "yes")) out_s(o, " CHECKED");
