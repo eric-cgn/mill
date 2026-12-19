@@ -149,6 +149,8 @@ OSErr saver_end(Saver *s)
         s->err = file_rename(&s->part, s->spec.name);
     }
     if (s->err != noErr && !s->in_part) file_delete(&s->part);
+    /* The Finder shows the new name only once the folder's date changes */
+    dir_touch(s->spec.vRefNum, s->spec.parID);
     FlushVol(NULL, s->spec.vRefNum);
     return s->err;
 }
@@ -158,5 +160,6 @@ void saver_abort(Saver *s)
     close_forks(s);
     if (!s->decided) return;
     if (!s->in_part) file_delete(&s->part);
+    dir_touch(s->spec.vRefNum, s->spec.parID);
     FlushVol(NULL, s->spec.vRefNum);
 }

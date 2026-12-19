@@ -46,6 +46,10 @@ OSErr file_delete(const FSSpec *spec);
 OSErr file_get_info(const FSSpec *spec, FInfo *fi);
 OSErr file_set_info(const FSSpec *spec, const FInfo *fi);
 OSErr file_rename(const FSSpec *spec, ConstStr255Param name);
+/* Sets a folder's modification date to now, or a second past its date when that isn't
+   earlier. The Finder reads an open folder again only when its date changes, and a
+   rename alone doesn't change it. */
+OSErr dir_touch(short vref, long dir);
 /* Its forks' lengths; fnfErr if there's no such file */
 OSErr file_lengths(const FSSpec *spec, long *data, long *rsrc);
 /* Open a file's resources for the Resource Manager; its refNum, or -1 */
