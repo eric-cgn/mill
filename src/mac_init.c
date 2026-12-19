@@ -1,4 +1,4 @@
-/* What Mill does once, as it starts: reading its settings, the connection check,
+/* What Mill does once, as it starts: reading its settings, connecting at launch,
    and finding the Plug-Ins and copying what each says about itself. In the Start code
    segment with the splash (mill.segmap), which is unloaded once the browser is up. */
 #include <Multiverse.h>
@@ -473,29 +473,29 @@ void sys_init(void)
     if (Gestalt(gestaltAppleEventsAttr, &r) == noErr && (r & AE_PRESENT)) ae_install();
 }
 
-/* ------------------------------------------------------------ the connection check */
+/* ------------------------------------------------------------ connecting at launch */
 
-#define CHECK_LOOKUP_TICKS (10 * 60L)   /* a name not found in 10 seconds isn't */
+#define CHECK_LOOKUP_TICKS (10 * 60L)   /* the splash waits on the name 10 seconds at most */
 
 static long check_since;
 
 static Boolean check_waited(void) { return TickCount() - check_since > CHECK_LOOKUP_TICKS; }
 
-Boolean net_check(void)
+void net_check(void)
 {
     const char *host = setting("check_host", "");
     Boolean (*idle)(void) = net_idle;
     void (*said)(const char *) = net_status;
     ip_addr addr;
-    OSErr err;
     if (!host[0]) host = MILL_DEFAULT_CHECK;
-    if (splash_say) splash_say("Connection check");
+    if (splash_say) splash_say("Connecting");
     /* the browser isn't up: no sails or status line while the name is looked up */
     check_since = TickCount();
     net_idle = check_waited;
     net_status = NULL;
-    err = net_resolve(host, &addr);
+    (void)net_resolve(host, &addr);
     net_idle = idle;
     net_status = said;
-    return err == noErr;    /* a name found: MacTCP is set up, and the name server answers */
+    /* found or not, nothing is said: a modem or a DHCP lease can take longer than this,
+       and the first page waits for its own name and says what failed */
 }

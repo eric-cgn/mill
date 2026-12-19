@@ -152,7 +152,7 @@ int main(void)
     assert(!strcmp(get("print_headers"), "no") && !strcmp(get("print_backgrounds"), "yes"));
     others_unchanged(" print_headers print_backgrounds ");
 
-    /* The connection check, in General */
+    /* Connect at launch, in General */
     start();
     keep();
     assert(save("section=general&net_check=yes&check_host=new.host", note) == 1 && !note[0]);
