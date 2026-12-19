@@ -184,6 +184,26 @@ OSErr file_rename(const FSSpec *spec, ConstStr255Param name)
     return PBHRenameSync(&pb);
 }
 
+OSErr dir_touch(short vref, long dir)
+{
+    CInfoPBRec pb;
+    Str63 name;
+    unsigned long now;
+    OSErr err;
+    memset(&pb, 0, sizeof pb);
+    name[0] = 0;
+    pb.dirInfo.ioNamePtr = name;
+    pb.dirInfo.ioVRefNum = vref;
+    pb.dirInfo.ioFDirIndex = -1;  /* the folder itself, and its name comes back */
+    pb.dirInfo.ioDrDirID = dir;
+    if ((err = PBGetCatInfoSync(&pb)) != noErr) return err;
+    GetDateTime(&now);
+    pb.dirInfo.ioDrMdDat = now > pb.dirInfo.ioDrMdDat ? now : pb.dirInfo.ioDrMdDat + 1;
+    /* SetCatInfo finds the folder by its name in its parent */
+    pb.dirInfo.ioDrDirID = pb.dirInfo.ioDrParID;
+    return PBSetCatInfoSync(&pb);
+}
+
 OSErr file_lengths(const FSSpec *spec, long *data, long *rsrc)
 {
     HParamBlockRec pb;
