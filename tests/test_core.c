@@ -733,11 +733,6 @@ static int tp_size(void *ref, short w, short h, int photo)
     return err;
 }
 static void tp_drawn(void *ref, short *w, short *h) { TestPic *t = ref; *w = t->w; *h = t->h; }
-static void tp_palette(void *ref, int n, const unsigned char *rgb)
-{
-    TestPic *t = ref;
-    if (t->c) canvas_palette(t->c, (short)n, rgb);
-}
 static void tp_rect(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
 {
     TestPic *t = ref;
@@ -745,7 +740,7 @@ static void tp_rect(void *ref, short x, short y, short w, short h, int kind, con
 }
 
 static int piece = 7;   /* bytes fed at a time */
-static int indexed;     /* GIF gives palette indices (for a color stage), not grays */
+static int want_rgb;    /* the decoders give RGB (as for a color stage), not grays */
 
 /* 0, -1 (not a picture, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
 static int image_decode(const unsigned char *d, long len, short w, short h, Bitmap1 *out,
@@ -762,7 +757,7 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Bitm
     memset(out, 0, sizeof *out);
     memset(&t, 0, sizeof t);
     t.w = w; t.h = h;
-    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.palette = indexed ? tp_palette : NULL; s.rect = tp_rect;
+    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.rgb = want_rgb; s.rect = tp_rect;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { begin = gif_begin; data = gif_data; end = gif_end; }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { begin = jpeg_begin; data = jpeg_data; end = jpeg_end; }
     else return -1;
@@ -792,7 +787,7 @@ static int image_dims(const unsigned char *d, long len, short *w, short *h)
     PicSink s;
     void *dec;
     int r;
-    s.ref = got; s.size = dims_size; s.drawn = tp_drawn; s.palette = tp_palette; s.rect = tp_rect;
+    s.ref = got; s.size = dims_size; s.drawn = tp_drawn; s.rgb = 1; s.rect = tp_rect;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { dec = gif_begin(&s); r = gif_data(dec, d, len); gif_end(dec); }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { dec = jpeg_begin(&s); r = jpeg_data(dec, d, len); jpeg_end(dec); }
     else return -1;
@@ -934,15 +929,22 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
                 image_free(&c);
             }
             piece = 7;
-            /* the same from palette indices as from the grays GIF looks up itself */
+            /* RGB made into grays by the canvas: for a GIF, the same as the grays it looks
+               up itself; for a JPEG, its Y and the gray of its RGB differ only in rounding */
             {
                 Bitmap1 c;
-                indexed = 1;
-                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits &&
-                      !memcmp(c.bits, b.bits, (long)b.row_bytes * h) && !c.mask == !b.mask &&
-                      (!b.mask || !memcmp(c.mask, b.mask, (long)b.row_bytes * h)));
+                long cb = 0;
+                want_rgb = 1;
+                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits && !c.mask == !b.mask);
+                if (c.bits && src[0] == 'G')
+                    CHECK(!memcmp(c.bits, b.bits, (long)b.row_bytes * h) &&
+                          (!b.mask || !memcmp(c.mask, b.mask, (long)b.row_bytes * h)));
+                else if (c.bits) {
+                    for (i = 0; i < (long)c.row_bytes * h; i++) { unsigned char v = c.bits[i]; while (v) { cb += v & 1; v >>= 1; } }
+                    CHECK(labs(cb - black) * 50 <= black);
+                }
                 image_free(&c);
-                indexed = 0;
+                want_rgb = 0;
             }
         }
         image_free(&b);

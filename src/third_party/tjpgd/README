@@ -2,8 +2,15 @@ TJpgDec R0.03, ChaN's Tiny JPEG Decompressor (http://elm-chan.org/fsw/tjpgd/),
 from https://elm-chan.org/fsw/tjpgd/arc/tjpgd3.zip
   sha256 052fe3efbc9a8be29f31597ad009c5b51a4f6905878eb28569e0ab3d46d0c013
 
-tjpgd.c and tjpgd.h are unchanged. tjpgdcnf.h is changed in one line: JD_FORMAT 2,
-grayscale output, since Mill dithers everything to black and white.
+Mill's changes:
+- tjpgdcnf.h: JD_FORMAT 2, grayscale output, since Mill dithers to black and white.
+- jd_mcu and jd_restart, at the end of tjpgd.c, decode one MCU or read a restart
+  marker, so src/core/jpeg.c can decode as the data arrives.
+- JDEC.rgb asks for RGB output even though JD_FORMAT is 2, for a color image stage.
+  mcu_load tests it once a block. mcu_output is now mcu_output_as, which takes
+  the choice as an argument and is compiled twice, as mcu_output_gray and
+  mcu_output_rgb, so grayscale output runs the same loops as before and neither
+  copy tests the format inside a loop. mcu_output picks one for each MCU.
 
 License (from tjpgd.c): free software, no restriction on use; redistributions of
 source code must retain the copyright notice.

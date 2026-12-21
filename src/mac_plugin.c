@@ -136,7 +136,6 @@ void plugins_quit(void)
 /* The picture stage in use (mac_color.h): Mill's own, unless color_init says */
 int (*pic_begin)(void **c, short w, short h, short sw, short sh);
 int (*pic_source)(void *c, short sw, short sh);
-void (*pic_palette)(void *c, short n, const unsigned char *rgb);
 void (*pic_rect)(void *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque);
 int (*pic_finish)(void *c, int photo, Bitmap1 *out);
 void (*pic_end)(void *c);
@@ -942,7 +941,6 @@ static pascal long h_to_mac_roman(const char *in, long len, short cs, char *out,
 static pascal OSErr h_picture_size(MillFormatRef f, short w, short h, short photo, short *dw, short *dh);
 static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, short h, short kind,
                                   const unsigned char *px, const unsigned char *opaque);
-static pascal void h_picture_palette(MillFormatRef f, short count, const unsigned char *rgb);
 static pascal long h_type_for_name(const char *name, char *out, long size);
 static pascal long h_type_for_finder(OSType t, char *out, long size);
 static pascal OSErr h_entry(MillFormatRef f, const MillEntry *e);
@@ -1044,7 +1042,6 @@ void plugin_host_init(void)
     host.PlugInPage = h_plugin_page;
     host.PictureSize = h_picture_size;
     host.PictureRect = h_picture_rect;
-    host.PicturePalette = h_picture_palette;
     host.Entry = h_entry;
     host.ReadAt = h_read_at;
     host.Size = h_size;
@@ -1063,7 +1060,6 @@ void plugin_host_init(void)
     host.ColorRamp = h_color_ramp;
     pic_begin = (int (*)(void **, short, short, short, short))canvas_new;
     pic_source = (int (*)(void *, short, short))canvas_source;
-    pic_palette = (void (*)(void *, short, const unsigned char *))canvas_palette;
     pic_rect = (void (*)(void *, short, short, short, short, short, const unsigned char *, const unsigned char *))canvas_rect;
     pic_finish = (int (*)(void *, int, Bitmap1 *))canvas_finish;
     pic_end = (void (*)(void *))canvas_free;
@@ -1716,12 +1712,6 @@ static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, sh
 {
     struct MillFormatRun *r = (struct MillFormatRun *)f;
     if (r->canvas && kind >= millPixelsGray && kind <= millPixelsRGB) pic_rect(r->canvas, x, y, w, h, kind, px, opaque);
-}
-
-static pascal void h_picture_palette(MillFormatRef f, short count, const unsigned char *rgb)
-{
-    struct MillFormatRun *r = (struct MillFormatRun *)f;
-    if (r->canvas) pic_palette(r->canvas, count, rgb);
 }
 
 static pascal long h_type_for_name(const char *name, char *out, long size) { return type_for_name(name, out, size); }

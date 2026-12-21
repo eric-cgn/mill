@@ -5,7 +5,7 @@
 #define MILL_PICTURE_H
 
 /* What a row's pixels are: the same numbers as MillPlugIn.h's millPixels... */
-enum { PIX_GRAY = 0, PIX_INDEX = 1, PIX_RGB = 2 };
+enum { PIX_GRAY = 0, PIX_RGB = 1 };
 
 typedef struct {
     void *ref;
@@ -15,11 +15,11 @@ typedef struct {
     int (*size)(void *ref, short w, short h, int photo);
     /* The draw size, once size has been called (for JPEG's choice of shrinking) */
     void (*drawn)(void *ref, short *w, short *h);
-    /* The palette for PIX_INDEX rows: n colors of three bytes, red, green, and blue. NULL
-       asks for grays: GIF looks its palette up itself and gives PIX_GRAY rows. */
-    void (*palette)(void *ref, int n, const unsigned char *rgb);
+    /* Nonzero: give PIX_RGB rows (a color stage). Zero: give grays where the decoder can
+       make them as cheaply as RGB (GIF looks its palette's grays up, JPEG gives Y). */
+    int rgb;
     /* Rows of w pixels of kind at x, y: PIX_GRAY a byte each (0 black, 255 white),
-       PIX_INDEX a byte each into the palette, PIX_RGB three bytes each. opaque, if not
+       PIX_RGB three bytes each, red, green, and blue. opaque, if not
        NULL, is 0 where the page shows through, and is given from the first call on, or
        never. */
     void (*rect)(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque);

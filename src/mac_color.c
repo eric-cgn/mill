@@ -133,17 +133,6 @@ static int pstage_source(void *c, short sw, short sh)
     return stage_err(stage_call(&s));
 }
 
-static void pstage_palette(void *c, short n, const unsigned char *rgb)
-{
-    MillStageParams s;
-    memset(&s, 0, sizeof s);
-    s.what = millStagePalette;
-    s.canvas = c;
-    s.count = n;
-    s.pixels = rgb;
-    stage_call(&s);
-}
-
 static void pstage_rect(void *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
 {
     MillStageParams s;
@@ -262,7 +251,6 @@ void color_init(void)
         stage_plug = p;
         pic_begin = pstage_begin;
         pic_source = pstage_source;
-        pic_palette = pstage_palette;
         pic_rect = pstage_rect;
         pic_finish = pstage_finish;
         pic_end = pstage_end;

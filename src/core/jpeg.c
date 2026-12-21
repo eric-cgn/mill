@@ -57,7 +57,7 @@ static int jpeg_out(JDEC *jd, void *bitmap, JRECT *rect)
 {
     Jpeg *j = jd->device;
     j->s.rect(j->s.ref, (short)rect->left, (short)rect->top, (short)(rect->right - rect->left + 1),
-              (short)(rect->bottom - rect->top + 1), PIX_GRAY, bitmap, NULL);
+              (short)(rect->bottom - rect->top + 1), j->jd.rgb ? PIX_RGB : PIX_GRAY, bitmap, NULL);
     return 1;
 }
 
@@ -132,6 +132,8 @@ static int start(Jpeg *j)
     if (scale && (r = j->s.size(j->s.ref, (short)((j->jd.width + (1 << scale) - 1) >> scale),
                                 (short)((j->jd.height + (1 << scale) - 1) >> scale), 1)) != 0) return r;
     j->jd.scale = (uint8_t)scale;
+    /* a color stage gets RGB, unless the picture is all grays */
+    j->jd.rgb = j->s.rgb && j->jd.ncomp == 3;
     j->jd.dcv[0] = j->jd.dcv[1] = j->jd.dcv[2] = 0;
     j->mx = j->jd.msx * 8;
     j->my = j->jd.msy * 8;

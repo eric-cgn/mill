@@ -26,7 +26,6 @@ WindowPtr color_window(const Rect *r, WindowPtr behind);
    stage: 0, or IMAGE_NO_MEMORY, and the 1-bit one is freed either way. */
 extern int (*pic_begin)(void **c, short w, short h, short sw, short sh);
 extern int (*pic_source)(void *c, short sw, short sh);
-extern void (*pic_palette)(void *c, short n, const unsigned char *rgb);
 extern void (*pic_rect)(void *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque);
 extern int (*pic_finish)(void *c, int photo, Bitmap1 *out);
 extern void (*pic_end)(void *c);

@@ -21,12 +21,6 @@ static int pic_size(void *ref, short w, short h, int photo)
 
 static void pic_drawn(void *ref, short *w, short *h) { PicRun *p = ref; *w = p->dw; *h = p->dh; }
 
-static void pic_palette(void *ref, int n, const unsigned char *rgb)
-{
-    PicRun *p = ref;
-    p->host->PicturePalette(p->ref, (short)n, rgb);
-}
-
 static void pic_rect(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
 {
     PicRun *p = ref;
@@ -45,9 +39,8 @@ static OSErr picture_format(MillPlugIn *self, short selector, MillFormatParams *
         p->ref = f->ref;
         p->dw = p->dh = 0;
         s.ref = p; s.size = pic_size; s.drawn = pic_drawn; s.rect = pic_rect;
-        /* Mill's own 1-bit stage takes grays, which GIF makes as it decodes, as it always
-           has; a color stage gets the palette and its indices */
-        s.palette = stage_plug ? pic_palette : NULL;
+        /* Mill's own 1-bit stage takes grays, as it always has; a color stage gets RGB */
+        s.rgb = stage_plug != NULL;
         if (!(p->dec = DECODER_BEGIN(&s))) { self->host->FreeMem(p); return memFullErr; }
         f->state = p;
         return noErr;

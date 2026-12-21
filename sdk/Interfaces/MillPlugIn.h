@@ -186,9 +186,9 @@ typedef struct MillProtocol {
      and Mill answers with the size to draw at (both WIDTH and HEIGHT given: that;
      one: the other kept in proportion; neither: its own size; reduced to fit
      Mill's picture memory). It then gives pixels at its own size with
-     PictureRect, in any order. Pixels say what they are: grays, palette indices
-     (after PicturePalette), or red, green, and blue. Give them as the file has
-     them, and Mill's picture stage makes them into what the screen shows: on a
+     PictureRect, in any order. Pixels say what they are: grays, or red, green,
+     and blue. Give grays for a picture that has only grays, and Mill's picture
+     stage makes them into what the screen shows: on a
      black-and-white Mac it scales them as grays and dithers the whole when the
      data ends. Mill keeps the picture only at the size it's drawn.
    - millGivesElements: HTML, written with Write as it goes. Begin may set outType
@@ -532,16 +532,12 @@ typedef struct MillHost {
        Status, Progress, and Busy, with its MillFormatRef as the MillReqRef. */
     pascal OSErr (*PictureSize)(MillFormatRef f, short w, short h, short photo, short *drawW, short *drawH);
     /* Pixels at the picture's own size: rows of w pixels at x, y, of kind
-       millPixelsGray (a byte each, 0 black, 255 white), millPixelsIndexed (a byte
-       each, into the palette PicturePalette gave last), or millPixelsRGB (three
+       millPixelsGray (a byte each, 0 black, 255 white) or millPixelsRGB (three
        bytes each, red, green, and blue). opaque, if not NULL, is 0 where the page
        shows through (give it from the first call on, or never); the pixel there
        doesn't matter. */
     pascal void (*PictureRect)(MillFormatRef f, short x, short y, short w, short h, short kind,
                                const unsigned char *pixels, const unsigned char *opaque);
-    /* The palette for millPixelsIndexed rows that follow: count colors (up to 256)
-       of three bytes, red, green, and blue. An index past count is black. */
-    pascal void (*PicturePalette)(MillFormatRef f, short count, const unsigned char *rgb);
     /* Formats (millGivesMembers): a member, listed or about to be given (see Formats).
        Returns noErr to go on, or userCanceledErr to stop. Moves memory. */
     pascal OSErr (*Entry)(MillFormatRef f, const MillEntry *e);
@@ -664,7 +660,7 @@ enum {
 };
 
 /* What PictureRect's pixels are */
-enum { millPixelsGray = 0, millPixelsIndexed = 1, millPixelsRGB = 2 };
+enum { millPixelsGray = 0, millPixelsRGB = 1 };
 
 /* ---- Picture stages -------------------------------------------------------
    A picture stage makes pictures from the pixels formats give, and draws them.
@@ -672,7 +668,7 @@ enum { millPixelsGray = 0, millPixelsIndexed = 1, millPixelsRGB = 2 };
    size the picture is drawn, then dithers them into a bitmap. A Plug-In with
    millHasStage in its MillInfo flags holds a stage of its own, for a color
    screen. Mill uses it when it draws in color, which it decides once, at launch:
-   Color QuickDraw is there, the main screen has more than 1 bit a pixel, and a
+   Color QuickDraw is there, the main screen shows 256 colors or more, and a
    Plug-In with a stage is installed. Then Mill keeps that Plug-In open until it
    quits, and every picture goes through it.
 
@@ -686,7 +682,6 @@ enum { millPixelsGray = 0, millPixelsIndexed = 1, millPixelsRGB = 2 };
      paramErr for a size you won't make.
    - millStageSource: the pixels will come at sw x sh after all (a JPEG that
      shrinks as it decodes).
-   - millStagePalette: count colors at pixels, as PicturePalette gives them.
    - millStageRect: x, y, w, h, kind, pixels, and opaque, as PictureRect gives them.
    - millStageFinish: the pixels are all in. Make picture from canvas (photo: as
      PictureSize said). Mill still ends the canvas after.
@@ -694,8 +689,8 @@ enum { millPixelsGray = 0, millPixelsIndexed = 1, millPixelsRGB = 2 };
    - millStageDraw: draw picture into bounds in the current port. The page under
      it is already drawn.
    - millStageFree: free what picture holds. */
-enum { millStageBegin = 0, millStageSource = 1, millStagePalette = 2, millStageRect = 3,
-       millStageFinish = 4, millStageEnd = 5, millStageDraw = 6, millStageFree = 7 };
+enum { millStageBegin = 0, millStageSource = 1, millStageRect = 2, millStageFinish = 3,
+       millStageEnd = 4, millStageDraw = 5, millStageFree = 6 };
 
 typedef struct MillPicture {
     short width, height;    /* the size it's drawn at */
@@ -711,8 +706,7 @@ typedef struct MillStageParams {
     short sw, sh;           /* Begin, Source: the size the pixels come at */
     short x, y;             /* Rect */
     short kind;             /* Rect: millPixels... */
-    short count;            /* Palette */
-    const unsigned char *pixels;    /* Rect, Palette */
+    const unsigned char *pixels;    /* Rect */
     const unsigned char *opaque;    /* Rect */
     short photo;            /* Finish */
     MillPicture *picture;   /* Finish: out; Draw, Free: in */

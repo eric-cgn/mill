@@ -16,8 +16,7 @@ typedef struct {
     short w, h, sw, sh;
     short *xs, *ys;     /* source column/row -> first target column/row; sw+1 and sh+1 long */
     unsigned char *mask;    /* a Bitmap1 mask at the target size, or NULL; see put_mask */
-    unsigned char lut[256]; /* PIX_INDEX: each palette entry's gray */
-    unsigned char *tmp;     /* a row given as indices or RGB, as grays */
+    unsigned char *tmp;     /* a row given as RGB, as grays */
     long ntmp;
 } Gray;
 
@@ -194,8 +193,6 @@ int canvas_source(ImageCanvas *c, short sw, short sh)
 
 void canvas_size(const ImageCanvas *c, short *w, short *h) { *w = c->g.w; *h = c->g.h; }
 
-void canvas_palette(ImageCanvas *c, short n, const unsigned char *rgb) { pixels_lut(c->g.lut, n, rgb); }
-
 void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
 {
     Gray *g = &c->g;
@@ -203,8 +200,8 @@ void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind,
     long k;
     /* the first pixels say whether there's a mask: it starts covering nothing */
     if (opaque && !g->mask && mask_init(g)) opaque = NULL;
-    /* palette indices and RGB become grays first, so the loop is the one grays always had */
-    if (kind != PIX_GRAY && !(px = pixels_gray(&g->tmp, &g->ntmp, g->lut, kind, px, opaque, (long)w * h))) return;
+    /* RGB becomes grays first, so the loop is the one grays always had */
+    if (kind != PIX_GRAY && !(px = pixels_gray(&g->tmp, &g->ntmp, px, opaque, (long)w * h))) return;
     for (j = 0, k = 0; j < h; j++)
         for (i = 0; i < w; i++, k++) {
             put(g, x + i, y + j, px[k]);
