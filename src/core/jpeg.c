@@ -57,7 +57,7 @@ static int jpeg_out(JDEC *jd, void *bitmap, JRECT *rect)
 {
     Jpeg *j = jd->device;
     j->s.rect(j->s.ref, (short)rect->left, (short)rect->top, (short)(rect->right - rect->left + 1),
-              (short)(rect->bottom - rect->top + 1), bitmap, NULL);
+              (short)(rect->bottom - rect->top + 1), PIX_GRAY, bitmap, NULL);
     return 1;
 }
 

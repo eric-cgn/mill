@@ -1,5 +1,6 @@
 /* GIF (87a and 89a), read as it arrives: the first image, its transparent color as the
-   page showing through, interlaced or not. A row at a time goes to the sink. */
+   page showing through, interlaced or not. Its palette goes to the sink, then a row of
+   palette indices at a time. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -11,7 +12,6 @@ typedef struct {
     PicSink s;
     int state, want, got;           /* bytes wanted for a fixed field, and had so far */
     unsigned char field[768];
-    unsigned char lum[256];
     int global_n, local_n, transparent, ext_label, left_in_sub;
     short sw, sh, left, top, fw, fh, x, y, pass;
     int interlaced, sized;
@@ -46,23 +46,16 @@ void gif_end(void *d)
     free(g);
 }
 
-static void palette(Gif *g, const unsigned char *pal, int n)
-{
-    int k;
-    for (k = 0; k < 256; k++)
-        g->lum[k] = k < n ? (unsigned char)((pal[3 * k] * 77 + pal[3 * k + 1] * 151 + pal[3 * k + 2] * 28) >> 8) : 0;
-}
-
 /* One palette index into the row; a finished row goes to the sink. 1 once the image is full. */
 static int pixel(Gif *g, int k)
 {
     static const short start[4] = { 0, 4, 2, 1 }, step[4] = { 8, 8, 4, 2 };
     if (g->y >= g->fh) return 1;
-    /* the transparent color dithers as white, and is left out of the mask */
-    g->row[g->x] = k == g->transparent ? 255 : g->lum[k];
+    /* the transparent color is left out of the mask */
+    g->row[g->x] = (unsigned char)k;
     if (g->opaque) g->opaque[g->x] = k != g->transparent;
     if (++g->x < g->fw) return 0;
-    g->s.rect(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, g->row, g->opaque);
+    g->s.rect(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, PIX_INDEX, g->row, g->opaque);
     g->x = 0;
     if (!g->interlaced) g->y++;
     else {
@@ -132,7 +125,7 @@ int gif_data(void *d, const unsigned char *p, long n)
                 } else g->state = BLOCK;
                 break;
             case GLOBAL:
-                palette(g, g->field, g->global_n);
+                g->s.palette(g->s.ref, g->global_n, g->field);
                 g->state = BLOCK;
                 break;
             case IMAGE: {
@@ -150,7 +143,7 @@ int gif_data(void *d, const unsigned char *p, long n)
                 break;
             }
             case LOCAL:
-                palette(g, g->field, g->local_n);
+                g->s.palette(g->s.ref, g->local_n, g->field);
                 g->state = LZW_MIN;
                 break;
             }

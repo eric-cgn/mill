@@ -18,6 +18,7 @@
 #include "core/refresh.h"
 #include "core/resume.h"
 #include "core/url.h"
+#include "mac_color.h"
 #include "mac_icons.h"
 #include "mac_local.h"
 #include "mac_login.h"
@@ -799,6 +800,10 @@ static long plug_run(const Face *f, const MStyle *s, const char *text, long len,
     p.pen.h = h;
     p.pen.v = v;
     p.mode = (s->face & FACE_INVERSE) && !plain_cells ? srcBic : srcOr;
+    /* black on white, or white on black for srcBic */
+    if (p.mode == srcBic) p.color.red = p.color.green = p.color.blue = 0xFFFF;
+    else p.back.red = p.back.green = p.back.blue = 0xFFFF;
+    p.depth = 1;
     return plugin_font(&p) == noErr ? p.width : -1;
 }
 
@@ -882,7 +887,7 @@ static Boolean kept_trim(long need, long limit)
         if (oldest < 0) return false;
         kept_bytes -= bitmap_bytes(&kept[oldest].bm);
         free(kept[oldest].url);
-        image_free(&kept[oldest].bm);
+        stage_free(&kept[oldest].bm);
         kept[oldest] = kept[--nkept];
     }
     return true;
@@ -926,7 +931,7 @@ static void pics_free(void)
     for (i = 0; i < br->npics; i++) {
         Pic *p = &br->pics[i];
         Kept *k;
-        if (p->owned) image_free(&p->bm);
+        if (p->owned) stage_free(&p->bm);
         else if (p->state == PIC_SHOWN && (k = kept_find(p->url, p->aw, p->ah))) k->users--;
         free(p->url);
     }
@@ -1414,7 +1419,8 @@ static void draw_picture(const Run *r, short top)
         PenNormal();
         InsetRect(&in, r->face, r->face);
     }
-    if (p && p->state == PIC_SHOWN && !p->unplaced) {
+    if (p && p->state == PIC_SHOWN && !p->unplaced && stage_plug) pstage_draw(&p->bm, &in);
+    else if (p && p->state == PIC_SHOWN && !p->unplaced) {
         BitMap bm;
         bm.rowBytes = p->bm.row_bytes;
         SetRect(&bm.bounds, 0, 0, p->bm.w, p->bm.h);
@@ -2123,7 +2129,7 @@ static Boolean pics_unshow(void)
         Pic *p = &br->pics[i];
         Kept *k;
         if (p->state != PIC_SHOWN) continue;
-        if (p->owned) image_free(&p->bm);
+        if (p->owned) stage_free(&p->bm);
         else if ((k = kept_find(p->url, p->aw, p->ah))) k->users--;
         memset(&p->bm, 0, sizeof p->bm);
         p->owned = false;
@@ -3599,7 +3605,8 @@ static int decode_image(Pic *p, Response *resp, long body)
     if (strncmp(resp->mime, "x-rsrc/", 7)) return -1;
     n = strlen(resp->mime + 7);
     memcpy(type, resp->mime + 7, n < 4 ? n : 4);
-    return image_icon(type, (const unsigned char *)resp->buf + body, resp->len - body, &p->bm);
+    n = image_icon(type, (const unsigned char *)resp->buf + body, resp->len - body, &p->bm);
+    return n == 0 && stage_plug ? pstage_from_bitmap(&p->bm) : (int)n;
 }
 
 #define IMAGES_AUTO (-1)    /* load_images: as the settings say */
@@ -3667,6 +3674,7 @@ static void load_images(Response *resp, short which)
         if (!strncmp(p->url, "mill:", 5)) {
             int got;
             while ((got = local_image(p->url, &p->bm)) == IMAGE_NO_MEMORY && make_room()) {}
+            if (got == 0 && stage_plug) got = pstage_from_bitmap(&p->bm);
             if (got == IMAGE_NO_MEMORY) out_of_memory();
             if (got) continue;
         } else {
@@ -3688,7 +3696,7 @@ static void load_images(Response *resp, short which)
                 got = format_end(resp->run, stopped ? millCutStop : resp->failed ? millCutBroken :
                                  resp->closed ? millCutClosed : 0, stopped ? NULL : &p->bm, NULL);
                 resp->run = NULL;
-                if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { image_free(&p->bm); got = -1; }
+                if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { stage_free(&p->bm); got = -1; }
                 if (got == IMAGE_NO_MEMORY) out_of_memory();
             } else if (err == noErr && h.code < 300) {
                 got = decode_image(p, resp, h.body);    /* Mill's own icons (x-rsrc) */
@@ -5824,7 +5832,9 @@ static Browser *new_browser(WindowPtr behind)
     SetRect(&r, r.left + 2 + n % 4 * 8, r.top + 40 + n % 4 * 8, r.right - 2, r.bottom - 2);
     if (r.right - r.left > 640) r.right = r.left + 640;
     if (r.bottom - r.top > 480) r.bottom = r.top + 480;
-    x->win = NewWindow(NULL, &r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
+    /* a color window where color is possible: in black and white it draws as the other would */
+    if (sys_color) x->win = (WindowPtr)NewCWindow(NULL, &r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
+    else x->win = NewWindow(NULL, &r, "\pMill", true, documentProc + 8, behind, true, 0);
     x->hist_pos = -1;
     x->focus = -1;
     x->scroll_scale = 1;
@@ -6043,19 +6053,27 @@ static Boolean net_waiting(void)
 }
 
 /* Once, at startup: the Plug-Ins skipped as made for another interface (mill://plugins
-   lists them too) */
+   lists them too). Those made for an older Mill are named first. */
 static void skipped_alert(void)
 {
     char text[256];
-    short i, n = 0, more = 0;
-    long len = sprintf(text, "Plug-Ins made for another version of Mill weren\325t loaded: ");
-    for (i = 0; i < nplugs; i++) {
-        long k;
-        if (plugs[i].status != PLUG_OLDER && plugs[i].status != PLUG_NEWER) continue;
-        k = strlen(plugs[i].file);
-        if (len + k + 16 > 150) { more++; continue; }
-        len += sprintf(text + len, "%s%s", n ? ", " : "", plugs[i].file);
-        n++;
+    static const short kinds[2] = { PLUG_OLDER, PLUG_NEWER };
+    short i, n = 0, more = 0, pass, k;
+    long len = 0;
+    for (k = 0; k < 2; k++) {
+        short had = n;
+        pass = kinds[k];
+        for (i = 0; i < nplugs; i++) {
+            long m;
+            if (plugs[i].status != pass) continue;
+            m = strlen(plugs[i].file);
+            if (len + m + 40 > 150) { more++; continue; }
+            if (n == had)
+                len += sprintf(text + len, pass == PLUG_OLDER ? "These Plug-Ins are for an older Mill. Replace them with new versions: " :
+                               "%sThese need a newer Mill: ", n ? ". " : "");
+            len += sprintf(text + len, "%s%s", n > had ? ", " : "", plugs[i].file);
+            n++;
+        }
     }
     if (!n) return;
     if (more) sprintf(text + len, ", and %d more.", more);
@@ -6079,6 +6097,7 @@ int mill_run(WindowPtr splash)
     net_keep_secs = keep_alive_secs();
     net_idle = net_waiting;
     plugins_init();
+    color_init();
     settings_migrate();
     fonts_choose();
     /* Connect at launch, when it's on (not without MacTCP: the first page says so).

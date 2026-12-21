@@ -93,6 +93,7 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->methods.format = 0;
     me->methods.font = 0;
     me->methods.gzOut = 0;
+    me->methods.stage = 0;
     me->base.methods = &me->methods;
     me->protocol = *nfs_protocol();
     info->name = NFS_NAME;

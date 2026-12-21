@@ -16,6 +16,9 @@
    a picture, HTML (elements), or a stream of other bytes (see Formats, below). It
    has its own heading under Formats.
 
+   A Plug-In may also hold a picture stage, which makes and draws Mill's pictures
+   in place of Mill's own 1-bit stage (see Picture stages, below).
+
    Rules for every compiler (MPW and CodeWarrior):
    - No int in this interface: short is 16 bits, long is 32.
    - Every call between Mill and a Plug-In uses the pascal convention.
@@ -90,7 +93,8 @@ enum {
     millFormatEnd   = 6,    /* params: MillFormatParams */
     millFormatPull  = 7,    /* params: MillFormatParams */
     millFont        = 8,    /* params: MillFontParams */
-    millGzOut       = 9     /* params: MillGzOutParams */
+    millGzOut       = 9,    /* params: MillGzOutParams */
+    millStage       = 10    /* params: MillStageParams */
 };
 /* A selector a Plug-In doesn't know is answered with millUnknown, so later
    versions of Mill can add selectors without breaking older Plug-Ins. */
@@ -182,7 +186,10 @@ typedef struct MillProtocol {
      and Mill answers with the size to draw at (both WIDTH and HEIGHT given: that;
      one: the other kept in proportion; neither: its own size; reduced to fit
      Mill's picture memory). It then gives pixels at its own size with
-     PictureRect, in any order; Mill scales them, and dithers the whole when the
+     PictureRect, in any order. Pixels say what they are: grays, palette indices
+     (after PicturePalette), or red, green, and blue. Give them as the file has
+     them, and Mill's picture stage makes them into what the screen shows: on a
+     black-and-white Mac it scales them as grays and dithers the whole when the
      data ends. Mill keeps the picture only at the size it's drawn.
    - millGivesElements: HTML, written with Write as it goes. Begin may set outType
      to say its character set ("text/html; charset=macintosh"); Mill reads it so,
@@ -313,7 +320,8 @@ typedef struct MillEntry {
      memory): Mill uses the nearest bitmap then.
    - millFontWidth: text's width in pixels, as Draw would advance.
    - millFontDraw: draw text in the current port from pen, on the baseline, in mode
-     (srcOr; srcBic for white text on a dark background), and give its width.
+     (srcOr; srcBic for white text on a dark background at 1 bit), and give its
+     width. It's given the text's color, the color behind it, and the screen's depth.
    A face without outlines is the Plug-In's to make (Web Fonts: bold italic is the
    italic made bold, as QuickDraw makes it: one pixel wider). Mill draws underlines.
    millFontOpen also gives the size's ascent, descent, and leading, which Mill makes
@@ -341,11 +349,18 @@ typedef struct MillFontParams {
     short mode;             /* Draw: srcOr or srcBic */
     long width;             /* out: Width and Draw */
     short ascent, descent, leading; /* out: Open, in pixels, as FontInfo's */
+    /* Draw: the text's color and the color behind it, and the main screen's depth in
+       bits a pixel (1 on a black-and-white Mac). At depth 1 they're black and white,
+       the other way around for srcBic. Deeper, Mill has set the port's foreground
+       color to color, so a 1-bit letter drawn with srcOr comes out in it. */
+    RGBColor color, back;
+    short depth;
 } MillFontParams;
 
 /* Flags in MillInfo */
 enum {
-    millHasAbout = 1L << 0  /* serves plugin://NAME/about */
+    millHasAbout = 1L << 0, /* serves plugin://NAME/about */
+    millHasStage = 1L << 1  /* holds a picture stage (see Picture stages) */
 };
 
 /* What a Plug-In tells Mill about itself, filled in by millOpen. Mill copies
@@ -515,11 +530,17 @@ typedef struct MillHost {
        give pixels at; the drawn size stays. A format's run may also call Write,
        Status, Progress, and Busy, with its MillFormatRef as the MillReqRef. */
     pascal OSErr (*PictureSize)(MillFormatRef f, short w, short h, short photo, short *drawW, short *drawH);
-    /* Pixels at the picture's own size: rows of w grays (0 black, 255 white) at
-       x, y; opaque, if not NULL, is 0 where the page shows through (give it from
-       the first call on, or never) */
-    pascal void (*PictureRect)(MillFormatRef f, short x, short y, short w, short h,
-                               const unsigned char *gray, const unsigned char *opaque);
+    /* Pixels at the picture's own size: rows of w pixels at x, y, of kind
+       millPixelsGray (a byte each, 0 black, 255 white), millPixelsIndexed (a byte
+       each, into the palette PicturePalette gave last), or millPixelsRGB (three
+       bytes each, red, green, and blue). opaque, if not NULL, is 0 where the page
+       shows through (give it from the first call on, or never); the pixel there
+       doesn't matter. */
+    pascal void (*PictureRect)(MillFormatRef f, short x, short y, short w, short h, short kind,
+                               const unsigned char *pixels, const unsigned char *opaque);
+    /* The palette for millPixelsIndexed rows that follow: count colors (up to 256)
+       of three bytes, red, green, and blue. An index past count is black. */
+    pascal void (*PicturePalette)(MillFormatRef f, short count, const unsigned char *rgb);
     /* Formats (millGivesMembers): a member, listed or about to be given (see Formats).
        Returns noErr to go on, or userCanceledErr to stop. Moves memory. */
     pascal OSErr (*Entry)(MillFormatRef f, const MillEntry *e);
@@ -604,6 +625,11 @@ typedef struct MillHost {
     pascal short (*GzData)(MillGzRef gz, const void *data, long len);
     pascal long (*GzUnused)(MillGzRef gz);
     pascal void (*GzEnd)(MillGzRef gz);
+
+    /* Colors: the main screen's pixel values for count colors evenly between back
+       (the first) and fore (the last), for drawing letters smoothed into what's
+       behind them. At 1 bit each is 0 (white) or 1 (black), whichever is nearer. */
+    pascal void (*ColorRamp)(const RGBColor *fore, const RGBColor *back, short count, long *pixels);
 } MillHost;
 
 /* millGzOut: inflated bytes for the ref given to GzBegin. Return noErr to go on,
@@ -631,6 +657,62 @@ enum {
     kMillIconSearch = 72,
     kMillIconLink = 73
 };
+
+/* What PictureRect's pixels are */
+enum { millPixelsGray = 0, millPixelsIndexed = 1, millPixelsRGB = 2 };
+
+/* ---- Picture stages -------------------------------------------------------
+   A picture stage makes pictures from the pixels formats give, and draws them.
+   Mill's own draws in black and white: it keeps a gray for each pixel at the
+   size the picture is drawn, then dithers them into a bitmap. A Plug-In with
+   millHasStage in its MillInfo flags holds a stage of its own, for a color
+   screen. Mill uses it when it draws in color, which it decides once, at launch:
+   Color QuickDraw is there, the main screen has more than 1 bit a pixel, and a
+   Plug-In with a stage is installed. Then Mill keeps that Plug-In open until it
+   quits, and every picture goes through it.
+
+   Mill holds each picture as a MillPicture. Its width and height are the size
+   it's drawn at, and Mill reads only those and whether mask is NULL (NULL: it
+   covers its whole box). The rest is the stage's own.
+
+   Each call is millStage with what set to one of these:
+   - millStageBegin: a picture to be drawn at w x h, from pixels at sw x sh. Set
+     canvas to what you keep while it's made. memFullErr if there's no room;
+     paramErr for a size you won't make.
+   - millStageSource: the pixels will come at sw x sh after all (a JPEG that
+     shrinks as it decodes).
+   - millStagePalette: count colors at pixels, as PicturePalette gives them.
+   - millStageRect: x, y, w, h, kind, pixels, and opaque, as PictureRect gives them.
+   - millStageFinish: the pixels are all in. Make picture from canvas (photo: as
+     PictureSize said). Mill still ends the canvas after.
+   - millStageEnd: free canvas, finished or not.
+   - millStageDraw: draw picture into bounds in the current port. The page under
+     it is already drawn.
+   - millStageFree: free what picture holds. */
+enum { millStageBegin = 0, millStageSource = 1, millStagePalette = 2, millStageRect = 3,
+       millStageFinish = 4, millStageEnd = 5, millStageDraw = 6, millStageFree = 7 };
+
+typedef struct MillPicture {
+    short width, height;    /* the size it's drawn at */
+    short rowBytes;         /* the stage's own, from here on */
+    void *bits;
+    void *mask;             /* NULL if it covers its whole box */
+} MillPicture;
+
+typedef struct MillStageParams {
+    short what;             /* millStageBegin... */
+    void *canvas;           /* Begin: out; then in, until End */
+    short w, h;             /* Begin: the size to draw at; Rect: the rows' size */
+    short sw, sh;           /* Begin, Source: the size the pixels come at */
+    short x, y;             /* Rect */
+    short kind;             /* Rect: millPixels... */
+    short count;            /* Palette */
+    const unsigned char *pixels;    /* Rect, Palette */
+    const unsigned char *opaque;    /* Rect */
+    short photo;            /* Finish */
+    MillPicture *picture;   /* Finish: out; Draw, Free: in */
+    Rect bounds;            /* Draw */
+} MillStageParams;
 
 /* For ToMacRoman, and MillEntry.charset (millMacRoman and millCP437 there only) */
 enum { millGuess = 0, millMacRoman = 1, millLatin1 = 2, millUTF8 = 3, millCP437 = 4 };
@@ -722,6 +804,7 @@ typedef struct MillMethods {
     OSErr (*format)(MillPlugIn *self, short selector, MillFormatParams *f);
     OSErr (*font)(MillPlugIn *self, MillFontParams *f);    /* fonts; else NULL */
     OSErr (*gzOut)(MillPlugIn *self, MillGzOutParams *g);  /* with GzBegin; else NULL */
+    OSErr (*stage)(MillPlugIn *self, MillStageParams *s);  /* with millHasStage; else NULL */
 } MillMethods;
 
 struct MillPlugIn {

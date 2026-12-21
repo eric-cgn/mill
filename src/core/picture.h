@@ -1,8 +1,11 @@
 /* Picture decoders that read a file a piece at a time, as it arrives, and give pixels
    as they go: GIF and JPEG (baseline). Mill's format Plug-Ins wrap them; the
-   pixels go to a PicSink (Mill's canvas, or a test's). */
+   pixels go to a PicSink (Mill's picture stage, or a test's). */
 #ifndef MILL_PICTURE_H
 #define MILL_PICTURE_H
+
+/* What a row's pixels are: the same numbers as MillPlugIn.h's millPixels... */
+enum { PIX_GRAY = 0, PIX_INDEX = 1, PIX_RGB = 2 };
 
 typedef struct {
     void *ref;
@@ -12,9 +15,13 @@ typedef struct {
     int (*size)(void *ref, short w, short h, int photo);
     /* The draw size, once size has been called (for JPEG's choice of shrinking) */
     void (*drawn)(void *ref, short *w, short *h);
-    /* Rows of w grays (0 black, 255 white) at x, y; opaque, if not NULL, is 0 where
-       the page shows through, and is given from the first call on, or never */
-    void (*rect)(void *ref, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque);
+    /* The palette for PIX_INDEX rows: n colors of three bytes, red, green, and blue */
+    void (*palette)(void *ref, int n, const unsigned char *rgb);
+    /* Rows of w pixels of kind at x, y: PIX_GRAY a byte each (0 black, 255 white),
+       PIX_INDEX a byte each into the palette, PIX_RGB three bytes each. opaque, if not
+       NULL, is 0 where the page shows through, and is given from the first call on, or
+       never. */
+    void (*rect)(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque);
 } PicSink;
 
 /* Each decoder: begin (NULL if there's no memory); data with each piece, which returns

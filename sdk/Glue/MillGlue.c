@@ -74,6 +74,7 @@ static OSErr MILL_GZOUT(MillPlugIn *self, MillGzOutParams *g);
 #   else
 #       define GLUE_GZOUT(me, g) millUnknown
 #   endif
+#   define GLUE_STAGE(me, s) millUnknown
 #   ifdef MILL_PURGE
 static long MILL_PURGE(MillPlugIn *self, long wanted);
 #       define GLUE_PURGE(me, w) MILL_PURGE(me, w)
@@ -87,6 +88,7 @@ static long MILL_PURGE(MillPlugIn *self, long wanted);
 #   define GLUE_PURGE(me, w) ((me)->methods->purge ? (me)->methods->purge(me, w) : 0)
 #   define GLUE_FONT(me, f) ((me)->methods->font ? (me)->methods->font(me, f) : millUnknown)
 #   define GLUE_GZOUT(me, g) ((me)->methods->gzOut ? (me)->methods->gzOut(me, g) : millUnknown)
+#   define GLUE_STAGE(me, s) ((me)->methods->stage ? (me)->methods->stage(me, s) : millUnknown)
 #endif
 
 static void glue_answer(const MillHost *h, MillRequest *r, short code, const char *why);
@@ -140,6 +142,9 @@ pascal OSErr MILL_ENTRY(short selector, void *params, void **self)
         break;
     case millGzOut:
         err = me ? GLUE_GZOUT(me, (MillGzOutParams *)params) : paramErr;
+        break;
+    case millStage:
+        err = me ? GLUE_STAGE(me, (MillStageParams *)params) : paramErr;
         break;
     default:
         err = millUnknown;

@@ -37,7 +37,7 @@ static void run_drawn(void *ref, short *w, short *h) { Run *p = ref; *w = p->dw;
 static void run_rect(void *ref, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque)
 {
     Run *p = ref;
-    p->host->PictureRect(p->ref, x, y, w, h, gray, opaque);
+    p->host->PictureRect(p->ref, x, y, w, h, millPixelsGray, gray, opaque);
 }
 
 static void *run_alloc(void *ref, long n) { return ((Run *)ref)->host->NewMem(n); }
@@ -80,7 +80,7 @@ static int run_draw_pict(void *ref, const unsigned char *pic, long len, short w,
     for (y = 0; y < h; y++) {
         const unsigned char *row = (unsigned char *)bm.baseAddr + (long)y * rb;
         for (x = 0; x < w; x++) gray[x] = row[x >> 3] & (0x80 >> (x & 7)) ? 0 : 255;
-        p->host->PictureRect(p->ref, 0, y, w, 1, gray, NULL);
+        p->host->PictureRect(p->ref, 0, y, w, 1, millPixelsGray, gray, NULL);
     }
     DisposePtr(bm.baseAddr);
     p->host->FreeMem(gray);
@@ -154,6 +154,7 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->methods.format = images_format;
     me->methods.font = 0;
     me->methods.gzOut = gzhost_out;
+    me->methods.stage = 0;
     me->base.methods = &me->methods;
     f = me->formats;
     /* in images.h's order (IMG_MACPAINT...) */

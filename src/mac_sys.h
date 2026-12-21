@@ -31,6 +31,7 @@ extern Boolean sys_new_sf;      /* StandardGetFile and StandardPutFile */
 extern Boolean sys_find_folder; /* FindFolder, and so a Preferences folder */
 extern Boolean sys_wne;         /* WaitNextEvent (System 7, or MultiFinder on System 6) */
 extern Boolean sys_outlines;    /* TrueType: the Font Manager's outline calls */
+extern Boolean sys_color;       /* Color QuickDraw, with the main screen at more than 1 bit */
 /* Apple Events (mac_events.c): sys_init installs the handlers where System 7 has them */
 void ae_install(void);
 void ae_go(const char *url);    /* mac_main.c: open an address, as Open Location does */

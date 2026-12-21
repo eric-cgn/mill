@@ -693,6 +693,7 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->methods.format = 0;
     me->methods.font = 0;
     me->methods.gzOut = 0;
+    me->methods.stage = 0;
     me->base.methods = &me->methods;
     setting(&me->whoisSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "whois.iana.org", 0, 0);
     setting(&me->dictSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "dict.org", 0, 0);

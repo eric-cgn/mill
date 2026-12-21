@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "mac_color.h"
 #include "mac_local.h"
 #include "mac_net.h"
 #include "mac_plugin.h"
@@ -461,6 +462,13 @@ static Boolean trap_available(unsigned short trap, TrapType type)
 void sys_init(void)
 {
     long r;
+    SysEnvRec env;
+    /* Color QuickDraw at more than 1 bit: whether color is possible (color_init decides) */
+    if (SysEnvirons(1, &env) == noErr && env.hasColorQD) {
+        PixMapHandle pm = (**GetMainDevice()).gdPMap;
+        screen_depth = (**pm).pixelSize;
+        sys_color = screen_depth > 1;
+    }
     sys_wne = trap_available(_WaitNextEvent, kToolboxTrapType);
     if (!trap_available(GESTALT_TRAP, kOSTrapType)) return;  /* before 6.0.4: none of the rest */
     sys_fsspec = Gestalt(gestaltFSAttr, &r) == noErr && (r & gestaltHasFSSpecCalls);
@@ -471,6 +479,33 @@ void sys_init(void)
     sys_outlines = trap_available(_FontDispatch, kToolboxTrapType) &&
         Gestalt(gestaltFontMgrAttr, &r) == noErr && (r & OUTLINE_FONTS);
     if (Gestalt(gestaltAppleEventsAttr, &r) == noErr && (r & AE_PRESENT)) ae_install();
+}
+
+/* ------------------------------------------------------------ color */
+
+Boolean color_on;
+Plug *stage_plug;
+short screen_depth = 1;
+
+/* After the Plug-Ins are read. The setting "color" is for testing, and isn't shown:
+   "always" draws in color without a color Plug-In (pictures in black and white), "no"
+   never does. */
+void color_init(void)
+{
+    const char *v = setting("color", "");
+    MillOpenParams op;
+    Plug *p = NULL;
+    short i;
+    if (!sys_color || !strcmp(v, "no")) return;
+    /* the last with a stage, as the last format with a key wins */
+    for (i = 0; i < nplugs; i++) if (plugs[i].status == PLUG_READY && (plugs[i].flags & millHasStage)) p = &plugs[i];
+    if (p && plugin_load(p, &op)) {
+        /* open until Mill quits: it holds every picture */
+        p->loaded = true;
+        p->users++;
+        stage_plug = p;
+    }
+    color_on = stage_plug || !strcmp(v, "always");
 }
 
 /* ------------------------------------------------------------ connecting at launch */

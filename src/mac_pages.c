@@ -530,7 +530,7 @@ static Boolean plugin_settings_save(const char *sec, const char *body, long len,
 }
 
 static const char *const plug_status[] = { "", "needs a newer Mill", "name already used", "skipped (Shift held)", "couldn\325t start",
-                                           "made for an older Mill" };
+                                           "made for an older Mill: replace it with a version for this one" };
 
 /* One protocol's or format's line: its link to its settings, what it is, and its state */
 static void plugin_line(Out *o, const Plug *p, const char *key, const char *label, const char *description, Boolean on)

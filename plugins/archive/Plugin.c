@@ -260,6 +260,7 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->methods.format = archives_format;
     me->methods.font = 0;
     me->methods.gzOut = gzhost_out;
+    me->methods.stage = 0;
     me->base.methods = &me->methods;
     f = me->formats;
     /* in archive.h's order (ARC_ZIP...) */

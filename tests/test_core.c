@@ -733,10 +733,15 @@ static int tp_size(void *ref, short w, short h, int photo)
     return err;
 }
 static void tp_drawn(void *ref, short *w, short *h) { TestPic *t = ref; *w = t->w; *h = t->h; }
-static void tp_rect(void *ref, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque)
+static void tp_palette(void *ref, int n, const unsigned char *rgb)
 {
     TestPic *t = ref;
-    if (t->c) canvas_rect(t->c, x, y, w, h, gray, opaque);
+    if (t->c) canvas_palette(t->c, (short)n, rgb);
+}
+static void tp_rect(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
+{
+    TestPic *t = ref;
+    if (t->c) canvas_rect(t->c, x, y, w, h, (short)kind, px, opaque);
 }
 
 static int piece = 7;   /* bytes fed at a time */
@@ -756,7 +761,7 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Bitm
     memset(out, 0, sizeof *out);
     memset(&t, 0, sizeof t);
     t.w = w; t.h = h;
-    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.rect = tp_rect;
+    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.palette = tp_palette; s.rect = tp_rect;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { begin = gif_begin; data = gif_data; end = gif_end; }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { begin = jpeg_begin; data = jpeg_data; end = jpeg_end; }
     else return -1;
@@ -786,7 +791,7 @@ static int image_dims(const unsigned char *d, long len, short *w, short *h)
     PicSink s;
     void *dec;
     int r;
-    s.ref = got; s.size = dims_size; s.drawn = tp_drawn; s.rect = tp_rect;
+    s.ref = got; s.size = dims_size; s.drawn = tp_drawn; s.palette = tp_palette; s.rect = tp_rect;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { dec = gif_begin(&s); r = gif_data(dec, d, len); gif_end(dec); }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { dec = jpeg_begin(&s); r = jpeg_data(dec, d, len); jpeg_end(dec); }
     else return -1;

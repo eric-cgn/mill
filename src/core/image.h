@@ -1,4 +1,5 @@
-/* Pictures made into 1-bit bitmaps: scaled to the size the page asks for and dithered. */
+/* Mill's own picture stage: pictures made into 1-bit bitmaps, scaled to the size the page
+   asks for and dithered. */
 #ifndef MILL_IMAGE_H
 #define MILL_IMAGE_H
 
@@ -23,8 +24,10 @@ int canvas_new(ImageCanvas **c, short w, short h, short sw, short sh);
 /* The pixels will come at another size (a JPEG shrinking as it decodes) */
 int canvas_source(ImageCanvas *c, short sw, short sh);
 void canvas_size(const ImageCanvas *c, short *w, short *h);
-/* Rows of w grays at x, y of its own size; opaque as in picture.h */
-void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque);
+/* The palette for PIX_INDEX rows, and rows of pixels at x, y of its own size, as
+   picture.h's PicSink has them */
+void canvas_palette(ImageCanvas *c, short n, const unsigned char *rgb);
+void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque);
 /* Dither into out (photo: tones stretched first); the canvas is still to be freed */
 int canvas_finish(ImageCanvas *c, int photo, Bitmap1 *out);
 void canvas_free(ImageCanvas *c);

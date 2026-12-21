@@ -19,10 +19,16 @@ static int pic_size(void *ref, short w, short h, int photo)
 
 static void pic_drawn(void *ref, short *w, short *h) { PicRun *p = ref; *w = p->dw; *h = p->dh; }
 
-static void pic_rect(void *ref, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque)
+static void pic_palette(void *ref, int n, const unsigned char *rgb)
 {
     PicRun *p = ref;
-    p->host->PictureRect(p->ref, x, y, w, h, gray, opaque);
+    p->host->PicturePalette(p->ref, (short)n, rgb);
+}
+
+static void pic_rect(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
+{
+    PicRun *p = ref;
+    p->host->PictureRect(p->ref, x, y, w, h, (short)kind, px, opaque);
 }
 
 static OSErr picture_format(MillPlugIn *self, short selector, MillFormatParams *f)
@@ -36,7 +42,7 @@ static OSErr picture_format(MillPlugIn *self, short selector, MillFormatParams *
         p->host = self->host;
         p->ref = f->ref;
         p->dw = p->dh = 0;
-        s.ref = p; s.size = pic_size; s.drawn = pic_drawn; s.rect = pic_rect;
+        s.ref = p; s.size = pic_size; s.drawn = pic_drawn; s.palette = pic_palette; s.rect = pic_rect;
         if (!(p->dec = DECODER_BEGIN(&s))) { self->host->FreeMem(p); return memFullErr; }
         f->state = p;
         return noErr;

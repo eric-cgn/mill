@@ -15,6 +15,12 @@ Interface
   code and skips a Plug-In without it or with another number. When a
   new Mill changes the interface, build again with its kit.
 
+  Mill 3.0 has interface 5. A Plug-In made for Mill 2.1 (interface 4)
+  has to be built again with this kit. PictureRect now says whether its
+  pixels are grays, palette indices, or red, green, and blue, and
+  millFontDraw is given the text's colors. MillPlugIn.h also describes
+  picture stages, which draw pictures in color.
+
 Folders
   Interfaces    MillPlugIn.h: the interface, with notes on every call;
                 MillPlugIn.r: the 'MIfc' resource

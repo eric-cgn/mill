@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "image.h"
+#include "picture.h"
 
 #define MAX_SIDE 2048
 #define MAX_PIXELS (256L * 1024)
@@ -15,6 +16,7 @@ typedef struct {
     short w, h, sw, sh;
     short *xs, *ys;     /* source column/row -> first target column/row; sw+1 and sh+1 long */
     unsigned char *mask;    /* a Bitmap1 mask at the target size, or NULL; see put_mask */
+    unsigned char lut[256]; /* PIX_INDEX: each palette entry's gray */
 } Gray;
 
 /* 0, -1 for a size Mill won't make, or IMAGE_NO_MEMORY */
@@ -190,16 +192,31 @@ int canvas_source(ImageCanvas *c, short sw, short sh)
 
 void canvas_size(const ImageCanvas *c, short *w, short *h) { *w = c->g.w; *h = c->g.h; }
 
-void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque)
+void canvas_palette(ImageCanvas *c, short n, const unsigned char *rgb)
+{
+    unsigned char *lut = c->g.lut;
+    short k;
+    for (k = 0; k < 256; k++, rgb += 3) lut[k] = k < n ? (unsigned char)((rgb[0] * 77 + rgb[1] * 151 + rgb[2] * 28) >> 8) : 0;
+}
+
+void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
 {
     Gray *g = &c->g;
     short i, j;
+    long k;
     /* the first pixels say whether there's a mask: it starts covering nothing */
     if (opaque && !g->mask && mask_init(g)) opaque = NULL;
-    for (j = 0; j < h; j++)
-        for (i = 0; i < w; i++) {
-            put(g, x + i, y + j, gray[(long)j * w + i]);
-            if (g->mask && (!opaque || opaque[(long)j * w + i])) put_mask(g, x + i, y + j);
+    for (j = 0, k = 0; j < h; j++)
+        for (i = 0; i < w; i++, k++) {
+            unsigned char v = px[k];
+            if (kind != PIX_GRAY) {
+                /* a transparent pixel is dithered as white */
+                if (opaque && !opaque[k]) v = 255;
+                else if (kind == PIX_INDEX) v = g->lut[v];
+                else v = (unsigned char)((px[3 * k] * 77 + px[3 * k + 1] * 151 + px[3 * k + 2] * 28) >> 8);
+            }
+            put(g, x + i, y + j, v);
+            if (g->mask && (!opaque || opaque[k])) put_mask(g, x + i, y + j);
         }
 }
 

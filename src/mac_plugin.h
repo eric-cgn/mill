@@ -228,5 +228,7 @@ extern PlugFont plug_fonts[PLUG_FONTS];
 extern short nplug_fonts;
 /* millFont, loading the Plug-In if it isn't: noErr, or why not */
 OSErr plugin_font(MillFontParams *p);
+/* millStage, to the Plug-In whose picture stage is in use (mac_color.h) */
+OSErr plugin_stage(MillStageParams *s);
 
 #endif

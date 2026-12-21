@@ -11,6 +11,7 @@
 #include "core/fmt.h"
 #include "core/inflate.h"
 #include "core/range.h"
+#include "mac_color.h"
 #include "mac_local.h"
 #include "mac_plugin.h"
 #include "mac_sys.h"
@@ -130,6 +131,11 @@ void plugins_quit(void)
     short i;
     for (i = 0; i < nplugs; i++) if (plugs[i].loaded) plugin_close(&plugs[i]);
     if (font_plug.loaded) plugin_close(&font_plug);
+}
+
+OSErr plugin_stage(MillStageParams *s)
+{
+    return call(stage_plug, millStage, s);
 }
 
 OSErr plugin_font(MillFontParams *p)
@@ -923,8 +929,9 @@ static pascal long h_to_mac_roman(const char *in, long len, short cs, char *out,
 }
 
 static pascal OSErr h_picture_size(MillFormatRef f, short w, short h, short photo, short *dw, short *dh);
-static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, short h,
-                                  const unsigned char *gray, const unsigned char *opaque);
+static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, short h, short kind,
+                                  const unsigned char *px, const unsigned char *opaque);
+static pascal void h_picture_palette(MillFormatRef f, short count, const unsigned char *rgb);
 static pascal long h_type_for_name(const char *name, char *out, long size);
 static pascal long h_type_for_finder(OSType t, char *out, long size);
 static pascal OSErr h_entry(MillFormatRef f, const MillEntry *e);
@@ -1026,6 +1033,7 @@ void plugin_host_init(void)
     host.PlugInPage = h_plugin_page;
     host.PictureSize = h_picture_size;
     host.PictureRect = h_picture_rect;
+    host.PicturePalette = h_picture_palette;
     host.Entry = h_entry;
     host.ReadAt = h_read_at;
     host.Size = h_size;
@@ -1041,6 +1049,7 @@ void plugin_host_init(void)
     host.GzData = h_gz_data;
     host.GzUnused = h_gz_unused;
     host.GzEnd = h_gz_end;
+    host.ColorRamp = h_color_ramp;
 }
 
 #ifdef MILL_MEMREPORT
@@ -1228,7 +1237,7 @@ struct MillFormatRun {
     PlugFormat *f;              /* NULL: the bytes go straight out (a page undone from gzip) */
     MillFormatParams prm;
     char type[80], url[300], path[256];
-    ImageCanvas *canvas;
+    void *canvas;               /* the picture stage's, while a picture is made */
     short dw, dh, photo, aw, ah;
     long wants;
     const FmtSink *sink;
@@ -1265,7 +1274,7 @@ static void gz_done(void)
 static void free_run(struct MillFormatRun *r)
 {
     if (!r) return;
-    canvas_free(r->canvas);
+    if (r->canvas) stage_end(r->canvas);
     if (r->gz) { encoding_end(r->gz); gz_done(); }
     if (r->f) done_with(r->f->plug);
     free(r->pend);
@@ -1651,7 +1660,7 @@ int format_end(FmtRun *run, short cut, Bitmap1 *pic, char *type)
             r->prm.len = 0;
             call(r->f->plug, millFormatEnd, &r->prm);   /* a stream may give its last bytes now */
         }
-        if (r->canvas && pic && got != 0) got = canvas_finish(r->canvas, r->photo, pic);
+        if (r->canvas && pic && got != 0) got = stage_finish(r->canvas, r->photo, pic);
         if (type && r->final[0]) snprintf(type, 64, "%s", r->final);
         next = r->next;
         free_run(r);
@@ -1674,21 +1683,27 @@ static pascal OSErr h_picture_size(MillFormatRef f, short w, short h, short phot
             r->dw = (short)((long)r->dw * 7 / 8);
             r->dh = (short)((long)r->dh * 7 / 8);
         }
-        while ((err = canvas_new(&r->canvas, r->dw, r->dh, w, h)) == IMAGE_NO_MEMORY && r->dw > 16 && r->dh > 16) {
+        while ((err = stage_begin(&r->canvas, r->dw, r->dh, w, h)) == IMAGE_NO_MEMORY && r->dw > 16 && r->dh > 16) {
             r->dw = (short)((long)r->dw * 7 / 8);
             r->dh = (short)((long)r->dh * 7 / 8);
         }
-    } else err = canvas_source(r->canvas, w, h);
+    } else err = stage_source(r->canvas, w, h);
     *dw = r->dw;
     *dh = r->dh;
     return err == 0 ? noErr : err == IMAGE_NO_MEMORY ? memFullErr : paramErr;
 }
 
-static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, short h,
-                                  const unsigned char *gray, const unsigned char *opaque)
+static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, short h, short kind,
+                                  const unsigned char *px, const unsigned char *opaque)
 {
     struct MillFormatRun *r = (struct MillFormatRun *)f;
-    if (r->canvas) canvas_rect(r->canvas, x, y, w, h, gray, opaque);
+    if (r->canvas && kind >= millPixelsGray && kind <= millPixelsRGB) stage_rect(r->canvas, x, y, w, h, kind, px, opaque);
+}
+
+static pascal void h_picture_palette(MillFormatRef f, short count, const unsigned char *rgb)
+{
+    struct MillFormatRun *r = (struct MillFormatRun *)f;
+    if (r->canvas) stage_palette(r->canvas, count, rgb);
 }
 
 static pascal long h_type_for_name(const char *name, char *out, long size) { return type_for_name(name, out, size); }
