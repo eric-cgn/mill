@@ -1306,7 +1306,9 @@ static void table(State *S, long node, Ctx c)
 
 /* ------------------------------------------------------------ the tree */
 
-static void walk(State *S, long node, Ctx c)
+/* (without scalar replacement of c, which GCC would keep field by field and write back
+   for every call: smaller, and as fast) */
+__attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, Ctx c)
 {
     const Doc *d = S->d;
     const Node *n = &d->nodes[node];

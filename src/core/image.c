@@ -194,12 +194,7 @@ int canvas_source(ImageCanvas *c, short sw, short sh)
 
 void canvas_size(const ImageCanvas *c, short *w, short *h) { *w = c->g.w; *h = c->g.h; }
 
-void canvas_palette(ImageCanvas *c, short n, const unsigned char *rgb)
-{
-    unsigned char *lut = c->g.lut;
-    short k;
-    for (k = 0; k < 256; k++, rgb += 3) lut[k] = k < n ? (unsigned char)((rgb[0] * 77 + rgb[1] * 151 + rgb[2] * 28) >> 8) : 0;
-}
+void canvas_palette(ImageCanvas *c, short n, const unsigned char *rgb) { pixels_lut(c->g.lut, n, rgb); }
 
 void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
 {
@@ -208,22 +203,8 @@ void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind,
     long k;
     /* the first pixels say whether there's a mask: it starts covering nothing */
     if (opaque && !g->mask && mask_init(g)) opaque = NULL;
-    /* palette indices and RGB become grays first, a row at a time as they come, so the
-       loop below is the one grays always had (a transparent pixel is dithered as white) */
-    if (kind != PIX_GRAY) {
-        long n = (long)w * h;
-        unsigned char *t;
-        if (n > g->ntmp) {
-            free(g->tmp);
-            g->ntmp = (g->tmp = malloc(n)) ? n : 0;
-        }
-        if (!(t = g->tmp)) return;
-        if (kind == PIX_INDEX)
-            for (k = 0; k < n; k++) t[k] = opaque && !opaque[k] ? 255 : g->lut[px[k]];
-        else
-            for (k = 0; k < n; k++, px += 3) t[k] = opaque && !opaque[k] ? 255 : (unsigned char)((px[0] * 77 + px[1] * 151 + px[2] * 28) >> 8);
-        px = t;
-    }
+    /* palette indices and RGB become grays first, so the loop is the one grays always had */
+    if (kind != PIX_GRAY && !(px = pixels_gray(&g->tmp, &g->ntmp, g->lut, kind, px, opaque, (long)w * h))) return;
     for (j = 0, k = 0; j < h; j++)
         for (i = 0; i < w; i++, k++) {
             put(g, x + i, y + j, px[k]);

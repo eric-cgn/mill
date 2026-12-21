@@ -800,12 +800,8 @@ static long plug_run(const Face *f, const MStyle *s, const char *text, long len,
     p.len = len;
     p.pen.h = h;
     p.pen.v = v;
-    p.mode = (s->face & FACE_INVERSE) && !plain_cells && !page_col ? srcBic : srcOr;
-    /* black on white, or white on black for srcBic; in color, the run's and the page's */
-    if (p.mode == srcBic) p.color.red = p.color.green = p.color.blue = 0xFFFF;
-    else p.back.red = p.back.green = p.back.blue = 0xFFFF;
-    p.depth = 1;
-    if (page_col) color_font(&p);
+    p.mode = (s->face & FACE_INVERSE) && !plain_cells ? srcBic : srcOr;
+    if (page_col) color_font(&p);   /* in color: srcOr, the run's color, and the page's */
     return plugin_font(&p) == noErr ? p.width : -1;
 }
 
@@ -889,7 +885,7 @@ static Boolean kept_trim(long need, long limit)
         if (oldest < 0) return false;
         kept_bytes -= bitmap_bytes(&kept[oldest].bm);
         free(kept[oldest].url);
-        stage_free(&kept[oldest].bm);
+        pic_free(&kept[oldest].bm);
         kept[oldest] = kept[--nkept];
     }
     return true;
@@ -933,7 +929,7 @@ static void pics_free(void)
     for (i = 0; i < br->npics; i++) {
         Pic *p = &br->pics[i];
         Kept *k;
-        if (p->owned) stage_free(&p->bm);
+        if (p->owned) pic_free(&p->bm);
         else if (p->state == PIC_SHOWN && (k = kept_find(p->url, p->aw, p->ah))) k->users--;
         free(p->url);
     }
@@ -1421,7 +1417,7 @@ static void draw_picture(const Run *r, short top)
         PenNormal();
         InsetRect(&in, r->face, r->face);
     }
-    if (p && p->state == PIC_SHOWN && !p->unplaced && stage_plug) pstage_draw(&p->bm, &in);
+    if (p && p->state == PIC_SHOWN && !p->unplaced && pic_draw) pic_draw(&p->bm, &in);
     else if (p && p->state == PIC_SHOWN && !p->unplaced) {
         BitMap bm;
         if (page_col) color_plain();    /* a 1-bit picture's own black and white */
@@ -1566,7 +1562,7 @@ static void draw_page(short only)
             if (ln->y + ln->height <= top) continue;
             for (k = ln->first; k < ln->first + ln->count; k++) {
                 const Run *r = &br->lay.runs[k];
-                if (pc && r->kind != RUN_CONTROL) color_run(pc, k, r->link);
+                if (pc) color_run(pc, r, k);
                 if (only >= 0) {
                     if (r->kind == RUN_IMAGE && br->pic_of && br->pic_of[r->text] == only + 1) draw_picture(r, base - r->font);
                     continue;
@@ -1581,12 +1577,7 @@ static void draw_page(short only)
                     continue;
                 }
                 if (r->kind == RUN_IMAGE) { draw_picture(r, base - r->font); continue; }
-                if (r->kind == RUN_CONTROL) {
-                    if (pc) color_plain();
-                    draw_control(r, base - r->font);
-                    if (pc) color_page(pc);
-                    continue;
-                }
+                if (r->kind == RUN_CONTROL) { draw_control(r, base - r->font); continue; }
                 if (r->kind == RUN_MARK) { draw_mark(r, base); continue; }
                 {
                     MStyle rs;
@@ -1737,16 +1728,6 @@ static Boolean make_room(void);
 
 /* Lay the page out again, for the window's width. Returns 0, -1 when memory ran out, or
    -2 when stopped; either way the page shows as far as it got. */
-/* Whether an address is in any window's history: a visited link, for VLINK */
-static Boolean link_seen(const char *url)
-{
-    Browser *b;
-    short i;
-    for (b = browsers; b; b = b->next)
-        for (i = 0; i < b->hist_len; i++) if (!strcmp(b->history[i], url)) return true;
-    return false;
-}
-
 static int relayout(void)
 {
     long i;
@@ -1765,7 +1746,7 @@ static int relayout(void)
     }
     qd_m.progress = NULL;
     br->have_page = true;
-    if (br->lay.col.rgb) color_links(&br->lay, br->page_url, link_seen);
+    if (br->lay.col.rgb) color_links(&br->lay, br->page_url, br->history, br->hist_len);
     for (i = 0; i < br->npics; i++) br->pics[i].unplaced = false;   /* each has its room now */
     /* the page's width: its widest run or frame, and the margin to its right */
     br->page_w = 0;
@@ -2156,7 +2137,7 @@ static Boolean pics_unshow(void)
         Pic *p = &br->pics[i];
         Kept *k;
         if (p->state != PIC_SHOWN) continue;
-        if (p->owned) stage_free(&p->bm);
+        if (p->owned) pic_free(&p->bm);
         else if ((k = kept_find(p->url, p->aw, p->ah))) k->users--;
         memset(&p->bm, 0, sizeof p->bm);
         p->owned = false;
@@ -3633,7 +3614,7 @@ static int decode_image(Pic *p, Response *resp, long body)
     n = strlen(resp->mime + 7);
     memcpy(type, resp->mime + 7, n < 4 ? n : 4);
     n = image_icon(type, (const unsigned char *)resp->buf + body, resp->len - body, &p->bm);
-    return n == 0 && stage_plug ? pstage_from_bitmap(&p->bm) : (int)n;
+    return n == 0 && pic_import ? pic_import(&p->bm) : (int)n;
 }
 
 #define IMAGES_AUTO (-1)    /* load_images: as the settings say */
@@ -3701,7 +3682,7 @@ static void load_images(Response *resp, short which)
         if (!strncmp(p->url, "mill:", 5)) {
             int got;
             while ((got = local_image(p->url, &p->bm)) == IMAGE_NO_MEMORY && make_room()) {}
-            if (got == 0 && stage_plug) got = pstage_from_bitmap(&p->bm);
+            if (got == 0 && pic_import) got = pic_import(&p->bm);
             if (got == IMAGE_NO_MEMORY) out_of_memory();
             if (got) continue;
         } else {
@@ -3723,7 +3704,7 @@ static void load_images(Response *resp, short which)
                 got = format_end(resp->run, stopped ? millCutStop : resp->failed ? millCutBroken :
                                  resp->closed ? millCutClosed : 0, stopped ? NULL : &p->bm, NULL);
                 resp->run = NULL;
-                if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { stage_free(&p->bm); got = -1; }
+                if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { pic_free(&p->bm); got = -1; }
                 if (got == IMAGE_NO_MEMORY) out_of_memory();
             } else if (err == noErr && h.code < 300) {
                 got = decode_image(p, resp, h.body);    /* Mill's own icons (x-rsrc) */
@@ -5862,8 +5843,7 @@ static Browser *new_browser(WindowPtr behind)
     if (r.right - r.left > 640) r.right = r.left + 640;
     if (r.bottom - r.top > 480) r.bottom = r.top + 480;
     /* a color window where color is possible: in black and white it draws as the other would */
-    if (sys_color) x->win = (WindowPtr)NewCWindow(NULL, &r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
-    else x->win = NewWindow(NULL, &r, "\pMill", true, documentProc + 8, behind, true, 0);
+    x->win = sys_color ? color_window(&r, behind) : NewWindow(NULL, &r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
     x->hist_pos = -1;
     x->focus = -1;
     x->scroll_scale = 1;
@@ -6118,7 +6098,7 @@ int mill_run(WindowPtr splash)
     net_keep_secs = keep_alive_secs();
     net_idle = net_waiting;
     plugins_init();
-    color_init();
+    if (sys_color) color_init();
     qd_m.colors = color_on;
     settings_migrate();
     fonts_choose();

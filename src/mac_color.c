@@ -7,6 +7,7 @@
 
 #include "core/url.h"
 #include "mac_color.h"
+#include "mac_local.h"
 #include "mac_sys.h"
 
 /* ------------------------------------------------------------ the page's colors */
@@ -43,9 +44,14 @@ void color_page(const PageColors *pc)
     fore_now = NO_COLOR;
 }
 
-void color_run(const PageColors *pc, long k, short link)
+static const PageColors *back_page;  /* set: a control left the background white */
+
+void color_run(const PageColors *pc, const Run *r, long k)
 {
     unsigned char i = pc->runs[k];
+    short link = r->link;
+    if (r->kind == RUN_CONTROL) { color_plain(); back_page = pc; return; }
+    if (back_page) { color_page(pc); back_page = NULL; }
     if (i) fore(pc->rgb[i]);
     else if (!link) fore(pc->text ? pc->rgb[pc->text] : 0L);
     else if (pc->seen && pc->seen[link - 1]) fore(pc->vlink ? pc->rgb[pc->vlink] : VLINK_COLOR);
@@ -69,6 +75,7 @@ void color_plain(void)
 
 void color_font(MillFontParams *p)
 {
+    p->mode = srcOr;
     GetForeColor(&p->color);
     GetBackColor(&p->back);
     p->depth = screen_depth;
@@ -79,15 +86,23 @@ void color_black(void)
     fore(0L);
 }
 
-void color_links(Layout *L, const char *page, Boolean (*seen)(const char *url))
+void color_links(Layout *L, const char *page, char *const *history, short n)
 {
     char url[300];
     long i;
+    short h;
     free(L->col.seen);
     L->col.seen = L->nlinks ? calloc(L->nlinks, 1) : NULL;
     for (i = 0; L->col.seen && i < L->nlinks; i++)
-        L->col.seen[i] = !url_resolve(page, L->links[i], url, sizeof url) && seen(url);
+        if (!url_resolve(page, L->links[i], url, sizeof url))
+            for (h = 0; h < n && !L->col.seen[i]; h++) L->col.seen[i] = !strcmp(history[h], url);
 }
+
+WindowPtr color_window(const Rect *r, WindowPtr behind)
+{
+    return (WindowPtr)NewCWindow(NULL, r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
+}
+
 
 static OSErr stage_call(MillStageParams *s)
 {
@@ -96,7 +111,7 @@ static OSErr stage_call(MillStageParams *s)
 
 static int stage_err(OSErr err) { return err == noErr ? 0 : err == memFullErr ? IMAGE_NO_MEMORY : -1; }
 
-int pstage_begin(void **c, short w, short h, short sw, short sh)
+static int pstage_begin(void **c, short w, short h, short sw, short sh)
 {
     MillStageParams s;
     OSErr err;
@@ -108,7 +123,7 @@ int pstage_begin(void **c, short w, short h, short sw, short sh)
     return *c ? 0 : err == noErr ? IMAGE_NO_MEMORY : stage_err(err);
 }
 
-int pstage_source(void *c, short sw, short sh)
+static int pstage_source(void *c, short sw, short sh)
 {
     MillStageParams s;
     memset(&s, 0, sizeof s);
@@ -118,7 +133,7 @@ int pstage_source(void *c, short sw, short sh)
     return stage_err(stage_call(&s));
 }
 
-void pstage_palette(void *c, short n, const unsigned char *rgb)
+static void pstage_palette(void *c, short n, const unsigned char *rgb)
 {
     MillStageParams s;
     memset(&s, 0, sizeof s);
@@ -129,7 +144,7 @@ void pstage_palette(void *c, short n, const unsigned char *rgb)
     stage_call(&s);
 }
 
-void pstage_rect(void *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
+static void pstage_rect(void *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
 {
     MillStageParams s;
     memset(&s, 0, sizeof s);
@@ -142,7 +157,7 @@ void pstage_rect(void *c, short x, short y, short w, short h, short kind, const 
     stage_call(&s);
 }
 
-int pstage_finish(void *c, int photo, Bitmap1 *out)
+static int pstage_finish(void *c, int photo, Bitmap1 *out)
 {
     MillStageParams s;
     OSErr err;
@@ -157,7 +172,7 @@ int pstage_finish(void *c, int photo, Bitmap1 *out)
     return stage_err(err);
 }
 
-void pstage_end(void *c)
+static void pstage_end(void *c)
 {
     MillStageParams s;
     if (!c) return;
@@ -167,7 +182,7 @@ void pstage_end(void *c)
     stage_call(&s);
 }
 
-void pstage_draw(const Bitmap1 *b, const Rect *in)
+static void pstage_draw(const Bitmap1 *b, const Rect *in)
 {
     MillStageParams s;
     memset(&s, 0, sizeof s);
@@ -177,7 +192,7 @@ void pstage_draw(const Bitmap1 *b, const Rect *in)
     stage_call(&s);
 }
 
-void pstage_free(Bitmap1 *b)
+static void pstage_free(Bitmap1 *b)
 {
     MillStageParams s;
     if (!b->bits && !b->mask) return;
@@ -188,7 +203,7 @@ void pstage_free(Bitmap1 *b)
     b->bits = b->mask = NULL;
 }
 
-int pstage_from_bitmap(Bitmap1 *b)
+static int pstage_from_bitmap(Bitmap1 *b)
 {
     Bitmap1 out;
     void *c;
@@ -225,4 +240,35 @@ pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count
         if (sys_color) pixels[i] = Color2Index(&c);
         else pixels[i] = ((long)c.red * 77 + (long)c.green * 151 + (long)c.blue * 28) >> 8 < 32768;
     }
+}
+
+/* ------------------------------------------------------------ deciding */
+
+/* The setting "color" is for testing, and isn't shown: "always" draws in color without a
+   color Plug-In (pictures in black and white), "no" never does. */
+void color_init(void)
+{
+    const char *v = setting("color", "");
+    MillOpenParams op;
+    Plug *p = NULL;
+    short i;
+    if (!strcmp(v, "no")) return;
+    /* the last with a stage, as the last format with a key wins */
+    for (i = 0; i < nplugs; i++) if (plugs[i].status == PLUG_READY && (plugs[i].flags & millHasStage)) p = &plugs[i];
+    if (p && plugin_load(p, &op)) {
+        /* open until Mill quits: it holds every picture */
+        p->loaded = true;
+        p->users++;
+        stage_plug = p;
+        pic_begin = pstage_begin;
+        pic_source = pstage_source;
+        pic_palette = pstage_palette;
+        pic_rect = pstage_rect;
+        pic_finish = pstage_finish;
+        pic_end = pstage_end;
+        pic_free = pstage_free;
+        pic_draw = pstage_draw;
+        pic_import = pstage_from_bitmap;
+    }
+    color_on = stage_plug || !strcmp(v, "always");
 }

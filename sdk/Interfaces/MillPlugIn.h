@@ -321,7 +321,8 @@ typedef struct MillEntry {
    - millFontWidth: text's width in pixels, as Draw would advance.
    - millFontDraw: draw text in the current port from pen, on the baseline, in mode
      (srcOr; srcBic for white text on a dark background at 1 bit), and give its
-     width. It's given the text's color, the color behind it, and the screen's depth.
+     width. In color it's given the text's color, the color behind it, and the
+     screen's depth.
    A face without outlines is the Plug-In's to make (Web Fonts: bold italic is the
    italic made bold, as QuickDraw makes it: one pixel wider). Mill draws underlines.
    millFontOpen also gives the size's ascent, descent, and leading, which Mill makes
@@ -349,10 +350,10 @@ typedef struct MillFontParams {
     short mode;             /* Draw: srcOr or srcBic */
     long width;             /* out: Width and Draw */
     short ascent, descent, leading; /* out: Open, in pixels, as FontInfo's */
-    /* Draw: the text's color and the color behind it, and the main screen's depth in
-       bits a pixel (1 on a black-and-white Mac). At depth 1 they're black and white,
-       the other way around for srcBic. Deeper, Mill has set the port's foreground
-       color to color, so a 1-bit letter drawn with srcOr comes out in it. */
+    /* Draw, when Mill draws in color: the text's color and the color behind it, and the
+       main screen's depth in bits a pixel. Mill has set the port's foreground color to
+       color, so a 1-bit letter drawn with srcOr (mode, then) comes out in it. On a
+       black-and-white screen depth is 0, and mode says black or white. */
     RGBColor color, back;
     short depth;
 } MillFontParams;

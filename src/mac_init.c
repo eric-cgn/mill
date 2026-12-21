@@ -488,27 +488,6 @@ Boolean color_on;
 Plug *stage_plug;
 short screen_depth = 1;
 
-/* After the Plug-Ins are read. The setting "color" is for testing, and isn't shown:
-   "always" draws in color without a color Plug-In (pictures in black and white), "no"
-   never does. */
-void color_init(void)
-{
-    const char *v = setting("color", "");
-    MillOpenParams op;
-    Plug *p = NULL;
-    short i;
-    if (!sys_color || !strcmp(v, "no")) return;
-    /* the last with a stage, as the last format with a key wins */
-    for (i = 0; i < nplugs; i++) if (plugs[i].status == PLUG_READY && (plugs[i].flags & millHasStage)) p = &plugs[i];
-    if (p && plugin_load(p, &op)) {
-        /* open until Mill quits: it holds every picture */
-        p->loaded = true;
-        p->users++;
-        stage_plug = p;
-    }
-    color_on = stage_plug || !strcmp(v, "always");
-}
-
 /* ------------------------------------------------------------ connecting at launch */
 
 #define CHECK_LOOKUP_TICKS (10 * 60L)   /* the splash waits on the name 10 seconds at most */

@@ -31,6 +31,12 @@ void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind,
 /* Dither into out (photo: tones stretched first); the canvas is still to be freed */
 int canvas_finish(ImageCanvas *c, int photo, Bitmap1 *out);
 void canvas_free(ImageCanvas *c);
+/* What canvas_palette and canvas_rect use for pixels that aren't grays (core/pixels.c): a
+   palette's 256 grays into lut, and n palette indices or RGB pixels as grays, in *buf (*have
+   bytes, grown as needed), or NULL without the memory */
+void pixels_lut(unsigned char *lut, short n, const unsigned char *rgb);
+const unsigned char *pixels_gray(unsigned char **buf, long *have, const unsigned char *lut, short kind,
+                                 const unsigned char *px, const unsigned char *opaque, long n);
 /* A Mac icon resource's data as a picture: type is its four characters ('ics#' and
    'ICN#' carry a mask; 'ICON' and 'SICN', the first of a list, don't). 0, -1 if it
    isn't one of those or is too short, or IMAGE_NO_MEMORY. */
