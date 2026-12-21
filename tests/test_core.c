@@ -745,6 +745,7 @@ static void tp_rect(void *ref, short x, short y, short w, short h, int kind, con
 }
 
 static int piece = 7;   /* bytes fed at a time */
+static int indexed;     /* GIF gives palette indices (for a color stage), not grays */
 
 /* 0, -1 (not a picture, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
 static int image_decode(const unsigned char *d, long len, short w, short h, Bitmap1 *out,
@@ -761,7 +762,7 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Bitm
     memset(out, 0, sizeof *out);
     memset(&t, 0, sizeof t);
     t.w = w; t.h = h;
-    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.palette = tp_palette; s.rect = tp_rect;
+    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.palette = indexed ? tp_palette : NULL; s.rect = tp_rect;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { begin = gif_begin; data = gif_data; end = gif_end; }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { begin = jpeg_begin; data = jpeg_data; end = jpeg_end; }
     else return -1;
@@ -933,6 +934,16 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
                 image_free(&c);
             }
             piece = 7;
+            /* the same from palette indices as from the grays GIF looks up itself */
+            {
+                Bitmap1 c;
+                indexed = 1;
+                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits &&
+                      !memcmp(c.bits, b.bits, (long)b.row_bytes * h) && !c.mask == !b.mask &&
+                      (!b.mask || !memcmp(c.mask, b.mask, (long)b.row_bytes * h)));
+                image_free(&c);
+                indexed = 0;
+            }
         }
         image_free(&b);
     }

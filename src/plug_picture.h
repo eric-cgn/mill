@@ -3,6 +3,8 @@
    _END, then includes this, so each has its own copy in its own segment. */
 #include "core/picture.h"
 
+extern struct Plug *stage_plug;     /* mac_color.h */
+
 typedef struct {
     const MillHost *host;
     MillFormatRef ref;
@@ -42,7 +44,10 @@ static OSErr picture_format(MillPlugIn *self, short selector, MillFormatParams *
         p->host = self->host;
         p->ref = f->ref;
         p->dw = p->dh = 0;
-        s.ref = p; s.size = pic_size; s.drawn = pic_drawn; s.palette = pic_palette; s.rect = pic_rect;
+        s.ref = p; s.size = pic_size; s.drawn = pic_drawn; s.rect = pic_rect;
+        /* Mill's own 1-bit stage takes grays, which GIF makes as it decodes, as it always
+           has; a color stage gets the palette and its indices */
+        s.palette = stage_plug ? pic_palette : NULL;
         if (!(p->dec = DECODER_BEGIN(&s))) { self->host->FreeMem(p); return memFullErr; }
         f->state = p;
         return noErr;

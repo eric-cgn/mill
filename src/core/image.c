@@ -17,7 +17,7 @@ typedef struct {
     short *xs, *ys;     /* source column/row -> first target column/row; sw+1 and sh+1 long */
     unsigned char *mask;    /* a Bitmap1 mask at the target size, or NULL; see put_mask */
     unsigned char lut[256]; /* PIX_INDEX: each palette entry's gray */
-    unsigned char *tmp;     /* rows given as RGB, as grays */
+    unsigned char *tmp;     /* a row given as indices or RGB, as grays */
     long ntmp;
 } Gray;
 
@@ -208,10 +208,9 @@ void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind,
     long k;
     /* the first pixels say whether there's a mask: it starts covering nothing */
     if (opaque && !g->mask && mask_init(g)) opaque = NULL;
-    /* RGB becomes grays first, a row at a time as it comes. Palette indices are looked up
-       as they're put, as GIF's decoder did before it gave indices, so a GIF costs what it
-       did. A transparent pixel is dithered as white. */
-    if (kind == PIX_RGB) {
+    /* palette indices and RGB become grays first, a row at a time as they come, so the
+       loop below is the one grays always had (a transparent pixel is dithered as white) */
+    if (kind != PIX_GRAY) {
         long n = (long)w * h;
         unsigned char *t;
         if (n > g->ntmp) {
@@ -219,21 +218,17 @@ void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind,
             g->ntmp = (g->tmp = malloc(n)) ? n : 0;
         }
         if (!(t = g->tmp)) return;
-        for (k = 0; k < n; k++, px += 3) t[k] = opaque && !opaque[k] ? 255 : (unsigned char)((px[0] * 77 + px[1] * 151 + px[2] * 28) >> 8);
+        if (kind == PIX_INDEX)
+            for (k = 0; k < n; k++) t[k] = opaque && !opaque[k] ? 255 : g->lut[px[k]];
+        else
+            for (k = 0; k < n; k++, px += 3) t[k] = opaque && !opaque[k] ? 255 : (unsigned char)((px[0] * 77 + px[1] * 151 + px[2] * 28) >> 8);
         px = t;
     }
-    if (kind == PIX_INDEX)
-        for (j = 0, k = 0; j < h; j++)
-            for (i = 0; i < w; i++, k++) {
-                put(g, x + i, y + j, opaque && !opaque[k] ? 255 : g->lut[px[k]]);
-                if (g->mask && (!opaque || opaque[k])) put_mask(g, x + i, y + j);
-            }
-    else
-        for (j = 0, k = 0; j < h; j++)
-            for (i = 0; i < w; i++, k++) {
-                put(g, x + i, y + j, px[k]);
-                if (g->mask && (!opaque || opaque[k])) put_mask(g, x + i, y + j);
-            }
+    for (j = 0, k = 0; j < h; j++)
+        for (i = 0; i < w; i++, k++) {
+            put(g, x + i, y + j, px[k]);
+            if (g->mask && (!opaque || opaque[k])) put_mask(g, x + i, y + j);
+        }
 }
 
 __attribute__((optimize("O2"))) int canvas_finish(ImageCanvas *c, int photo, Bitmap1 *out)

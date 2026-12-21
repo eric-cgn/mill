@@ -15,7 +15,8 @@ typedef struct {
     int (*size)(void *ref, short w, short h, int photo);
     /* The draw size, once size has been called (for JPEG's choice of shrinking) */
     void (*drawn)(void *ref, short *w, short *h);
-    /* The palette for PIX_INDEX rows: n colors of three bytes, red, green, and blue */
+    /* The palette for PIX_INDEX rows: n colors of three bytes, red, green, and blue. NULL
+       asks for grays: GIF looks its palette up itself and gives PIX_GRAY rows. */
     void (*palette)(void *ref, int n, const unsigned char *rgb);
     /* Rows of w pixels of kind at x, y: PIX_GRAY a byte each (0 black, 255 white),
        PIX_INDEX a byte each into the palette, PIX_RGB three bytes each. opaque, if not
