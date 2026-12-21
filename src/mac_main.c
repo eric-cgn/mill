@@ -3614,13 +3614,20 @@ static int decode_image(Pic *p, Response *resp, long body)
     n = strlen(resp->mime + 7);
     memcpy(type, resp->mime + 7, n < 4 ? n : 4);
     n = image_icon(type, (const unsigned char *)resp->buf + body, resp->len - body, &p->bm);
+    if (n == -1 && stage_plug) {
+        /* a color icon, which only a color stage draws */
+        OSType t;
+        memcpy(&t, type, 4);
+        return color_icon(t, resp->buf + body, resp->len - body, NULL, &p->bm);
+    }
     return n == 0 && pic_import ? pic_import(&p->bm) : (int)n;
 }
 
 #define IMAGES_AUTO (-1)    /* load_images: as the settings say */
 /* A page's pictures stop loading by themselves while this much is left, for laying the
-   page out again, dialogs, and menus; a picture asked for by itself may use it */
-#define PICTURE_ROOM (32L * 1024)
+   page out again, dialogs, and menus; a picture asked for by itself may use it. A color
+   stage's images take a byte a pixel, 8 times what 1-bit ones take. */
+#define PICTURE_ROOM (32L * 1024 * (stage_plug ? 8 : 1))
 #define PICTURE_BUFFER (16L * 1024)  /* a picture's reply: headers, and icons kept whole */
 
 /* Pictures came whose size the page didn't give: the page is laid out again to make room
@@ -3682,7 +3689,6 @@ static void load_images(Response *resp, short which)
         if (!strncmp(p->url, "mill:", 5)) {
             int got;
             while ((got = local_image(p->url, &p->bm)) == IMAGE_NO_MEMORY && make_room()) {}
-            if (got == 0 && pic_import) got = pic_import(&p->bm);
             if (got == IMAGE_NO_MEMORY) out_of_memory();
             if (got) continue;
         } else {

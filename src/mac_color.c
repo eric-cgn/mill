@@ -217,6 +217,37 @@ static int pstage_from_bitmap(Bitmap1 *b)
     return err;
 }
 
+int color_icon(OSType type, const void *data, long len, const void *mask, Bitmap1 *out)
+{
+    MillStageParams s;
+    OSErr err;
+    memset(out, 0, sizeof *out);
+    memset(&s, 0, sizeof s);
+    s.what = millStageIcon;
+    s.type = type;
+    s.pixels = data;
+    s.len = len;
+    s.opaque = mask;
+    s.picture = (MillPicture *)out;
+    err = stage_call(&s);
+    if (err == noErr && !out->bits) err = memFullErr;
+    return stage_err(err);
+}
+
+int color_system_icon(short id, Handle mask, Bitmap1 *bm)
+{
+    Handle c = screen_depth > 4 ? GetResource('ics8', id) : NULL;
+    int got;
+    if (!c && !(c = GetResource('ics4', id))) return -1;
+    if (GetHandleSize(mask) < 64) return -1;
+    HLock(c);
+    HLock(mask);
+    got = color_icon(screen_depth > 4 && GetHandleSize(c) >= 256 ? 'ics8' : 'ics4', *c, GetHandleSize(c), *mask, bm);
+    HUnlock(mask);
+    HUnlock(c);
+    return got;
+}
+
 pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count, long *pixels)
 {
     short i;

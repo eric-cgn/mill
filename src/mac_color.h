@@ -32,6 +32,13 @@ extern void (*pic_end)(void *c);
 extern void (*pic_free)(Bitmap1 *b);
 extern void (*pic_draw)(const Bitmap1 *b, const Rect *in);
 extern int (*pic_import)(Bitmap1 *b);
+/* A Mac icon resource in color, as the stage makes it: type 'ics8', 'ics4', 'icl8', 'icl4',
+   or 'cicn', and mask, if not NULL, the 'ics#' or 'ICN#' it takes its mask from. 0, -1 if
+   the stage doesn't draw it, or IMAGE_NO_MEMORY. Only while stage_plug is set. */
+int color_icon(OSType type, const void *data, long len, const void *mask, Bitmap1 *out);
+/* The System's color icon at id ('ics8', or 'ics4' on a screen of 16 colors or fewer, or
+   without one), with the mask of mask, its 'ics#': 0, -1 if there's none, or IMAGE_NO_MEMORY */
+int color_system_icon(short id, Handle mask, Bitmap1 *out);
 
 /* Drawing a page in color (draw_page, when its layout kept colors). Each sets the port's
    foreground color only when it changes. color_page sets the background to the page's and

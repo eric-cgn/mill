@@ -4,6 +4,7 @@
 
 #include "core/charset.h"
 #include "core/filetypes.h"
+#include "mac_color.h"
 #include "mac_local.h"
 #include "mac_sys.h"
 #include "mac_memreport.h"
@@ -309,6 +310,7 @@ int form_field(const char *body, long len, const char *name, char *out_buf, int 
     return 0;
 }
 
+/* An image from Mill itself, ready for the image stage in use */
 int local_image(const char *url, Bitmap1 *bm)
 {
     Handle h;
@@ -320,14 +322,18 @@ int local_image(const char *url, Bitmap1 *bm)
            ('ics#' 64 to 79). The System file is open with or without the Finder. */
         static const short SYSTEM_ICON[11] = { -3999, -4000, 0, 0, -4000, -3996, 0, -3995, 0, 0, -3998 };
         long id = atol(url + 12);
+        short sys;
         int got;
         if (id < 64 || id > 79) return -1;
-        h = sys_seven && id - 64 < 11 && SYSTEM_ICON[id - 64] ? GetResource('ics#', SYSTEM_ICON[id - 64]) : NULL;
+        sys = sys_seven && id - 64 < 11 ? SYSTEM_ICON[id - 64] : 0;
+        h = sys ? GetResource('ics#', sys) : NULL;
+        /* in color, its color icon, if the System has one */
+        if (h && stage_plug && (got = color_system_icon(sys, h, bm)) != -1) return got;
         if (!h && !(h = GetResource('ics#', (short)id))) return -1;
         HLock(h);
         got = image_icon("ics#", (const unsigned char *)*h, GetHandleSize(h), bm);
         HUnlock(h);
-        return got;
+        return got == 0 && pic_import ? pic_import(bm) : got;
     }
     if (strcmp(url, "mill://splash")) return -1;
     if (!(h = GetResource('SPLS', 128))) return IMAGE_NO_MEMORY;  /* it's always there */
@@ -342,7 +348,8 @@ int local_image(const char *url, Bitmap1 *bm)
     if (bm->bits) memcpy(bm->bits, *h + 6, size);
     HUnlock(h);
     ReleaseResource(h);
-    return bm->bits ? 0 : IMAGE_NO_MEMORY;
+    if (!bm->bits) return IMAGE_NO_MEMORY;
+    return pic_import ? pic_import(bm) : 0;
 }
 
 #ifdef MILL_MEMREPORT

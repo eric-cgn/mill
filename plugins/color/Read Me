@@ -1,0 +1,31 @@
+Color Images
+
+A Plug-In for Mill. Put it in the "Mill Plug-Ins" folder.
+
+With Color Images installed, Mill draws pages, images, and icons in color
+on a Mac with Color QuickDraw and a screen set to more than 1 bit. The
+Color setting, under General on Mill's Settings page, turns color off.
+Mill decides at launch, so a change to the setting or to the screen's
+depth takes effect the next time Mill starts. On a black-and-white Mac
+Mill draws as it always has, and Color Images does nothing.
+
+Images are dithered to the 216 colors of the cube in the Mac's standard
+256-color palette, the colors Netscape Navigator and Internet Explorer
+call browser-safe. Mill never changes the screen's colors. The dither is
+ordered (a 4 x 4 Bayer matrix), so rows can arrive in any order, as an
+interlaced GIF's do, and nothing is kept for an image but its pixels at
+the size it's drawn. That's a byte a pixel, plus a bit a pixel for a
+transparent GIF's mask. The same pixels are drawn at 256 colors,
+thousands, or millions, and CopyBits maps them to the screen at 16 colors
+or 16 grays. Mill's own GIF and JPEG decoders give it red, green, and
+blue. Image Formats gives it grays.
+
+On System 7, listings show the System's own color icons, as the Finder
+does: 'ics8' on a screen of 256 colors or more, and 'ics4' at 16 colors.
+A Plug-In may also serve its own color icons as x-rsrc/ics4, ics8, icl4,
+icl8, or cicn. An icon without a mask of its own is masked by its outline.
+
+Color Images needs a 68020 or later, as Color QuickDraw does, and System
+6.0.3 or later. It uses no Gestalt calls.
+
+Build: ./build.sh writes build/Color Images.bin.

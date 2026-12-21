@@ -688,9 +688,13 @@ enum { millPixelsGray = 0, millPixelsRGB = 1 };
    - millStageEnd: free canvas, finished or not.
    - millStageDraw: draw picture into bounds in the current port. The page under
      it is already drawn.
-   - millStageFree: free what picture holds. */
+   - millStageFree: free what picture holds.
+   - millStageIcon: make picture from a Mac icon resource of type, len bytes at
+     pixels ('ics4', 'ics8', 'icl4', 'icl8', or 'cicn'). opaque, if not NULL, is
+     the 'ics#' or 'ICN#' of the same icon, whose mask it takes. paramErr for a
+     type it doesn't draw, and Mill uses the black-and-white icon then. */
 enum { millStageBegin = 0, millStageSource = 1, millStageRect = 2, millStageFinish = 3,
-       millStageEnd = 4, millStageDraw = 5, millStageFree = 6 };
+       millStageEnd = 4, millStageDraw = 5, millStageFree = 6, millStageIcon = 7 };
 
 typedef struct MillPicture {
     short width, height;    /* the size it's drawn at */
@@ -706,11 +710,13 @@ typedef struct MillStageParams {
     short sw, sh;           /* Begin, Source: the size the pixels come at */
     short x, y;             /* Rect */
     short kind;             /* Rect: millPixels... */
-    const unsigned char *pixels;    /* Rect */
-    const unsigned char *opaque;    /* Rect */
+    const unsigned char *pixels;    /* Rect, Icon */
+    const unsigned char *opaque;    /* Rect, Icon */
     short photo;            /* Finish */
     MillPicture *picture;   /* Finish: out; Draw, Free: in */
     Rect bounds;            /* Draw */
+    OSType type;            /* Icon */
+    long len;               /* Icon */
 } MillStageParams;
 
 /* For ToMacRoman, and MillEntry.charset (millMacRoman and millCP437 there only) */
