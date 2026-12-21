@@ -6082,27 +6082,19 @@ static Boolean net_waiting(void)
 }
 
 /* Once, at startup: the Plug-Ins skipped as made for another interface (mill://plugins
-   lists them too). Those made for an older Mill are named first. */
+   lists them too) */
 static void skipped_alert(void)
 {
     char text[256];
-    static const short kinds[2] = { PLUG_OLDER, PLUG_NEWER };
-    short i, n = 0, more = 0, pass, k;
-    long len = 0;
-    for (k = 0; k < 2; k++) {
-        short had = n;
-        pass = kinds[k];
-        for (i = 0; i < nplugs; i++) {
-            long m;
-            if (plugs[i].status != pass) continue;
-            m = strlen(plugs[i].file);
-            if (len + m + 40 > 150) { more++; continue; }
-            if (n == had)
-                len += sprintf(text + len, pass == PLUG_OLDER ? "These Plug-Ins are for an older Mill. Replace them with new versions: " :
-                               "%sThese need a newer Mill: ", n ? ". " : "");
-            len += sprintf(text + len, "%s%s", n > had ? ", " : "", plugs[i].file);
-            n++;
-        }
+    short i, n = 0, more = 0;
+    long len = sprintf(text, "These Plug-Ins are for another Mill. Replace them with new versions: ");
+    for (i = 0; i < nplugs; i++) {
+        long k;
+        if (plugs[i].status != PLUG_OLDER && plugs[i].status != PLUG_NEWER) continue;
+        k = strlen(plugs[i].file);
+        if (len + k + 16 > 140) { more++; continue; }
+        len += sprintf(text + len, "%s%s", n ? ", " : "", plugs[i].file);
+        n++;
     }
     if (!n) return;
     if (more) sprintf(text + len, ", and %d more.", more);

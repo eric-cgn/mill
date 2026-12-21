@@ -31,10 +31,10 @@ enum { LAYOUT, MEASURE_MIN, MEASURE_MAX };
 typedef struct {
     short font, size_index;
     unsigned char face;
+    unsigned char color;    /* FONT COLOR, an index into Layout.col (0: the page's text or link color) */
     short link;
     char pre, align, hidden;
     char dark;              /* on a dark background: text goes white */
-    unsigned char color;    /* FONT COLOR, an index into Layout.col (0: the page's text or link color) */
 } Ctx;
 
 /* A table measured for an enclosing table: its narrowest and widest, and each cell's (two

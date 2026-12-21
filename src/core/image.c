@@ -17,6 +17,8 @@ typedef struct {
     short *xs, *ys;     /* source column/row -> first target column/row; sw+1 and sh+1 long */
     unsigned char *mask;    /* a Bitmap1 mask at the target size, or NULL; see put_mask */
     unsigned char lut[256]; /* PIX_INDEX: each palette entry's gray */
+    unsigned char *tmp;     /* a row given as indices or RGB, as grays */
+    long ntmp;
 } Gray;
 
 /* 0, -1 for a size Mill won't make, or IMAGE_NO_MEMORY */
@@ -40,7 +42,7 @@ static int gray_init(Gray *g, short w, short h, short sw, short sh)
 
 static void gray_free(Gray *g)
 {
-    free(g->px); free(g->xs); free(g->ys); free(g->mask);
+    free(g->px); free(g->xs); free(g->ys); free(g->mask); free(g->tmp);
 }
 
 static short row_bytes(short w) { return (short)((w + 15) / 16 * 2); }
@@ -206,16 +208,25 @@ void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind,
     long k;
     /* the first pixels say whether there's a mask: it starts covering nothing */
     if (opaque && !g->mask && mask_init(g)) opaque = NULL;
+    /* palette indices and RGB become grays first, a row at a time as they come, so the
+       loop below is the one grays always had (a transparent pixel is dithered as white) */
+    if (kind != PIX_GRAY) {
+        long n = (long)w * h;
+        unsigned char *t;
+        if (n > g->ntmp) {
+            free(g->tmp);
+            g->ntmp = (g->tmp = malloc(n)) ? n : 0;
+        }
+        if (!(t = g->tmp)) return;
+        if (kind == PIX_INDEX)
+            for (k = 0; k < n; k++) t[k] = opaque && !opaque[k] ? 255 : g->lut[px[k]];
+        else
+            for (k = 0; k < n; k++, px += 3) t[k] = opaque && !opaque[k] ? 255 : (unsigned char)((px[0] * 77 + px[1] * 151 + px[2] * 28) >> 8);
+        px = t;
+    }
     for (j = 0, k = 0; j < h; j++)
         for (i = 0; i < w; i++, k++) {
-            unsigned char v = px[k];
-            if (kind != PIX_GRAY) {
-                /* a transparent pixel is dithered as white */
-                if (opaque && !opaque[k]) v = 255;
-                else if (kind == PIX_INDEX) v = g->lut[v];
-                else v = (unsigned char)((px[3 * k] * 77 + px[3 * k + 1] * 151 + px[3 * k + 2] * 28) >> 8);
-            }
-            put(g, x + i, y + j, v);
+            put(g, x + i, y + j, px[k]);
             if (g->mask && (!opaque || opaque[k])) put_mask(g, x + i, y + j);
         }
 }
