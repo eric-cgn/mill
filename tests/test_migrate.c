@@ -9,7 +9,7 @@
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
-#define AGENT "Mozilla/1.22 (compatible; Mill/2.1; Macintosh; 68K)"
+#define AGENT "Mozilla/4.0 (compatible; Mill/3.0; Macintosh; 68K)"
 
 static char names[32][32], values[32][128];
 static int n;
@@ -96,6 +96,10 @@ int main(void)
     static const char *const own_agent[] = { "user_agent=Mozilla/1.22 (compatible; Mill/2.0 beta; Macintosh; 68K)", NULL };
     static const char *const other_agent[] = { "user_agent=Lynx/2.7", NULL };
     static const char *const v19_agent[] = { "version=1.9", "user_agent=Mozilla/1.22 (compatible; Mill/1.9; Macintosh; 68K)", NULL };
+    static const char *const v214_agent[] = { "version=2.1.4", "user_agent=Mozilla/1.22 (compatible; Mill/2.1.4; Macintosh; 68K)", NULL };
+    static const char *const v30_agent[] = { "version=3.0d1", "user_agent=Mozilla/4.0 (compatible; Mill/3.0d1; Macintosh; 68K)", NULL };
+    static const char *const typed_agent[] = { "version=2.1.4", "user_agent=Mozilla/1.22 (compatible; MyMac/1.0; Macintosh; 68K)", NULL };
+    static const char *const typed4_agent[] = { "version=2.1.4", "user_agent=Mozilla/4.0 (compatible; MSIE 4.0; Mac_68000)", NULL };
 
     upgrade(v201, 1);
     CHECK(is("font_prop", "Mill Serif"));
@@ -147,6 +151,16 @@ int main(void)
     upgrade(v19_agent, 1);
     CHECK(is("user_agent", AGENT));
     CHECK(is("welcome", NULL));     /* a version was saved: not before 2.1 */
+    /* 2.1.4's Mozilla/1.22 becomes Mozilla/4.0, and a 3.0 build's is brought up to date */
+    upgrade(v214_agent, 1);
+    CHECK(is("user_agent", AGENT));
+    upgrade(v30_agent, 1);
+    CHECK(is("user_agent", AGENT));
+    /* ones the user typed stay, whatever Mozilla version they start with */
+    upgrade(typed_agent, 1);
+    CHECK(is("user_agent", "Mozilla/1.22 (compatible; MyMac/1.0; Macintosh; 68K)"));
+    upgrade(typed4_agent, 1);
+    CHECK(is("user_agent", "Mozilla/4.0 (compatible; MSIE 4.0; Mac_68000)"));
 
     /* bookmarks saved by the 2.1 builds still called 2.0.1, which started with seven: the
        final test's settings file, exactly */

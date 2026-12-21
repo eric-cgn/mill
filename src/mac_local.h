@@ -26,7 +26,7 @@ extern long (*local_fetch)(const char *url, char *buf, long size, char *why, int
 #define MILL_DEFAULT_HOME "mill://about"
 #define MILL_WELCOME "http://welcome.1in1e6.com/"   /* opened once, while the welcome setting is on */
 #define MILL_DEFAULT_CHECK "mill.1in1e6.com"        /* the name Connect at launch looks up */
-#define MILL_DEFAULT_AGENT "Mozilla/1.22 (compatible; Mill/" MILL_VERSION "; Macintosh; 68K)"
+#define MILL_DEFAULT_AGENT "Mozilla/4.0 (compatible; Mill/" MILL_VERSION "; Macintosh; 68K)"
 #define MILL_DEFAULT_IMAGE_K 128
 #define MILL_DEFAULT_HISTORY 10
 #define MILL_HISTORY_MAX 32     /* pages kept for Back, at most, in each window */

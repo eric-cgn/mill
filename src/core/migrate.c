@@ -87,11 +87,14 @@ static void bookmarks_upgrade(const SettingsIO *io, const char *const *first, in
 void settings_upgrade(const SettingsIO *io, const char *saved_by, const char *agent, const char *serif, const char *mono,
                       const char *const *first, int n_first)
 {
-    static const char pre[] = "Mozilla/1.22 (compatible; Mill/", post[] = "; Macintosh; 68K)";
-    const char *ua = io->get("user_agent", NULL);
-    /* an older Mill's own User-Agent: one version with no spaces between pre and post */
-    if (ua && !strncmp(ua, pre, sizeof pre - 1)) {
-        const char *ver = ua + sizeof pre - 1, *e = strchr(ver, ';');
+    static const char old[] = "Mozilla/1.22", now[] = "Mozilla/4.0", pre[] = " (compatible; Mill/", post[] = "; Macintosh; 68K)";
+    const char *ua = io->get("user_agent", NULL), *ver = NULL;
+    /* an older Mill's own User-Agent: Mozilla/1.22 before 3.0, Mozilla/4.0 since, then one
+       version with no spaces between pre and post */
+    if (ua && !strncmp(ua, old, sizeof old - 1)) ver = ua + sizeof old - 1;
+    else if (ua && !strncmp(ua, now, sizeof now - 1)) ver = ua + sizeof now - 1;
+    if (ver && !strncmp(ver, pre, sizeof pre - 1)) {
+        const char *e = strchr(ver += sizeof pre - 1, ';');
         if (e && e > ver && !strcmp(e, post) && !memchr(ver, ' ', e - ver)) io->put("user_agent", agent);
     }
     if (saved_by) return;
