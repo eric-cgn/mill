@@ -1,11 +1,93 @@
 /* Color, in a segment of its own (mill.segmap) that only a Mac drawing in color loads:
-   a Plug-In's picture stage, through millStage (MillPlugIn.h, Picture stages). */
+   the page's colors, and a Plug-In's picture stage, through millStage (MillPlugIn.h,
+   Picture stages). */
 #include <Multiverse.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/url.h"
 #include "mac_color.h"
 #include "mac_sys.h"
+
+/* ------------------------------------------------------------ the page's colors */
+
+/* Netscape Navigator's, where the page gives none */
+#define LINK_COLOR 0x0000EEL
+#define VLINK_COLOR 0x551A8BL
+#define NO_COLOR (-1L)
+
+static long fore_now = NO_COLOR;
+
+static void rgb_of(long v, RGBColor *c)
+{
+    /* each byte twice over, so FF is 65535 */
+    c->red = (unsigned short)((v >> 16 & 255) * 257);
+    c->green = (unsigned short)((v >> 8 & 255) * 257);
+    c->blue = (unsigned short)((v & 255) * 257);
+}
+
+static void fore(long v)
+{
+    RGBColor c;
+    if (v == fore_now) return;
+    rgb_of(v, &c);
+    RGBForeColor(&c);
+    fore_now = v;
+}
+
+void color_page(const PageColors *pc)
+{
+    RGBColor c;
+    rgb_of(pc->bg ? pc->rgb[pc->bg] : 0xFFFFFFL, &c);
+    RGBBackColor(&c);
+    fore_now = NO_COLOR;
+}
+
+void color_run(const PageColors *pc, long k, short link)
+{
+    unsigned char i = pc->runs[k];
+    if (i) fore(pc->rgb[i]);
+    else if (!link) fore(pc->text ? pc->rgb[pc->text] : 0L);
+    else if (pc->seen && pc->seen[link - 1]) fore(pc->vlink ? pc->rgb[pc->vlink] : VLINK_COLOR);
+    else fore(pc->link ? pc->rgb[pc->link] : LINK_COLOR);
+}
+
+Boolean color_box(const PageColors *pc, long i)
+{
+    unsigned char k = pc->boxes[i];
+    if (!k) return false;
+    fore(pc->rgb[k]);
+    return true;
+}
+
+void color_plain(void)
+{
+    ForeColor(blackColor);
+    BackColor(whiteColor);
+    fore_now = NO_COLOR;
+}
+
+void color_font(MillFontParams *p)
+{
+    GetForeColor(&p->color);
+    GetBackColor(&p->back);
+    p->depth = screen_depth;
+}
+
+void color_black(void)
+{
+    fore(0L);
+}
+
+void color_links(Layout *L, const char *page, Boolean (*seen)(const char *url))
+{
+    char url[300];
+    long i;
+    free(L->col.seen);
+    L->col.seen = L->nlinks ? calloc(L->nlinks, 1) : NULL;
+    for (i = 0; L->col.seen && i < L->nlinks; i++)
+        L->col.seen[i] = !url_resolve(page, L->links[i], url, sizeof url) && seen(url);
+}
 
 static OSErr stage_call(MillStageParams *s)
 {

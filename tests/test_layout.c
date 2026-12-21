@@ -17,7 +17,7 @@ static const char *PAGES[] = {
     "tests/fixtures/front.html", "tests/fixtures/story.html", "tests/fixtures/weather.html",
     "tests/fixtures/html32.html", "tests/fixtures/tables-nested.html", "tests/fixtures/tables-portal.html",
     "tests/fixtures/tables-config.html", "tests/fixtures/tables-forum.html", "src/license.html",
-    "src/changes.html",
+    "src/changes.html", "tests/fixtures/colors.html",
 };
 #define NPAGES (int)(sizeof PAGES / sizeof PAGES[0])
 
@@ -88,10 +88,12 @@ static int font_by_name(void *ctx, const char *name)
     return -1;
 }
 
-typedef struct { const char *name; int frac; short width, zoom; char text_only; } Setting;
+/* colors: kept as on a Mac that draws in color */
+typedef struct { const char *name; int frac; short width, zoom; char text_only, colors; } Setting;
 static const Setting SETS[] = {
-    { "add-480", 0, 480, 0, 0 }, { "frac-480", 1, 480, 0, 0 }, { "add-200", 0, 200, 0, 0 },
-    { "frac-1000", 1, 1000, 0, 0 }, { "add-480-z18", 0, 480, 18, 0 }, { "frac-480-z14t", 1, 480, 14, 1 },
+    { "add-480", 0, 480, 0, 0, 0 }, { "frac-480", 1, 480, 0, 0, 0 }, { "add-200", 0, 200, 0, 0, 0 },
+    { "frac-1000", 1, 1000, 0, 0, 0 }, { "add-480-z18", 0, 480, 18, 0, 0 }, { "frac-480-z14t", 1, 480, 14, 1, 0 },
+    { "add-480-color", 0, 480, 0, 0, 1 },
 };
 #define NSETS (int)(sizeof SETS / sizeof SETS[0])
 
@@ -143,6 +145,7 @@ static int lay(const char *page, const Setting *st, int *err)
     m.font_by_name = font_by_name;
     m.zoom = st->zoom;
     m.text_only = st->text_only;
+    m.colors = st->colors;
     *err = layout_doc(&L, &d, &m, st->width);
     hash = 2166136261UL;
     put("%s %s: %d, height %ld width %d tallest %d\n", page, st->name, *err, L.height, L.width, L.tallest);
@@ -162,6 +165,19 @@ static int lay(const char *page, const Setting *st, int *err)
     for (i = 0; i < L.nboxes; i++) put("box y %ld x %d w %d h %d thick %d\n", L.boxes[i].y, L.boxes[i].x, L.boxes[i].w, L.boxes[i].h, L.boxes[i].thick);
     for (i = 0; i < L.nanchors; i++) put("anchor %s y %ld\n", L.anchors[i].name, L.anchors[i].y);
     for (i = 0; i < L.nlinks; i++) put("link %ld %s\n", i + 1, L.links[i]);
+    if (st->colors) {
+        /* none kept is a failure: the pages are small */
+        if (!L.col.rgb) { printf("FAIL %s: no colors kept\n", page); *err = -1; }
+        else {
+            put("colors text %d bg %d link %d vlink %d:", L.col.text, L.col.bg, L.col.link, L.col.vlink);
+            for (i = 1; i < L.col.n; i++) put(" %ld=%06lx", i, L.col.rgb[i]);
+            put("\nruns");
+            for (i = 0; i < L.nruns; i++) put(" %d", L.col.runs[i]);
+            put("\nboxes");
+            for (i = 0; i < L.nboxes; i++) put(" %d", L.col.boxes[i]);
+            put("\n");
+        }
+    }
     layout_free(&L);
     html_free(&d);
     free(src);

@@ -46,6 +46,9 @@ typedef struct {
        whole number of pixels, as in a font at a size it has a strike of), so a run that grows
        by a word needn't be measured again whole; 0 if not (a scaled font). May be NULL: never. */
     int (*adds_up)(void *ctx, const MStyle *s);
+    /* 1 to keep the page's colors (Layout.col), on a Mac that draws in color; 0 leaves
+       them out, and the layout is as it always was */
+    char colors;
 } Metrics;
 
 enum { RUN_TEXT, RUN_GEN, RUN_RULE, RUN_IMAGE, RUN_CONTROL, RUN_MARK };
@@ -78,6 +81,20 @@ typedef struct { long y; short x, w, h, thick; } Box;
 
 typedef struct { char *name; long y; } Anchor;
 
+/* The page's colors, kept only when Metrics.colors asks. rgb holds them as 0xRRGGBB from
+   index 1 (0 is none, and there are at most 255). runs and boxes are parallel to the
+   Layout's, the index of each one's color. A run's is its FONT COLOR, or 0 for the page's
+   text color, or for a link the link color. A box's is a cell's BGCOLOR, or 0 for what its
+   thick says. text, bg, link, and vlink are BODY's TEXT, BGCOLOR, LINK, and VLINK. */
+typedef struct {
+    long *rgb;
+    short n;
+    unsigned char *runs, *boxes;
+    long cap_runs, cap_boxes;
+    unsigned char text, bg, link, vlink;
+    unsigned char *seen;    /* for each link, nonzero if it's been visited: the platform's to fill in */
+} PageColors;
+
 typedef struct {
     MLine *lines; long nlines, cap_lines;   /* sorted by y; table cells sit side by side */
     Run *runs; long nruns, cap_runs;
@@ -85,6 +102,7 @@ typedef struct {
     char **links; long nlinks, cap_links;
     Anchor *anchors; long nanchors, cap_anchors;
     Box *boxes; long nboxes, cap_boxes;
+    PageColors col;                         /* rgb NULL: none kept */
     long height;
     short width, tallest;                   /* tallest line, for finding the lines near a y */
 } Layout;

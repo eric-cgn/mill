@@ -199,10 +199,57 @@ static int isindex(Parser *p, const char *attrs, long attrs_len)
     return start_tag(p, TAG_HR, "", 0);
 }
 
+/* A tag's attributes, as name=value pairs, onto node: names lowercased, values decoded */
+static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
+{
+    long i = 0, start = p->doc->attrs_len;
+    int any = 0;
+    while (i < attrs_len) {
+        long ns, ne, vs, ve;
+        char q;
+        while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\n' || attrs[i] == '\r' || attrs[i] == '/')) i++;
+        ns = i;
+        while (i < attrs_len && attrs[i] != '=' && attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r') i++;
+        ne = i;
+        if (ne == ns) { i++; continue; }
+        while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\n' || attrs[i] == '\r' || attrs[i] == '\t')) i++;
+        vs = ve = i;
+        if (i < attrs_len && attrs[i] == '=') {
+            i++;
+            while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\n' || attrs[i] == '\r')) i++;
+            q = (i < attrs_len && (attrs[i] == '"' || attrs[i] == '\'')) ? attrs[i++] : 0;
+            vs = i;
+            while (i < attrs_len && (q ? attrs[i] != q : attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r')) i++;
+            ve = i;
+            if (q && i < attrs_len) i++;
+        }
+        {
+            long k, dn;
+            for (k = ns; k < ne; k++) {
+                char c = attrs[k] >= 'A' && attrs[k] <= 'Z' ? attrs[k] + 32 : attrs[k];
+                if (add_attr_bytes(p->doc, &c, 1)) return -1;
+            }
+            if (add_attr_bytes(p->doc, "", 1)) return -1;
+            if (grow((void **)&p->doc->attrs, &p->doc->cap_attrs, p->doc->attrs_len + (ve - vs) + 1, 1)) return -1;
+            dn = decode(attrs + vs, ve - vs, p->doc->attrs + p->doc->attrs_len);
+            p->doc->attrs_len += dn;
+            if (add_attr_bytes(p->doc, "", 1)) return -1;
+            any = 1;
+        }
+    }
+    if (any) {
+        if (add_attr_bytes(p->doc, "", 1)) return -1;
+        p->doc->nodes[node].attrs = start;
+    }
+    return 0;
+}
+
 static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
 {
     long node;
-    if (tag == TAG_HTML || tag == TAG_HEAD || tag == TAG_BODY) return 0;  /* structure is implied */
+    if (tag == TAG_HTML || tag == TAG_HEAD) return 0;  /* structure is implied */
+    /* BODY's is too, but its attributes (the page's colors) go on the page's root, once */
+    if (tag == TAG_BODY) return p->doc->nodes[0].attrs < 0 && attrs_len > 0 ? put_attrs(p, 0, attrs, attrs_len) : 0;
     if (tag == TAG_ISINDEX) return isindex(p, attrs, attrs_len);
     if (ends_p(tag)) close_within(p, TAG_P, TAG_TD, TAG_TH);
     switch (tag) {
@@ -215,48 +262,7 @@ static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
     case TAG_A: close_within(p, TAG_A, -1, -1); break;  /* anchors don't nest */
     }
     if ((node = add_node(p->doc, tag, current(p))) < 0) return -1;
-    if (attrs_len > 0) {
-        /* name=value pairs; names lowercased, values decoded */
-        long i = 0, start = p->doc->attrs_len;
-        int any = 0;
-        while (i < attrs_len) {
-            long ns, ne, vs, ve;
-            char q;
-            while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\n' || attrs[i] == '\r' || attrs[i] == '/')) i++;
-            ns = i;
-            while (i < attrs_len && attrs[i] != '=' && attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r') i++;
-            ne = i;
-            if (ne == ns) { i++; continue; }
-            while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\n' || attrs[i] == '\r' || attrs[i] == '\t')) i++;
-            vs = ve = i;
-            if (i < attrs_len && attrs[i] == '=') {
-                i++;
-                while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\n' || attrs[i] == '\r')) i++;
-                q = (i < attrs_len && (attrs[i] == '"' || attrs[i] == '\'')) ? attrs[i++] : 0;
-                vs = i;
-                while (i < attrs_len && (q ? attrs[i] != q : attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r')) i++;
-                ve = i;
-                if (q && i < attrs_len) i++;
-            }
-            {
-                long k, dn;
-                for (k = ns; k < ne; k++) {
-                    char c = attrs[k] >= 'A' && attrs[k] <= 'Z' ? attrs[k] + 32 : attrs[k];
-                    if (add_attr_bytes(p->doc, &c, 1)) return -1;
-                }
-                if (add_attr_bytes(p->doc, "", 1)) return -1;
-                if (grow((void **)&p->doc->attrs, &p->doc->cap_attrs, p->doc->attrs_len + (ve - vs) + 1, 1)) return -1;
-                dn = decode(attrs + vs, ve - vs, p->doc->attrs + p->doc->attrs_len);
-                p->doc->attrs_len += dn;
-                if (add_attr_bytes(p->doc, "", 1)) return -1;
-                any = 1;
-            }
-        }
-        if (any) {
-            if (add_attr_bytes(p->doc, "", 1)) return -1;
-            p->doc->nodes[node].attrs = start;
-        }
-    }
+    if (attrs_len > 0 && put_attrs(p, node, attrs, attrs_len)) return -1;
     if (!is_void(tag) && p->depth < 64) p->stack[p->depth++] = node;
     return 0;
 }

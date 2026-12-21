@@ -6,6 +6,7 @@
 #define MILL_COLOR_H
 
 #include "core/image.h"
+#include "core/layout.h"
 #include "mac_plugin.h"
 
 extern Boolean color_on;        /* Mill draws in color */
@@ -37,6 +38,22 @@ int pstage_from_bitmap(Bitmap1 *b);
 #define stage_finish(c, photo, out) (stage_plug ? pstage_finish(c, photo, out) : canvas_finish(c, photo, out))
 #define stage_end(c) (stage_plug ? pstage_end(c) : canvas_free(c))
 #define stage_free(b) (stage_plug ? pstage_free(b) : image_free(b))
+
+/* Drawing a page in color (draw_page, when its layout kept colors). Each sets the port's
+   foreground color only when it changes. color_page sets the background to the page's and
+   forgets the last foreground. color_run is for run k, of link (0 for none). color_box is
+   for a box's fill, and false if it has no color of its own. color_black is for frames.
+   color_plain draws black on white (form controls, pictures, and the rest of the window
+   once the page is drawn); color_page sets the page's background again after it. */
+void color_page(const PageColors *pc);
+void color_run(const PageColors *pc, long k, short link);
+Boolean color_box(const PageColors *pc, long i);
+void color_black(void);
+void color_plain(void);
+/* A run drawn by the font Plug-In: the port's colors, and the screen's depth */
+void color_font(MillFontParams *p);
+/* Which of a page's links have been visited: seen says for each address */
+void color_links(Layout *L, const char *page, Boolean (*seen)(const char *url));
 
 /* MillHost.ColorRamp */
 pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count, long *pixels);
