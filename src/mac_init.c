@@ -471,6 +471,7 @@ void sys_init(void)
     }
     sys_wne = trap_available(_WaitNextEvent, kToolboxTrapType);
     if (!trap_available(GESTALT_TRAP, kOSTrapType)) return;  /* before 6.0.4: none of the rest */
+    sys_seven = Gestalt(gestaltSystemVersion, &r) == noErr && r >= 0x0700;
     sys_fsspec = Gestalt(gestaltFSAttr, &r) == noErr && (r & gestaltHasFSSpecCalls);
     sys_new_sf = Gestalt(gestaltStandardFileAttr, &r) == noErr && (r & gestaltStandardFile58);
     sys_find_folder = Gestalt(gestaltFindFolderAttr, &r) == noErr && (r & FIND_FOLDER_PRESENT);

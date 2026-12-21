@@ -14,6 +14,9 @@
 #include "version.h"
 #include "mac_sys.h"
 
+#define SONY_DRIVER (-5)            /* the floppy drives' driver reference number */
+#define FLOPPY_MAX (1440L * 1024)   /* a 1.4 MB disk */
+
 #define ROOT_PARENT 1                   /* fsRtParID: what a volume's root folder is in */
 #define IS_FOLDER 0x10
 #define IS_INVISIBLE 0x4000
@@ -86,7 +89,7 @@ static void item(FilePlugIn *me, short icon, const char *url, const char *name)
 {
     long a[1];
     a[0] = icon;
-    H->Printf(me->r, "<IMG SRC=\"plugin://file/rsrc?type=ics%%23&id=%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> <A HREF=\"", a);
+    H->Printf(me->r, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> <A HREF=\"", a);
     out_text(me, url);
     out_s(me, "\">");
     out_text(me, name);
@@ -112,7 +115,10 @@ static void list_volumes(FilePlugIn *me)
         cname[name[0] + 1] = 0;
         path_to_url(cname, url, sizeof url);
         cname[name[0]] = 0;
-        item(me, kMillIconDisk, url, cname);
+        /* a floppy: in a drive the .Sony driver runs, and no bigger than a floppy */
+        item(me, pb.volumeParam.ioVDRefNum == SONY_DRIVER &&
+                 (long)pb.volumeParam.ioVNmAlBlks * pb.volumeParam.ioVAlBlkSiz <= FLOPPY_MAX ? kMillIconFloppy : kMillIconDisk,
+             url, cname);
     }
 }
 

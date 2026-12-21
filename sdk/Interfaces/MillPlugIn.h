@@ -640,11 +640,14 @@ typedef struct MillGzOutParams {
     long len;
 } MillGzOutParams;
 
-/* Mill's shared listing icons: 'ics#' resources (a 16x16 picture and its mask)
-   in Mill, so every Plug-In can show them as
-   <IMG SRC="plugin://NAME/rsrc?type=ics%23&id=64" WIDTH=16 HEIGHT=16>.
-   IDs 64 to 79 are Mill's; a Plug-In's own resources are 128 and up, and one of
-   its own with the same type and ID is found first. */
+/* Mill's shared listing icons, for every Plug-In's pages:
+   <IMG SRC="mill://icon/64" WIDTH=16 HEIGHT=16>. On System 7 and later Mill shows
+   the System's own icon where it has one (a folder, a document, an application, a
+   disk), as the Finder does, and otherwise its own. They show even when pictures
+   are off. Mill's own are 'ics#' resources (a 16x16 picture and its mask), IDs 64 to
+   79, and plugin://NAME/rsrc?type=ics%23&id=64 gives those. A Plug-In's own
+   resources are 128 and up, and one of its own with the same type and ID is found
+   first there. */
 enum {
     kMillIconFolder = 64,
     kMillIconDocument = 65,
@@ -655,7 +658,8 @@ enum {
     kMillIconParent = 70,
     kMillIconDisk = 71,
     kMillIconSearch = 72,
-    kMillIconLink = 73
+    kMillIconLink = 73,
+    kMillIconFloppy = 74
 };
 
 /* What PictureRect's pixels are */

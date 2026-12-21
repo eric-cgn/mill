@@ -10,7 +10,7 @@
 #define FIND_FOLDER_PRESENT 1
 #define ON_SYSTEM_DISK ((short)0x8000)   /* kOnSystemDisk */
 
-Boolean sys_fsspec, sys_new_sf, sys_find_folder, sys_wne, sys_outlines, sys_color;
+Boolean sys_fsspec, sys_new_sf, sys_find_folder, sys_wne, sys_outlines, sys_color, sys_seven;
 
 /* ------------------------------------------------------------ files */
 

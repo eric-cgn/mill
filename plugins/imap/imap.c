@@ -79,7 +79,7 @@ static void out_words(Imap *me, const char *s)
 
 static void icon(Imap *me, short id)
 {
-    outf(me, "<IMG SRC=\"plugin://" IMAP_NAME "/rsrc?type=ics%%23&id=%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", id, 0);
+    outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", id, 0);
 }
 
 static void page_head(Imap *me, const char *title)

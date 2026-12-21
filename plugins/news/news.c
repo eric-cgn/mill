@@ -85,7 +85,7 @@ static void out_words(News *me, const char *s)
 
 static void icon(News *me, short id)
 {
-    outf(me, "<IMG SRC=\"plugin://" NEWS_NAME "/rsrc?type=ics%%23&id=%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", id, 0);
+    outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", id, 0);
 }
 
 static void page_head(News *me, const char *title)

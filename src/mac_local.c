@@ -315,10 +315,15 @@ int local_image(const char *url, Bitmap1 *bm)
     short *head_words;
     long size;
     if (!strncmp(url, "mill://icon/", 12)) {
-        /* Mill's own listing icons ('ics#' 64 to 79), for the pages Mill makes */
+        /* The listing icons (MillPlugIn.h, kMillIcon...): on System 7, the System file's
+           generic ones where it has them, at the IDs the Finder uses, else Mill's own
+           ('ics#' 64 to 79). The System file is open with or without the Finder. */
+        static const short SYSTEM_ICON[11] = { -3999, -4000, 0, 0, -4000, -3996, 0, -3995, 0, 0, -3998 };
         long id = atol(url + 12);
         int got;
-        if (id < 64 || id > 79 || !(h = GetResource('ics#', (short)id))) return -1;
+        if (id < 64 || id > 79) return -1;
+        h = sys_seven && id - 64 < 11 && SYSTEM_ICON[id - 64] ? GetResource('ics#', SYSTEM_ICON[id - 64]) : NULL;
+        if (!h && !(h = GetResource('ics#', (short)id))) return -1;
         HLock(h);
         got = image_icon("ics#", (const unsigned char *)*h, GetHandleSize(h), bm);
         HUnlock(h);
