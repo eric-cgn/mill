@@ -213,6 +213,7 @@ __attribute__((optimize("O2"))) int canvas_finish(ImageCanvas *c, int photo, Ima
 {
     int err;
     memset(out, 0, sizeof *out);
+    out->photo = (char)photo;
     if (photo) levels(&c->g);
     if ((err = dither(&c->g, out)) == 0) take_mask(&c->g, out);
     return err;

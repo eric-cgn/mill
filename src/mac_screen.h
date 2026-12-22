@@ -64,6 +64,8 @@ typedef struct Paint {
     void (*done)(void);
     /* MillHost.ColorRamp */
     pascal void (*ramp)(const RGBColor *fore, const RGBColor *back, short count, long *pixels);
+    /* The paint to print with on port, a printer's, when backgrounds print */
+    const struct Paint *(*print)(GrafPtr port);
 } Paint;
 
 extern const Paint *painter;

@@ -1535,7 +1535,14 @@ static pascal void mono_ramp(const RGBColor *fore, const RGBColor *back, short c
     }
 }
 
-const Paint mono_paint = { mono_window, mono_links, mono_page, mono_fill, mono_black, mono_run, mono_font, mono_black, mono_ramp };
+static const Paint *mono_print(GrafPtr port)
+{
+    (void)port;
+    return &mono_paint;
+}
+
+const Paint mono_paint = { mono_window, mono_links, mono_page, mono_fill, mono_black, mono_run, mono_font, mono_black, mono_ramp,
+                           mono_print };
 const Paint *painter = &mono_paint;
 
 /* Draw the page's visible part; with only >= 0, just the runs showing that picture */
@@ -5124,7 +5131,8 @@ static void print_one(Layout *play, const long *starts, short n, short npages, c
     br->scroll_x = 0;
     br->status_up = false;
     plain_cells = !print_backgrounds();
-    painter = &mono_paint;  /* printed in black and white */
+    /* without backgrounds, black and white, as at 1 bit; with them, in color on a color printer */
+    painter = plain_cells ? &mono_paint : painter->print(qd.thePort);
     draw_page(-1);
     painter = was;
     plain_cells = false;

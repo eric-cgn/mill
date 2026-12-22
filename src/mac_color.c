@@ -92,6 +92,21 @@ static void color_font(MillFontParams *p)
     p->depth = screen_depth;
 }
 
+/* On paper, letters are solid in their color */
+static void print_font(MillFontParams *p)
+{
+    color_font(p);
+    p->depth = 0;
+}
+
+static Paint color_paint, print_paint;
+
+/* A color printer's port prints the page's colors, and a black-and-white one prints as at 1 bit */
+static const Paint *color_print(GrafPtr port)
+{
+    return (port->portBits.rowBytes & 0xC000) == 0xC000 ? &print_paint : &mono_paint;
+}
+
 /* A visited link is one in the window's history */
 static void color_links(Layout *L, const char *page, char *const *history, short n)
 {
@@ -104,8 +119,6 @@ static void color_links(Layout *L, const char *page, char *const *history, short
         if (!url_resolve(page, L->links[i], url, sizeof url))
             for (h = 0; h < n && !L->col.seen[i]; h++) L->col.seen[i] = !strcmp(history[h], url);
 }
-
-static Paint color_paint;
 
 static WindowPtr color_window(const Rect *r, WindowPtr behind)
 {
@@ -249,13 +262,44 @@ static int finish(void *cv, int photo, Image *out)
     unsigned char *m = c->pic.mask;
     short x, y, mrb = IMAGE_ROW(c->pic.w);
     Boolean all = true;
-    (void)photo;
     for (y = 0; m && all && y < c->pic.h; y++)
         for (x = 0; all && x < c->pic.w; x++) all = (m[(long)y * mrb + (x >> 3)] & (0x80 >> (x & 7))) != 0;
     if (m && all) { free(m); c->pic.mask = NULL; }
     *out = c->pic;
+    out->photo = (char)photo;
     c->pic.bits = c->pic.mask = NULL;
     return 0;
+}
+
+/* For a port that isn't in color, such as a black-and-white printer's: the image's pixels as
+   grays, dithered to 1 bit by Mill's own stage as it would have made it, and drawn so */
+static void gray_draw(const Image *b, const Rect *in)
+{
+    unsigned char gray[256], *row;
+    ImageCanvas *c;
+    Image one;
+    short i, x, y, w = b->w, mrb = IMAGE_ROW(b->w);
+    for (i = 0; i <= (**clut8).ctSize; i++) {
+        const ColorSpec *e = &(**clut8).ctTable[i];
+        gray[e->value & 255] = (unsigned char)(((e->rgb.red >> 8) * 77 + (e->rgb.green >> 8) * 151 + (e->rgb.blue >> 8) * 28) >> 8);
+    }
+    if (!(row = malloc(2L * w))) return;
+    if (canvas_new(&c, w, b->h, w, b->h) == 0) {
+        for (y = 0; y < b->h; y++) {
+            const unsigned char *px = b->bits + (long)y * b->row_bytes, *m = b->mask ? b->mask + (long)y * mrb : NULL;
+            for (x = 0; x < w; x++) {
+                row[x] = gray[px[x]];
+                row[w + x] = !m || (m[x >> 3] & (0x80 >> (x & 7)));
+            }
+            canvas_rect(c, 0, y, w, 1, PIX_GRAY, row, m ? row + w : NULL);
+        }
+        if (canvas_finish(c, b->photo, &one) == 0) {
+            mono_draw(&one, in);
+            image_free(&one);
+        }
+    }
+    canvas_free(c);
+    free(row);
 }
 
 static void draw(const Image *b, const Rect *in)
@@ -263,6 +307,7 @@ static void draw(const Image *b, const Rect *in)
     PixMap pm;
     BitMap mask;
     RGBColor fore, back;
+    if ((qd.thePort->portBits.rowBytes & 0xC000) != 0xC000) { gray_draw(b, in); return; }
     memset(&pm, 0, sizeof pm);
     pm.baseAddr = (Ptr)b->bits;
     pm.rowBytes = (short)(b->row_bytes | 0x8000);
@@ -523,6 +568,9 @@ void color_init(short depth)
     color_paint.font = color_font;
     color_paint.done = color_done;
     color_paint.ramp = color_ramp;
+    color_paint.print = color_print;
+    print_paint = color_paint;
+    print_paint.font = print_font;
     painter = &color_paint;
     font_code = 129;
 }

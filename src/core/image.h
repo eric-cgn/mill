@@ -7,8 +7,9 @@
    have one bit per pixel, 1 is black, rows padded to 16 bits (QuickDraw's BitMap layout);
    the color stage's (mac_color.c) have a byte. mask, one bit per pixel in rows padded to
    16 bits, has 1 where the image covers the page and 0 where the page shows through (bits
-   are 0 there too); NULL when it covers it all, as most do. */
-typedef struct { short w, h, row_bytes; unsigned char *bits, *mask; } Image;
+   are 0 there too); NULL when it covers it all, as most do. photo is nonzero for an image
+   whose tones are stretched when it's dithered to 1 bit (canvas_finish). */
+typedef struct { short w, h, row_bytes; unsigned char *bits, *mask; char photo; } Image;
 
 /* A 1-bit row's bytes for w pixels, as in a mask */
 #define IMAGE_ROW(w) ((short)(((w) + 15) / 16 * 2))
