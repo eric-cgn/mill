@@ -11,7 +11,6 @@
 #include "core/fmt.h"
 #include "core/inflate.h"
 #include "core/range.h"
-#include "mac_color.h"
 #include "mac_screen.h"
 #include "mac_local.h"
 #include "mac_plugin.h"
@@ -1043,7 +1042,7 @@ void plugin_host_init(void)
     host.GzData = h_gz_data;
     host.GzUnused = h_gz_unused;
     host.GzEnd = h_gz_end;
-    host.ColorRamp = h_color_ramp;
+    host.ColorRamp = painter->ramp;    /* (decided at launch, before the Plug-Ins are read) */
 }
 
 #ifdef MILL_MEMREPORT

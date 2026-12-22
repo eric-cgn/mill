@@ -7,10 +7,7 @@
 
 #include "core/picture.h"
 #include "core/url.h"
-#include "mac_color.h"
-#include "mac_local.h"
 #include "mac_screen.h"
-#include "mac_sys.h"
 
 /* ------------------------------------------------------------ the page's colors */
 
@@ -19,6 +16,7 @@
 #define VLINK_COLOR 0x551A8BL
 #define NO_COLOR (-1L)
 
+static short screen_depth;      /* the main screen's bits a pixel */
 static long fore_now = NO_COLOR;
 static long back_run;           /* what's behind the run color_run was last given */
 
@@ -109,7 +107,7 @@ static void color_links(Layout *L, const char *page, char *const *history, short
 
 static Paint color_paint;
 
-WindowPtr color_window(const Rect *r, WindowPtr behind)
+static WindowPtr color_window(const Rect *r, WindowPtr behind)
 {
     return (WindowPtr)NewCWindow(NULL, r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
 }
@@ -482,7 +480,8 @@ static int icon(const IconFamily *f, Image *out)
     if (got != -1) return got;
     return (got = mono_icon(f, out)) == 0 ? bitmap(out) : got;
 }
-pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count, long *pixels)
+/* The screen's pixel values for count colors evenly from back to fore */
+static pascal void color_ramp(const RGBColor *fore, const RGBColor *back, short count, long *pixels)
 {
     short i;
     for (i = 0; i < count; i++) {
@@ -491,38 +490,18 @@ pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count
         c.red = (unsigned short)(back->red + ((long)fore->red - back->red) * i / n);
         c.green = (unsigned short)(back->green + ((long)fore->green - back->green) * i / n);
         c.blue = (unsigned short)(back->blue + ((long)fore->blue - back->blue) * i / n);
-        if (sys_color) pixels[i] = Color2Index(&c);
-        else pixels[i] = ((long)c.red * 77 + (long)c.green * 151 + (long)c.blue * 28) >> 8 < 32768;
+        pixels[i] = Color2Index(&c);
     }
 }
 
 /* ------------------------------------------------------------ deciding */
 
-/* The font file's smooth letters, its 'MPlg' 129 if it has one (Web Fonts: Smooth Fonts), in
-   place of its 1-bit ones, from 14 point, where Smooth Fonts starts, up to the largest the
-   font file draws */
-static void smooth_init(void)
-{
-    short was = CurResFile(), i;
-    Handle h;
-    if (font_plug.status != PLUG_READY) return;
-    UseResFile(font_plug.res);
-    SetResLoad(false);
-    h = Get1Resource('MPlg', 129);
-    SetResLoad(true);
-    UseResFile(was);
-    if (!h) return;
-    ReleaseResource(h);
-    font_plug.code_id = 129;
-    for (i = 0; i < nplug_fonts; i++) plug_fonts[i].min = 14;
-}
-
-/* Color from here on: the color stage, and the font file's smooth letters */
-void color_init(void)
+/* Color from here on: the color stage, the color paint, and the font file's smooth letters */
+void color_init(short depth)
 {
     short v;
-    if (!strcmp(setting("color", "Automatic"), "Off")) return;
     if (!(clut8 = GetCTable(8)) || !(dark = malloc(256))) return;
+    screen_depth = depth;
     /* 80 is 5 steps of 16: a channel at 0 is 5 steps dark, at 255 none */
     for (v = 0; v < 256; v++) dark[v] = (unsigned char)(((255 - v) * 80L + 127) / 255);
     stage.rgb = 1;
@@ -535,6 +514,7 @@ void color_init(void)
     stage.dispose = dispose;
     stage.icon = icon;
     stage.bitmap = bitmap;
+    color_paint.window = color_window;
     color_paint.links = color_links;
     color_paint.page = color_page;
     color_paint.fill = color_fill;
@@ -542,7 +522,7 @@ void color_init(void)
     color_paint.run = color_run;
     color_paint.font = color_font;
     color_paint.done = color_done;
+    color_paint.ramp = color_ramp;
     painter = &color_paint;
-    color_on = true;
-    smooth_init();
+    font_code = 129;
 }

@@ -309,8 +309,8 @@ typedef struct MillEntry {
    families, never the System's fonts, TrueType or not.
 
    The file may hold a second Plug-In, 'MPlg' 129, that Mill loads in place of the first
-   when it draws in color. Web Fonts' Smooth Fonts is one, and it smooths the letters'
-   edges from 14 point up.
+   when it draws in color, and whose MillInfo it reads then. Web Fonts' Smooth Fonts is
+   one, and it smooths the letters' edges from 14 point up.
 
    Mill picks what draws each run of text, a size and a style at a time. In a font
    file's family (Mill Serif, Mill Mono): the Plug-In from minSize to maxSize, in every
@@ -624,7 +624,8 @@ typedef struct MillHost {
 
     /* Colors: the main screen's pixel values for count colors evenly between back
        (the first) and fore (the last), for drawing letters smoothed into what's
-       behind them. At 1 bit each is 0 (white) or 1 (black), whichever is nearer. */
+       behind them. At 1 bit the first half are back's and the rest fore's, each 0
+       (white) or 1 (black). */
     pascal void (*ColorRamp)(const RGBColor *fore, const RGBColor *back, short count, long *pixels);
 } MillHost;
 

@@ -1,8 +1,8 @@
 /* How Mill draws: its image stage, which makes and draws images, and its paint, which colors
    the page as draw_page draws it. Both are Mill's own black and white, as on a Plus, unless
-   Mill decides at launch to draw in color. Then color_init (mac_color.c) points them at
-   color's. mac_color.c is a segment of its own, which a Mac drawing in black and white
-   never loads. */
+   color_choose (mac_init.c) decides at launch that Mill draws in color. Then color_init
+   (mac_color.c) points them at color's, and nothing else in Mill asks which it is.
+   mac_color.c is a segment of its own, which a Mac drawing in black and white never loads. */
 #ifndef MILL_SCREEN_H
 #define MILL_SCREEN_H
 
@@ -45,6 +45,8 @@ extern ImageStage stage;
 /* The paint: the colors of what draw_page draws. Mill's own draws in black and white,
    with white text on a dark table cell. */
 typedef struct Paint {
+    /* A browser window */
+    WindowPtr (*window)(const Rect *r, WindowPtr behind);
     /* Once a page is laid out: which of its links have been visited, from the window's
        history (n entries, each starting with its address) */
     void (*links)(Layout *L, const char *page, char *const *history, short n);
@@ -60,6 +62,8 @@ typedef struct Paint {
     void (*font)(MillFontParams *p);
     /* The page is drawn: black on white again */
     void (*done)(void);
+    /* MillHost.ColorRamp */
+    pascal void (*ramp)(const RGBColor *fore, const RGBColor *back, short count, long *pixels);
 } Paint;
 
 extern const Paint *painter;
@@ -69,5 +73,13 @@ extern const Paint mono_paint;      /* Mill's own (mac_main.c) */
 void mono_draw(const Image *b, const Rect *in);
 /* Mill's own 1-bit stage's icons: the family's 'ics#', or data's 'ics#', 'ICN#', 'ICON', or 'SICN' */
 int mono_icon(const IconFamily *f, Image *out);
+
+/* At launch, once the settings are read: color, if it's possible and the Color setting
+   (General, on the Settings page) isn't Off (mac_init.c) */
+void color_choose(void);
+/* Draw in color on a main screen depth bits deep (mac_color.c) */
+void color_init(short depth);
+/* The font Plug-In's code: 'MPlg' 128, or in color 129 (Smooth Fonts) if the font file has it */
+extern short font_code;
 
 #endif

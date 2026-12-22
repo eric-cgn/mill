@@ -18,7 +18,6 @@
 #include "core/refresh.h"
 #include "core/resume.h"
 #include "core/url.h"
-#include "mac_color.h"
 #include "mac_icons.h"
 #include "mac_local.h"
 #include "mac_screen.h"
@@ -789,7 +788,8 @@ static void use_face(const Face *f, const MStyle *s)
 /* A run in the font Plug-In's family: its width, or drawn (pen: the baseline's start, in
    mode), and the width; -1 if the Plug-In can't (no memory), and QuickDraw measures or
    draws it */
-static long plug_run(const Face *f, const MStyle *s, const char *text, long len, short what, short h, short v, short mode)
+__attribute__((noinline)) static long plug_run(const Face *f, const MStyle *s, const char *text, long len, short what, short h, short v,
+                                               short mode)
 {
     MillFontParams p;
     memset(&p, 0, sizeof p);
@@ -1500,6 +1500,11 @@ static void sel_invert(long a, long b)
 
 /* (mac_screen.h, Paint) Mill's own draws in black and white, as QuickDraw's port starts out:
    a dark table cell is filled black, and the text in it is white unless it's printed */
+static WindowPtr mono_window(const Rect *r, WindowPtr behind)
+{
+    return NewWindow(NULL, r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
+}
+
 static void mono_links(Layout *L, const char *page, char *const *history, short n)
 {
     (void)L; (void)page; (void)history; (void)n;
@@ -1519,7 +1524,18 @@ static Boolean mono_run(const Layout *L, long k) { return (L->runs[k].face & FAC
 
 static void mono_font(MillFontParams *p) { (void)p; }
 
-const Paint mono_paint = { mono_links, mono_page, mono_fill, mono_black, mono_run, mono_font, mono_black };
+/* At 1 bit, the first half of the ramp is back's pixel and the rest fore's: 1 (black) for a
+   color under half bright, else 0 (white) */
+static pascal void mono_ramp(const RGBColor *fore, const RGBColor *back, short count, long *pixels)
+{
+    short i;
+    for (i = 0; i < count; i++) {
+        const RGBColor *c = i * 2 < count ? back : fore;
+        pixels[i] = c->red * 77L + c->green * 151L + c->blue * 28L < 32768L * 256;
+    }
+}
+
+const Paint mono_paint = { mono_window, mono_links, mono_page, mono_fill, mono_black, mono_run, mono_font, mono_black, mono_ramp };
 const Paint *painter = &mono_paint;
 
 /* Draw the page's visible part; with only >= 0, just the runs showing that picture */
@@ -5850,8 +5866,7 @@ static Browser *new_browser(WindowPtr behind)
     SetRect(&r, r.left + 2 + n % 4 * 8, r.top + 40 + n % 4 * 8, r.right - 2, r.bottom - 2);
     if (r.right - r.left > 640) r.right = r.left + 640;
     if (r.bottom - r.top > 480) r.bottom = r.top + 480;
-    /* a color window where color is possible: in black and white it draws as the other would */
-    x->win = sys_color ? color_window(&r, behind) : NewWindow(NULL, &r, "\pMill", true, documentProc + 8 /* with a zoom box */, behind, true, 0);
+    x->win = painter->window(&r, behind);
     x->hist_pos = -1;
     x->focus = -1;
     x->scroll_scale = 1;
@@ -6100,13 +6115,13 @@ int mill_run(WindowPtr splash)
     local_fetch = fetch_for_page;
     InitCursor();
     setup_menus();
+    settings_load();
+    color_choose();
     if (!new_browser(splash)) return 1;
 
-    settings_load();
     net_keep_secs = keep_alive_secs();
     net_idle = net_waiting;
     plugins_init();
-    if (sys_color) color_init();
     settings_migrate();
     fonts_choose();
     /* Connect at launch, when it's on (not without MacTCP: the first page says so).
