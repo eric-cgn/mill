@@ -244,6 +244,7 @@ const char *const first_bookmarks[] = {
     "http://frogfind.com/ FrogFind",
     "http://info.cern.ch/ The First Web Site",
     "gopher://gopher.floodgap.com/ Floodgap Gopher",
+    "gopher://macintoshgarden.org/ Macintosh Garden Gopher",
     "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
     "finger://graph.no/oslo Weather by Finger",
     "dict://dict.org/d:internet Dictionary",
