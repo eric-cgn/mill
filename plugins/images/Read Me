@@ -10,8 +10,8 @@ A Plug-In for Mill. Put it in the "Mill Plug-Ins" folder.
   PNG         All color types and depths, .png or Finder type PNGf
 
 Images show in pages and on their own, read as they arrive. Mill scales
-and dithers them, and makes large ones smaller to fit its memory. On a
-color screen, PNG, BMP, PPM, and version 2 PICT images show in color.
+and dithers them. On a color screen, PNG, BMP, PPM, and version 2 PICT
+images show in color.
 MacPaint, XBM, PBM, and PGM images have no color of their own, and Mill
 draws version 1 PICT images in black and white.
 

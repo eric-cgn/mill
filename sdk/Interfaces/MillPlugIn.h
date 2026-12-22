@@ -180,10 +180,10 @@ typedef struct MillProtocol {
    What a format gives (MillFormat.gives, one or more):
    - millGivesImage: when it knows the image's own size it calls ImageStart,
      and Mill answers with the size to draw at (both WIDTH and HEIGHT given: that;
-     one: the other kept in proportion; neither: its own size; reduced to fit
-     Mill's image memory). Mill also says which kind of pixels it draws with now.
-     It asks for millPixelsGray when it draws in black and white and for
-     millPixelsRGB when it draws in color. The format then gives pixels at the
+     one: the other kept in proportion; neither: its own size), or memFullErr if
+     there's no room for the image at that size. Mill also says which kind of
+     pixels it draws with now. It asks for millPixelsGray when it draws in black
+     and white and for millPixelsRGB when it draws in color. The format then gives pixels at the
      image's own size with ImageRows, in any order, and each call says which kind
      its pixels are. Mill takes either kind, but sending the kind it asks for
      saves work, because Mill doesn't have to turn each pixel into the other
@@ -537,11 +537,10 @@ typedef struct MillHost {
     /* Formats (millGivesImage): start the image. w and h are its own size in
        pixels. photo is 1 for a photograph, whose tones Mill stretches before
        dithering on a black-and-white screen. Mill makes room for the image and
-       gives back the size it will draw it at in *drawW and *drawH, which may be
-       smaller than the image to fit the memory there is. *kind comes back as the
-       pixels Mill draws with now, millPixelsGray or millPixelsRGB. A format may
-       send either kind, but sending the one Mill asks for saves work. Returns
-       memFullErr if there's no room. Call it once, before any rows. */
+       gives back the size it will draw it at in *drawW and *drawH. *kind comes
+       back as the pixels Mill draws with now, millPixelsGray or millPixelsRGB. A
+       format may send either kind, but sending the one Mill asks for saves work.
+       Returns memFullErr if there's no room. Call it once, before any rows. */
     pascal OSErr (*ImageStart)(MillFormatRef f, short w, short h, short photo,
                                short *drawW, short *drawH, MillPixelKind *kind);
     /* Formats: the rows will come at w by h instead of the image's own size.

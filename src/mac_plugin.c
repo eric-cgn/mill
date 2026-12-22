@@ -1228,7 +1228,6 @@ long type_for_finder(OSType t, char *out, long size)
     return first_word("application/octet-stream", out, size);
 }
 
-#define IMAGE_SPARE (24L * 1024)      /* memory an image leaves for the rest of Mill */
 #define FIRST_BYTES 512               /* what millFormatBegin is given to decide with */
 
 /* Content-Encoding: gzip, undone before the reply's format (plug_gzip.c, in its own segment) */
@@ -1687,17 +1686,9 @@ static pascal OSErr h_image_start(MillFormatRef f, short w, short h, short photo
     *kind = stage.rgb ? millPixelsRGB : millPixelsGray;
     if (w < 1 || h < 1 || r->canvas) return paramErr;
     r->photo = photo;
+    /* the size the page asks for; if there's no room for it, the image isn't shown */
     image_fit(w, h, r->aw, r->ah, &r->dw, &r->dh);
-    /* smaller, in proportion, to fit the memory there is: a byte a pixel while it's
-       made, and an eighth of that (twice, with a mask) once it's dithered, and room left */
-    while ((long)r->dw * r->dh * 5 / 4 + IMAGE_SPARE > MaxBlock() && r->dw > 16 && r->dh > 16) {
-        r->dw = (short)((long)r->dw * 7 / 8);
-        r->dh = (short)((long)r->dh * 7 / 8);
-    }
-    while ((err = stage.begin(&r->canvas, r->dw, r->dh, w, h)) == IMAGE_NO_MEMORY && r->dw > 16 && r->dh > 16) {
-        r->dw = (short)((long)r->dw * 7 / 8);
-        r->dh = (short)((long)r->dh * 7 / 8);
-    }
+    err = stage.begin(&r->canvas, r->dw, r->dh, w, h);
     *dw = r->dw;
     *dh = r->dh;
     return err == 0 ? noErr : err == IMAGE_NO_MEMORY ? memFullErr : paramErr;
