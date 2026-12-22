@@ -1,6 +1,7 @@
 /* Color, in a segment of its own (mill.segmap) that only a Mac drawing in color loads, built
-   for the 68020, which every Mac with Color QuickDraw has: the page's colors, and the color
-   image stage (mac_screen.h) with its icons. */
+   for the 68020, which every Mac with Color QuickDraw has: the color paint, which draws the
+   page's colors on the screen and on paper, and the color image stage with its icons
+   (mac_screen.h). */
 #include <Multiverse.h>
 #include <stdlib.h>
 #include <string.h>
@@ -279,9 +280,12 @@ static void gray_draw(const Image *b, const Rect *in)
     ImageCanvas *c;
     Image one;
     short i, x, y, w = b->w, mrb = IMAGE_ROW(b->w);
-    for (i = 0; i <= (**clut8).ctSize; i++) {
+    /* (a device's table, as the standard one is, goes in order; any other says each entry's value) */
+    memset(gray, 255, sizeof gray);
+    for (i = 0; i <= (**clut8).ctSize && i < 256; i++) {
         const ColorSpec *e = &(**clut8).ctTable[i];
-        gray[e->value & 255] = (unsigned char)(((e->rgb.red >> 8) * 77 + (e->rgb.green >> 8) * 151 + (e->rgb.blue >> 8) * 28) >> 8);
+        gray[(**clut8).ctFlags & 0x8000 ? i : e->value & 255] =
+            (unsigned char)(((e->rgb.red >> 8) * 77 + (e->rgb.green >> 8) * 151 + (e->rgb.blue >> 8) * 28) >> 8);
     }
     if (!(row = malloc(2L * w))) return;
     if (canvas_new(&c, w, b->h, w, b->h) == 0) {
@@ -508,7 +512,7 @@ static int color_member(OSType type, const unsigned char *data, long len, const 
         if (!t) return IMAGE_NO_MEMORY;
         for (x = 0; x < 16 && x <= (**t).ctSize; x++) {
             const RGBColor *c = &(**t).ctTable[x].rgb;
-            four[(**t).ctTable[x].value & 15] = nearest(c->red >> 8, c->green >> 8, c->blue >> 8);
+            four[(**t).ctFlags & 0x8000 ? x : (**t).ctTable[x].value & 15] = nearest(c->red >> 8, c->green >> 8, c->blue >> 8);
         }
         DisposeCTable(t);
         have_four = true;
