@@ -486,6 +486,99 @@ static void test_floats(void)
     html_free(&d);
 }
 
+/* The line a run is on, or NULL */
+static const MLine *line_of(const Layout *L, const Run *r)
+{
+    long i, k = r - L->runs;
+    for (i = 0; i < L->nlines; i++) if (k >= L->lines[i].first && k < L->lines[i].first + L->lines[i].count) return &L->lines[i];
+    return NULL;
+}
+
+/* The page's first image, or NULL */
+static const Run *first_image(const Layout *L)
+{
+    long i;
+    for (i = 0; i < L->nruns; i++) if (L->runs[i].kind == RUN_IMAGE) return &L->runs[i];
+    return NULL;
+}
+
+/* An inline image's VSPACE: ALIGN places the image with that much room above and below it,
+   and its line grows to hold it. The text is 9 pixels above the baseline and 3 below, with 1
+   of leading, and the image is 10 by 20. */
+static void test_vspace(void)
+{
+    static const struct { const char *align; short font, ascent, height; } want[] = {
+        { "", 23, 26, 30 },             /* the image's bottom 3 above the baseline */
+        { " ALIGN=BOTTOM", 23, 26, 30 },
+        { " ALIGN=TOP", 6, 9, 27 },      /* its top 3 below the text's top */
+        { " ALIGN=TEXTTOP", 6, 9, 27 },
+        { " ALIGN=MIDDLE", 14, 17, 27 }, /* centered where it was, with 3 above and below */
+        { " ALIGN=ABSMIDDLE", 14, 17, 27 },
+    };
+    Doc d;
+    Layout L;
+    Metrics m = M;
+    char html[160];
+    int k;
+    for (k = 0; k < (int)(sizeof want / sizeof want[0]); k++) {
+        const Run *img, *x;
+        const MLine *ln;
+        sprintf(html, "<P>x<IMG SRC=a WIDTH=10 HEIGHT=20 VSPACE=3%s>y", want[k].align);
+        CHECK(html_parse(&d, html, strlen(html)) == 0);
+        CHECK(layout_doc(&L, &d, &M, 300) == 0);
+        img = first_image(&L);
+        x = find(&L, &d, "x");
+        ln = img ? line_of(&L, img) : NULL;
+        CHECK(img && x && ln && line_of(&L, x) == ln);
+        if (img && ln && (img->font != want[k].font || ln->ascent != want[k].ascent || ln->height != want[k].height))
+            printf("vspace%s: image %d above the baseline, line %d above and %d tall\n", want[k].align, img->font, ln->ascent, ln->height);
+        CHECK(img && ln && img->font == want[k].font && ln->ascent == want[k].ascent && ln->height == want[k].height);
+        CHECK(img && img->size == 20 && img->width == 10);      /* VSPACE doesn't change the image itself */
+        layout_free(&L);
+        html_free(&d);
+    }
+    /* Rows of icons with VSPACE=1, the way a listing writes them, have 2 pixels between them.
+       The made-up font's pixel of leading adds one more. */
+    strcpy(html, "<IMG SRC=a WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> one<BR><IMG SRC=b WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> two<BR>");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L, &d, &M, 300) == 0);
+    {
+        const Run *one = find(&L, &d, "one"), *two = find(&L, &d, "two");
+        const MLine *l1 = one ? line_of(&L, one) : NULL, *l2 = two ? line_of(&L, two) : NULL;
+        CHECK(l1 && l2 && l1->count == 2 && l2->count == 2);
+        if (l1 && l2) {
+            const Run *i1 = &L.runs[l1->first], *i2 = &L.runs[l2->first];
+            long top1 = l1->y + l1->ascent - i1->font, top2 = l2->y + l2->ascent - i2->font;
+            CHECK(i1->kind == RUN_IMAGE && i2->kind == RUN_IMAGE);
+            CHECK(top1 == l1->y + 1 && top2 - (top1 + 16) == 2 + 1);
+        }
+    }
+    layout_free(&L);
+    html_free(&d);
+    /* zoom scales it like HSPACE, and a VSPACE out of range counts as none */
+    m.zoom = 18;
+    strcpy(html, "<P>x<IMG SRC=a WIDTH=10 HEIGHT=20 VSPACE=3>y");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L, &d, &m, 300) == 0);
+    {
+        const Run *img = first_image(&L);
+        const MLine *ln = img ? line_of(&L, img) : NULL;
+        CHECK(img && ln && img->size == 40 && img->font == 46 && ln->ascent == 52);
+    }
+    layout_free(&L);
+    html_free(&d);
+    strcpy(html, "<P>x<IMG SRC=a WIDTH=10 HEIGHT=20 VSPACE=100>y");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L, &d, &M, 300) == 0);
+    {
+        const Run *img = first_image(&L);
+        const MLine *ln = img ? line_of(&L, img) : NULL;
+        CHECK(img && ln && img->font == 20 && ln->ascent == 20 && ln->height == 24);
+    }
+    layout_free(&L);
+    html_free(&d);
+}
+
 static void test_bgcolor(void)
 {
     Doc d;
@@ -2251,6 +2344,7 @@ int main(void)
     test_lists();
     test_progress();
     test_floats();
+    test_vspace();
     test_bgcolor();
     test_filetypes();
     test_imagemaps();

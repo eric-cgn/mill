@@ -317,6 +317,14 @@ __attribute__((optimize("O2"))) static void clear_floats(State *S, char side)
         if ((side == 'a' || (side == 'r') == S->fl[i].right) && S->fl[i].bottom > next_y(S)) { apply_gap(S); S->y = S->fl[i].bottom; }
 }
 
+/* An image's HSPACE or VSPACE, in pixels: 0 if it's missing or out of range */
+static short space_attr(const State *S, long node, const char *name)
+{
+    const char *v = html_attr(S->d, &S->d->nodes[node], name);
+    short n = v ? (short)atol(v) : 0;
+    return n < 0 || n > 64 ? 0 : ZS(S, n);
+}
+
 static void place_float(State *S, long node, const Ctx *c);
 
 __attribute__((optimize("O2"))) static void finish_line(State *S, int force, const Ctx *c)
@@ -339,9 +347,11 @@ __attribute__((optimize("O2"))) static void finish_line(State *S, int force, con
         MStyle s;
         if (r->kind == RUN_RULE) { short m = ZS(S, 4), up = (r->size + 1) / 2, dn = r->size / 2; if (asc < m) asc = m; if (desc < m) desc = m; if (asc < up) asc = up; if (desc < dn) desc = dn; continue; }
         if (r->kind == RUN_IMAGE || r->kind == RUN_CONTROL) {
-            if (r->font > asc) asc = r->font;
-            /* a control keeps a pixel of white below it, so the next line doesn't touch it */
-            if (r->size - r->font + (r->kind == RUN_CONTROL) > desc) desc = r->size - r->font + (r->kind == RUN_CONTROL);
+            /* An image keeps its VSPACE clear above and below it. A control keeps a pixel of
+               white below it, so the next line doesn't touch it. */
+            short above = r->kind == RUN_IMAGE ? space_attr(S, r->text, "vspace") : 0, below = r->kind == RUN_IMAGE ? above : 1;
+            if (r->font + above > asc) asc = r->font + above;
+            if (r->size - r->font + below > desc) desc = r->size - r->font + below;
             continue;
         }
         s.font = r->font; s.size = r->size; s.face = r->kind == RUN_MARK ? 0 : r->face;
@@ -755,18 +765,11 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
     *total_h = h + 2 * *border;
 }
 
-static short space_attr(const State *S, long node, const char *name)
-{
-    const char *v = html_attr(S->d, &S->d->nodes[node], name);
-    short n = v ? (short)atol(v) : 0;
-    return n < 0 || n > 64 ? 0 : ZS(S, n);
-}
-
 static void image(State *S, long node, const Ctx *c)
 {
     const Doc *d = S->d;
     const char *v = html_attr(d, &d->nodes[node], "align");
-    short border, hspace = space_attr(S, node, "hspace"), asc, a, de, l, total_w, total_h;
+    short border, hspace = space_attr(S, node, "hspace"), vspace = space_attr(S, node, "vspace"), asc, a, de, l, total_w, total_h, outer_h;
     MStyle s = style_of(S, c);
     long sp;
     Run *r;
@@ -780,13 +783,18 @@ static void image(State *S, long node, const Ctx *c)
     }
     image_box(S, node, c, &total_w, &total_h, &border);
 
-    /* where it sits against the text: bottom on the baseline unless ALIGN says otherwise */
+    /* Where it sits against the text. ALIGN places the image together with the VSPACE above
+       and below it, as Netscape does. The bottom of all that goes on the baseline unless ALIGN
+       says otherwise. The run keeps the image's own height above the baseline, and
+       finish_line adds the VSPACE back when it sizes the line. */
     line_metrics(S, &s, &a, &de, &l);
-    asc = total_h;
+    outer_h = total_h + 2 * vspace;
+    asc = outer_h;
     if (v) {
-        if ((v[0] | 32) == 'm' || (v[0] | 32) == 'a') asc = (total_h + a) / 2;
+        if ((v[0] | 32) == 'm' || (v[0] | 32) == 'a') asc = (outer_h + a) / 2;
         else if ((v[0] | 32) == 't' || (v[0] | 32) == 'l' || (v[0] | 32) == 'r') asc = a;
     }
+    asc -= vspace;
 
     sp = make_room(S, c, &s, total_w + 2 * hspace);
     if (!(r = add_run(S, c))) return;
