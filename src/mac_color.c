@@ -138,8 +138,6 @@ static WindowPtr color_window(const Rect *r, WindowPtr behind)
    is, so rows can come in any order, as an interlaced GIF's do, and nothing is carried from
    one pixel to the next. The nearest cube color is arithmetic on each channel. */
 
-#define MAX_SIDE 2048
-#define MAX_PIXELS (256L * 1024)
 
 /* The standard 256-color table's index for a cube color, from each channel's darkness,
    0 (full) to 5 (none). The cube is entries 0 to 214, white first. Its black is 255. */
@@ -206,7 +204,7 @@ static int begin(void **cv, short w, short h, short sw, short sh)
     Canvas *c;
     int err;
     *cv = NULL;
-    if (w < 1 || h < 1 || w > MAX_SIDE || h > MAX_SIDE || (long)w * h > MAX_PIXELS) return -1;
+    if (w < 1 || h < 1 || w > IMAGE_MAX_SIDE || h > IMAGE_MAX_SIDE) return -1;
     if (!(c = calloc(1, sizeof *c))) return IMAGE_NO_MEMORY;
     c->img.w = w;
     c->img.h = h;

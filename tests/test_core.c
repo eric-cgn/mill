@@ -826,7 +826,7 @@ static int ti_start(void *ref, short w, short h, int photo, short *dw, short *dh
     if (t->c) return -1;    /* once only */
     t->photo = photo;
     t->sw = w; t->sh = h;
-    if (t->w <= 0 || t->h <= 0) image_fit(w, h, t->w, t->h, &t->w, &t->h);
+    if ((t->w <= 0 || t->h <= 0) && image_fit(w, h, t->w, t->h, &t->w, &t->h)) return -1;
     err = canvas_new(&t->c, t->w, t->h, w, h);
     *dw = t->w; *dh = t->h;
     return err;
@@ -1292,6 +1292,19 @@ static const char *map_at(const Doc *d, short x, short y)
     if (i == d->nnodes || (map = imagemap_for(d, i)) < 0) return "(no map)";
     area = imagemap_hit(d, map, x, y);
     return area < 0 ? "" : html_attr(d, &d->nodes[area], "href");
+}
+
+/* image_fit gives the size the page asks for, or its own, and never makes an image smaller */
+static void test_image_fit(void)
+{
+    short w = 0, h = 0;
+    CHECK(image_fit(640, 480, 0, 0, &w, &h) == 0 && w == 640 && h == 480);
+    CHECK(image_fit(640, 480, 320, 0, &w, &h) == 0 && w == 320 && h == 240);
+    CHECK(image_fit(640, 480, 0, 120, &w, &h) == 0 && w == 160 && h == 120);
+    CHECK(image_fit(2048, 2048, 0, 0, &w, &h) == 0 && w == 2048 && h == 2048);   /* no limit on the pixels in all */
+    CHECK(image_fit(2049, 100, 0, 0, &w, &h) == -1);                            /* too wide: refused, not shrunk */
+    CHECK(image_fit(100, 100, 100, 3000, &w, &h) == -1);                        /* the page asks for too tall */
+    CHECK(image_fit(4000, 3000, 400, 0, &w, &h) == 0 && w == 400 && h == 300);  /* a large file drawn small is fine */
 }
 
 static void test_imagemaps(void)
@@ -2346,6 +2359,7 @@ static void test_resume(void)
 int main(void)
 {
     test_nearest_size();
+    test_image_fit();
     test_mill_sizes();
     test_format();
     test_macenc();

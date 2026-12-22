@@ -1687,7 +1687,7 @@ static pascal OSErr h_image_start(MillFormatRef f, short w, short h, short photo
     if (w < 1 || h < 1 || r->canvas) return paramErr;
     r->photo = photo;
     /* the size the page asks for; if there's no room for it, the image isn't shown */
-    image_fit(w, h, r->aw, r->ah, &r->dw, &r->dh);
+    if (image_fit(w, h, r->aw, r->ah, &r->dw, &r->dh)) return paramErr;
     err = stage.begin(&r->canvas, r->dw, r->dh, w, h);
     *dw = r->dw;
     *dh = r->dh;

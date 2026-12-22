@@ -18,10 +18,14 @@ typedef struct { short w, h, row_bytes; unsigned char *bits, *mask; char photo; 
 
 #define IMAGE_NO_MEMORY (-2)
 
+/* The most pixels on a side Mill makes an image at, so it stays inside QuickDraw's
+   coordinates and a pixel map's row */
+#define IMAGE_MAX_SIDE 2048
+
 /* The size to draw an image of size sw x sh: aw x ah when both are given (> 0), one of
-   them with the other in proportion, else its own size; then smaller, in proportion, if
-   it's more than Mill makes */
-void image_fit(short sw, short sh, short aw, short ah, short *w, short *h);
+   them with the other in proportion, else its own size. 0, or -1 if that's more than
+   IMAGE_MAX_SIDE on a side, which Mill doesn't draw. It never makes an image smaller. */
+int image_fit(short sw, short sh, short aw, short ah, short *w, short *h);
 
 /* An image being made at w x h, from pixels at its own size sw x sh (pixels.h's
    decoders give them): kept in gray, then dithered (Bill Atkinson's dither, as MacPaint

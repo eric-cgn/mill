@@ -4,8 +4,6 @@
 #include "image.h"
 #include "pixels.h"
 
-#define MAX_SIDE 2048
-#define MAX_PIXELS (256L * 1024)
 
 /* ------------------------------------------------------------ scaling */
 
@@ -25,7 +23,7 @@ static int gray_init(Gray *g, short w, short h, short sw, short sh)
 {
     long i;
     memset(g, 0, sizeof *g);
-    if (w < 1 || h < 1 || sw < 1 || sh < 1 || w > MAX_SIDE || h > MAX_SIDE || (long)w * h > MAX_PIXELS) return -1;
+    if (w < 1 || h < 1 || sw < 1 || sh < 1 || w > IMAGE_MAX_SIDE || h > IMAGE_MAX_SIDE) return -1;
     g->w = w; g->h = h; g->sw = sw; g->sh = sh;
     g->px = malloc((long)w * h);
     g->xs = malloc((sw + 1) * sizeof(short));
@@ -141,7 +139,7 @@ __attribute__((optimize("O2"))) static int dither(const Gray *g, Image *out)
 
 struct ImageCanvas { Gray g; };
 
-void image_fit(short sw, short sh, short aw, short ah, short *w, short *h)
+int image_fit(short sw, short sh, short aw, short ah, short *w, short *h)
 {
     long W, H;
     if (aw > 0 && ah > 0) { W = aw; H = ah; }
@@ -150,15 +148,10 @@ void image_fit(short sw, short sh, short aw, short ah, short *w, short *h)
     else { W = sw; H = sh; }
     if (W < 1) W = 1;
     if (H < 1) H = 1;
-    /* too big for Mill: smaller, keeping its proportions */
-    while (W > MAX_SIDE || H > MAX_SIDE || W * H > MAX_PIXELS) {
-        W = W * 7 / 8;
-        H = H * 7 / 8;
-        if (W < 1) W = 1;
-        if (H < 1) H = 1;
-    }
+    if (W > IMAGE_MAX_SIDE || H > IMAGE_MAX_SIDE) return -1;
     *w = (short)W;
     *h = (short)H;
+    return 0;
 }
 
 int canvas_new(ImageCanvas **c, short w, short h, short sw, short sh)
