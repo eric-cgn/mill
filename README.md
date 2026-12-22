@@ -1,12 +1,11 @@
 # Mill
 
-A web browser for classic Macs.
+A web browser for monochrome and color Macintosh.
 
-Mill is a capable web browser for compact Macs and 100-series PowerBooks, and for color Macs
-too. It is the most feature-complete, no-nonsense browser available for the Plus and later. It
+Mill is a capable web browser for compact Macs and 100-series PowerBooks, and now for color
+Macs, too! It is the most feature-complete, no-nonsense browser available for the Plus and later. It
 is designed to fill a software gap that left the 68000-based machines without a browser capable
-of rich layouts, including tables and inline images, which is achievable for them. Color is in
-Mill only because it costs those machines nothing that matters.
+of rich layouts, including tables and inline images, which is achievable for them.
 
 Freeware from OneInAMillion Software.
 

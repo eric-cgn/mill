@@ -1,4 +1,4 @@
-Mill is a web browser for compact Macs and 100-series PowerBooks, and for color Macs too. It reads HTML 3.2, with images, tables, and forms.
+Mill is a web browser for compact Macs and 100-series PowerBooks, and now for color Macs, too! It reads HTML 3.2, with images, tables, and forms.
 
 Easy Install includes Mill, the Internet Services Plug-In (Finger, Whois, Dict, Time, FTP, and Gopher), the SMB, NFS, News, LDAP, IMAP, Image Formats, and Archives Plug-Ins, and Web Fonts. Custom Install also offers the Mill Plug-In SDK.
 

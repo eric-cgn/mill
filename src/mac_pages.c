@@ -183,7 +183,7 @@ static void about(Out *o, int check)
         "<TR><TD VALIGN=BOTTOM>Version " MILL_VERSION " &middot; Freeware<BR>&copy; " MILL_YEAR " <A HREF=\"" MILL_PUBLISHER_SITE "\">" MILL_PUBLISHER "</A>"
         "</TABLE><HR>"
         "<H3>About Mill</H3>"
-        "<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and for color Macs too. "
+        "<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and now for color Macs, too! "
         "It is the most feature-complete, no-nonsense browser available for the Plus and later."
         "<P><B>System Requirements:</B><UL>"
         "<LI>Mac Plus or later, 1 MB RAM"

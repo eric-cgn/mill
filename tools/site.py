@@ -65,9 +65,9 @@ def site(out):
     p = ['<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
          '<HTML><HEAD><TITLE>Mill</TITLE></HEAD><BODY>',
          '<H1><IMG SRC="icon.gif" WIDTH=32 HEIGHT=32 ALT=""> Mill</H1>',
-         '<P>A web browser for classic Macs. Freeware from OneInAMillion Software.',
-         '<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and for color '
-         'Macs too. It is the most feature-complete, no-nonsense browser available for the Plus and later.',
+         '<P>A web browser for monochrome and color Macintosh. Freeware from OneInAMillion Software.',
+         '<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and now for color '
+         'Macs, too! It is the most feature-complete, no-nonsense browser available for the Plus and later.',
          '<P><B>System Requirements:</B>',
          '<UL><LI>Mac Plus or later, 1 MB RAM<LI>System 6.0.3, MacTCP 1.1, or later<LI>700K free RAM'
          '<LI>Recommended: System 6.0.8, 2 MB RAM'
