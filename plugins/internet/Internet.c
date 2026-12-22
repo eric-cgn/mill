@@ -584,7 +584,7 @@ static OSErr do_about(Inet *me)
     about_form(me, "finger", 0, "user", "Finger");
     about_form(me, "whois", "whois.iana.org", "query", "Look up");
     about_form(me, "dict", "dict.org", "word", "Define");
-    about_form(me, "time", "time.nist.gov", 0, "Check");
+    about_form(me, "time", "time-a-wwv.nist.gov", 0, "Check");
     put(me, "</BODY></HTML>\n");
     return noErr;
 }
@@ -696,7 +696,7 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->base.methods = &me->methods;
     setting(&me->whoisSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "whois.iana.org", 0, 0);
     setting(&me->dictSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "dict.org", 0, 0);
-    setting(&me->timeSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "time.nist.gov", 0, 0);
+    setting(&me->timeSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "time-a-wwv.nist.gov", 0, 0);
     protocol(&me->protocol[kFinger], "finger", "Finger", "Finger User Information Protocol (RFC 1288)", 0, 0);
     protocol(&me->protocol[kWhois], "whois", "Whois", "Whois (RFC 954)", 1, me->whoisSet);
     protocol(&me->protocol[kDict], "dict", "Dict", "Dictionary Server Protocol (RFC 2229)", 1, me->dictSet);

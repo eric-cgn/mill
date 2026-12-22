@@ -65,7 +65,7 @@ static const char *const first30[] = {
     "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
     "finger://graph.no/oslo Weather by Finger",
     "dict://dict.org/d:internet Dictionary",
-    "time://time.nist.gov/ Correct Time"
+    "time://time-a-wwv.nist.gov/ Correct Time"
 };
 
 static void upgrade(const char *const *lines, int web_fonts)

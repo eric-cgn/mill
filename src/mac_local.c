@@ -242,7 +242,7 @@ static const char *const first_bookmarks[] = {
     "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
     "finger://graph.no/oslo Weather by Finger",
     "dict://dict.org/d:internet Dictionary",
-    "time://time.nist.gov/ Correct Time"
+    "time://time-a-wwv.nist.gov/ Correct Time"
 };
 #define N_FIRST_BOOKMARKS (int)(sizeof first_bookmarks / sizeof *first_bookmarks)
 
