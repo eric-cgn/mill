@@ -344,18 +344,20 @@ static const unsigned long *ramp_for(Fonts *me, const MillFontParams *p, GrafPtr
     return r->px;
 }
 
-/* A letter at to. With a ramp, each pixel it covers at all in the ramp's color for how much
-   it covers, through a mask of those pixels (CopyMask), so nothing behind it is read. With
-   none, the pixels at least half covered, in mode, as a 1-bit letter is drawn. */
-static void draw_letter(Fonts *me, const Letter *l, const Rect *to, const unsigned long *ramp, short mode, GrafPtr port)
+/* A letter with its top left at (left, top). With a ramp, each pixel it covers at all in the
+   ramp's color for how much it covers, through a mask of those pixels (CopyMask), so nothing
+   behind it is read. With none, the pixels at least half covered, in mode, as a 1-bit letter
+   is drawn. Made bold (smear), each pixel is as covered as it or the one to its left. */
+static void draw_letter(Fonts *me, const Letter *l, short left, short top, Boolean smear, const unsigned long *ramp,
+                        short mode, GrafPtr port)
 {
     const unsigned char *src = (const unsigned char *)(l + 1);
-    short w = l->w, h = l->h, depth = ramp ? me->pm.pixelSize : 0, x, y;
+    short w = l->w + smear, h = l->h, depth = ramp ? me->pm.pixelSize : 0, x, y;
     short mrb = ((w + 15) >> 4) << 1, prb = (short)((((long)w * depth + 31) >> 5) << 2);
     long need = (long)(mrb + prb) * h;
     unsigned char *mask, *px;
     BitMap mb;
-    Rect from;
+    Rect from, to;
     if (need > me->scratch_size) {
         tt_free(me->scratch);
         me->scratch_size = 0;
@@ -367,9 +369,12 @@ static void draw_letter(Fonts *me, const Letter *l, const Rect *to, const unsign
     px = mask + (long)mrb * h;
     for (y = 0; y < h; y++, src += l->rowBytes) {
         unsigned char *m = mask + (long)y * mrb, *d = px + (long)y * prb;
+        unsigned short n, v, left_of = 0;
         for (x = 0; x < w; x++) {
-            unsigned short v = x & 1 ? src[x >> 1] & 15 : src[x >> 1] >> 4;
             unsigned long c;
+            n = x >= l->w ? 0 : x & 1 ? src[x >> 1] & 15 : src[x >> 1] >> 4;
+            v = smear && left_of > n ? left_of : n;
+            left_of = n;
             if (ramp ? !v : v < 8) continue;
             m[x >> 3] |= 0x80 >> (x & 7);
             if (!ramp) continue;
@@ -386,14 +391,15 @@ static void draw_letter(Fonts *me, const Letter *l, const Rect *to, const unsign
         }
     }
     SetRect(&from, 0, 0, w, h);
+    SetRect(&to, left, top, left + w, top + h);
     mb.baseAddr = (Ptr)mask;
     mb.rowBytes = mrb;
     mb.bounds = from;
-    if (!ramp) { CopyBits(&mb, &port->portBits, &from, to, mode, NULL); return; }
+    if (!ramp) { CopyBits(&mb, &port->portBits, &from, &to, mode, NULL); return; }
     me->pm.baseAddr = (Ptr)px;
     me->pm.rowBytes = prb | 0x8000;
     me->pm.bounds = from;
-    CopyMask((BitMap *)&me->pm, &mb, &port->portBits, &from, &from, to);
+    CopyMask((BitMap *)&me->pm, &mb, &port->portBits, &from, &from, &to);
 }
 #endif
 
@@ -446,9 +452,7 @@ static OSErr fonts_font(MillPlugIn *self, MillFontParams *p)
         at = s ? letter(me, s, f, ci) : NONE;
         if (s && s->h && *s->h && at != NONE) {
             Letter *l;
-#ifdef TT_SMOOTH
-            Rect to;
-#else
+#ifndef TT_SMOOTH
             BitMap bm;
             Rect from, to;
 #endif
@@ -457,12 +461,7 @@ static OSErr fonts_font(MillPlugIn *self, MillFontParams *p)
             l = (Letter *)(*s->h + at);
             if (l->w && l->h) {
 #ifdef TT_SMOOTH
-                to.left = (short)(p->pen.h + w + l->left);
-                to.top = (short)(p->pen.v - l->top);
-                to.right = to.left + l->w;
-                to.bottom = to.top + l->h;
-                draw_letter(me, l, &to, ramp, p->mode, port);
-                if (smear) { OffsetRect(&to, 1, 0); draw_letter(me, l, &to, ramp, p->mode, port); }
+                draw_letter(me, l, (short)(p->pen.h + w + l->left), (short)(p->pen.v - l->top), smear, ramp, p->mode, port);
 #else
                 bm.baseAddr = (Ptr)(l + 1);
                 bm.rowBytes = (short)l->rowBytes;
