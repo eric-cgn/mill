@@ -322,12 +322,34 @@ static void draw(const Image *b, const Rect *in)
     GetBackColor(&back);
     ForeColor(blackColor);
     BackColor(whiteColor);
-    if (b->mask) {
+    if (!b->mask) CopyBits((BitMap *)&pm, &qd.thePort->portBits, &pm.bounds, in, srcCopy, NULL);
+    else if (!qd.thePort->grafProcs) {
         mask.baseAddr = (Ptr)b->mask;
         mask.rowBytes = IMAGE_ROW(b->w);
         mask.bounds = pm.bounds;
         CopyMask((BitMap *)&pm, &mask, &qd.thePort->portBits, &pm.bounds, &pm.bounds, in);
-    } else CopyBits((BitMap *)&pm, &qd.thePort->portBits, &pm.bounds, in, srcCopy, NULL);
+    } else {
+        /* a printer's port, whose drawing goes through its own procedures, which CopyMask
+           doesn't: each row's stretches of covered pixels, one at a time. Where the next row is
+           covered too, a stretch takes in that row as well, so the printer leaves no seam. */
+        short x, y, x0, w = b->w, h = b->h, rb = IMAGE_ROW(b->w), dw = in->right - in->left, dh = in->bottom - in->top;
+#define COVERED(m, x) ((m)[(x) >> 3] & (0x80 >> ((x) & 7)))
+        for (y = 0; y < h; y++) {
+            const unsigned char *m = b->mask + (long)y * rb, *next = y + 1 < h ? m + rb : NULL;
+            for (x = 0; x < w;) {
+                Rect from, to;
+                Boolean down;
+                if (!COVERED(m, x)) { x++; continue; }
+                down = next && COVERED(next, x);
+                for (x0 = x; x < w && COVERED(m, x) && (next && COVERED(next, x)) == down; x++) {}
+                SetRect(&from, x0, y, x, y + 1 + down);
+                SetRect(&to, in->left + (short)((long)x0 * dw / w), in->top + (short)((long)y * dh / h),
+                        in->left + (short)((long)x * dw / w), in->top + (short)((long)(y + 1 + down) * dh / h));
+                if (to.right > to.left && to.bottom > to.top) CopyBits((BitMap *)&pm, &qd.thePort->portBits, &from, &to, srcCopy, NULL);
+            }
+        }
+#undef COVERED
+    }
     RGBForeColor(&fore);
     RGBBackColor(&back);
 }
