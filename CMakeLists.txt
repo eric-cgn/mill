@@ -24,7 +24,9 @@ add_application(Mill
     src/mill.r
     CREATOR "MiLL")
 # Color, which only a Mac with Color QuickDraw and so a 68020 or later runs (mill.segmap)
-set_source_files_properties(src/mac_color.c PROPERTIES COMPILE_OPTIONS -m68020)
+# The color code runs only with Color QuickDraw, so a 68020 or later, but many of those Macs
+# have no FPU. -m68020 also turns on the 68881 in this compiler, so -msoft-float turns it off.
+set_source_files_properties(src/mac_color.c PROPERTIES COMPILE_OPTIONS "-m68020;-msoft-float")
 # Where Check for updates looks, for a test copy; empty is the real site (version.h)
 set(MILL_UPDATE_URL "" CACHE STRING "Address of latest.txt for Check for updates (empty: the default)")
 # A test copy that writes a memory report (build.sh: MILL_MEMREPORT=1)

@@ -17,7 +17,7 @@ exec docker run --rm --network none --platform linux/amd64 -v "$PWD/../..":/mill
 	m68k-apple-macos-gcc -m68000 $O -o "build/Web Fonts.flt" -Wl,--mac-flat -Wl,-eMILLMAIN -Wl,--gc-sections -nostartfiles
 	m68k-apple-macos-size -t $O
 	O=build/glue.o
-	for f in Plugin parse raster smooth; do $CC -m68020 -DTT_SMOOTH -c $f.c -o build/s-$f.o; O="$O build/s-$f.o"; done
+	for f in Plugin parse raster smooth; do $CC -m68020 -msoft-float -DTT_SMOOTH -c $f.c -o build/s-$f.o; O="$O build/s-$f.o"; done
 	m68k-apple-macos-gcc -m68000 $O -o "build/Smooth Fonts.flt" -Wl,--mac-flat -Wl,-eMILLMAIN -Wl,--gc-sections -nostartfiles
 	m68k-apple-macos-size -t $O
 	ls -l build/*.flt'
