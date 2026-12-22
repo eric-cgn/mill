@@ -61,7 +61,7 @@ static void metrics(void *ctx, const MStyle *s, short *a, short *d, short *l)
     *l = (short)(s->size > 12);
 }
 
-/* Some pictures have come in (their size known), some haven't */
+/* Some images have come in (their size known), some haven't */
 static int image_size(void *ctx, long node, short *w, short *h)
 {
     (void)ctx;

@@ -9,7 +9,7 @@
 
 /* ------------------------------------------------------------ scaling */
 
-/* A grayscale picture at the target size. Each source pixel fills the target pixels
+/* A grayscale image at the target size. Each source pixel fills the target pixels
    whose centers fall in it: plain nearest-neighbor, cheap on a 68000. */
 typedef struct {
     unsigned char *px;
@@ -46,7 +46,7 @@ static void gray_free(Gray *g)
 
 static short row_bytes(short w) { return (short)((w + 15) / 16 * 2); }
 
-/* Start a mask, covering nothing: a GIF's frame may not fill its whole picture */
+/* Start a mask, covering nothing: a GIF's frame may not fill its whole image */
 static int mask_init(Gray *g)
 {
     g->mask = calloc((long)row_bytes(g->w) * g->h, 1);
@@ -91,7 +91,7 @@ static void put(Gray *g, long sx, long sy, unsigned char v)
 /* ------------------------------------------------------------ dithering */
 
 /* Stretch a photo's tones so its darkest hundredth is black and its brightest white:
-   in one bit, a picture that's all mid-grays is all checkerboard */
+   in one bit, an image that's all mid-grays is all checkerboard */
 __attribute__((optimize("O2"))) static void levels(Gray *g)
 {
     long hist[256], n = (long)g->w * g->h, cut = n / 100, seen, i;
@@ -107,7 +107,7 @@ __attribute__((optimize("O2"))) static void levels(Gray *g)
 }
 
 /* Atkinson's: an eighth of the error to each of six neighbors, the rest dropped,
-   which keeps light areas clean and gives the crisp look of early Mac pictures */
+   which keeps light areas clean and gives the crisp look of early Mac images */
 __attribute__((optimize("O2"))) static int dither(const Gray *g, Image *out)
 {
     short w = g->w, h = g->h, x, y;

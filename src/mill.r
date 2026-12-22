@@ -1,6 +1,6 @@
 #include "Processes.r"
 
-/* Preferred 1200K: room for a page with many pictures (The Old Net's 77 run out in 700K).
+/* Preferred 1200K: room for a page with many images (The Old Net's 77 run out in 700K).
    Minimum 700K: what a 1 MB Mac Plus on System 6.0.3 gives an application from the Finder
    (735K), less a little; under MultiFinder at 1 MB the largest block is too small. In the
    minimum, pages still load: a page's source is let go of once it's read, and running out

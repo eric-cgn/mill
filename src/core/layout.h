@@ -40,7 +40,7 @@ typedef struct {
     /* Page zoom: every size and distance is this over 9 (9 or 0 is normal; 36 is 4 times), rounded.
        The platform sets it from HTML 3.2's size ladder, 9, 10, 12, 14, 18, 24, 36. */
     short zoom;
-    /* with zoom, scale only the text's sizes: distances and pictures stay at normal size */
+    /* with zoom, scale only the text's sizes: distances and images stay at normal size */
     char text_only;
     /* 1 if text in the style is always as wide as its pieces added up (each character a
        whole number of pixels, as in a font at a size it has a strike of), so a run that grows

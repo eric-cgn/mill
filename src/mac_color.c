@@ -152,7 +152,7 @@ static unsigned char *dark;     /* a channel's darkness in sixteenths of a cube 
    lands where (each source pixel fills the target pixels whose centers fall in it, as in
    Mill's own stage) */
 typedef struct {
-    Image pic;
+    Image img;
     short sw, sh;
     short *xs, *ys;         /* source column/row -> first target column/row; sw+1 and sh+1 long */
 } Canvas;
@@ -185,8 +185,8 @@ static int source_size(void *cv, short sw, short sh)
     free(c->ys);
     c->xs = xs; c->ys = ys;
     c->sw = sw; c->sh = sh;
-    spread(xs, sw, c->pic.w);
-    spread(ys, sh, c->pic.h);
+    spread(xs, sw, c->img.w);
+    spread(ys, sh, c->img.h);
     return 0;
 }
 
@@ -194,8 +194,8 @@ static void canvas_end(void *cv)
 {
     Canvas *c = cv;
     if (!c) return;
-    free(c->pic.bits);
-    free(c->pic.mask);
+    free(c->img.bits);
+    free(c->img.mask);
     free(c->xs);
     free(c->ys);
     free(c);
@@ -208,11 +208,11 @@ static int begin(void **cv, short w, short h, short sw, short sh)
     *cv = NULL;
     if (w < 1 || h < 1 || w > MAX_SIDE || h > MAX_SIDE || (long)w * h > MAX_PIXELS) return -1;
     if (!(c = calloc(1, sizeof *c))) return IMAGE_NO_MEMORY;
-    c->pic.w = w;
-    c->pic.h = h;
+    c->img.w = w;
+    c->img.h = h;
     /* rows a multiple of 4 bytes, which CopyBits moves fastest; index 0 is white */
-    c->pic.row_bytes = (short)((w + 3) & ~3);
-    if (!(c->pic.bits = calloc((long)c->pic.row_bytes * h, 1))) { canvas_end(c); return IMAGE_NO_MEMORY; }
+    c->img.row_bytes = (short)((w + 3) & ~3);
+    if (!(c->img.bits = calloc((long)c->img.row_bytes * h, 1))) { canvas_end(c); return IMAGE_NO_MEMORY; }
     if ((err = source_size(c, sw, sh)) != 0) { canvas_end(c); return err; }
     *cv = c;
     return 0;
@@ -222,10 +222,10 @@ static int begin(void **cv, short w, short h, short sw, short sh)
 static void put(void *cv, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
 {
     Canvas *c = cv;
-    short step = kind == PIX_RGB ? 3 : 1, rb = c->pic.row_bytes, mrb = IMAGE_ROW(c->pic.w);
+    short step = kind == PIX_RGB ? 3 : 1, rb = c->img.row_bytes, mrb = IMAGE_ROW(c->img.w);
     short i, j;
     /* the first pixels say whether there's a mask: it starts covering nothing */
-    if (opaque && !c->pic.mask && !(c->pic.mask = calloc((long)mrb * c->pic.h, 1))) opaque = NULL;
+    if (opaque && !c->img.mask && !(c->img.mask = calloc((long)mrb * c->img.h, 1))) opaque = NULL;
     for (j = 0; j < h; j++) {
         long sy = (long)y + j, k = (long)j * w;
         short y0, y1;
@@ -241,14 +241,14 @@ static void put(void *cv, short x, short y, short w, short h, short kind, const 
             g = step == 3 ? dark[p[1]] : r;
             b = step == 3 ? dark[p[2]] : r;
             for (ty = y0; ty < y1; ty++) {
-                unsigned char *out = c->pic.bits + (long)ty * rb;
+                unsigned char *out = c->img.bits + (long)ty * rb;
                 const unsigned char *t = BAYER[ty & 3];
                 for (tx = x0; tx < x1; tx++) {
                     short d = t[tx & 3];
                     out[tx] = (unsigned char)CUBE((r + d) >> 4, (g + d) >> 4, (b + d) >> 4);
                 }
-                if (c->pic.mask) {
-                    unsigned char *m = c->pic.mask + (long)ty * mrb;
+                if (c->img.mask) {
+                    unsigned char *m = c->img.mask + (long)ty * mrb;
                     for (tx = x0; tx < x1; tx++) m[tx >> 3] |= 0x80 >> (tx & 7);
                 }
             }
@@ -260,15 +260,15 @@ static void put(void *cv, short x, short y, short w, short h, short kind, const 
 static int finish(void *cv, int photo, Image *out)
 {
     Canvas *c = cv;
-    unsigned char *m = c->pic.mask;
-    short x, y, mrb = IMAGE_ROW(c->pic.w);
+    unsigned char *m = c->img.mask;
+    short x, y, mrb = IMAGE_ROW(c->img.w);
     Boolean all = true;
-    for (y = 0; m && all && y < c->pic.h; y++)
-        for (x = 0; all && x < c->pic.w; x++) all = (m[(long)y * mrb + (x >> 3)] & (0x80 >> (x & 7))) != 0;
-    if (m && all) { free(m); c->pic.mask = NULL; }
-    *out = c->pic;
+    for (y = 0; m && all && y < c->img.h; y++)
+        for (x = 0; all && x < c->img.w; x++) all = (m[(long)y * mrb + (x >> 3)] & (0x80 >> (x & 7))) != 0;
+    if (m && all) { free(m); c->img.mask = NULL; }
+    *out = c->img;
     out->photo = (char)photo;
-    c->pic.bits = c->pic.mask = NULL;
+    c->img.bits = c->img.mask = NULL;
     return 0;
 }
 

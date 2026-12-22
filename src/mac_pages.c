@@ -157,7 +157,7 @@ static void check_for_updates(Out *o)
     free(u);
 }
 
-/* The picture and name on the right; on the left, what Mill is, how much memory is free,
+/* The image and name on the right; on the left, what Mill is, how much memory is free,
    and the button that checks for updates (check: it was pressed) */
 static void about(Out *o, int check)
 {

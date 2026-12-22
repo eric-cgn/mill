@@ -338,7 +338,7 @@ static void test_zoom(void)
         CHECK(img4->width == 88 && img4->size == 48);
     }
     CHECK(L2.height > L0.height && L4.height > L2.height);
-    /* only the text: sizes scale, distances and pictures don't */
+    /* only the text: sizes scale, distances and images don't */
     layout_free(&L4);
     m.text_only = 1;
     CHECK(layout_doc(&L4, &d, &m, 400) == 0);
@@ -844,7 +844,7 @@ static void ti_rows(void *ref, short x, short y, short w, short h, int kind, con
 }
 static int last_kinds;  /* the kinds image_decode's last image came in, a bit for each */
 
-/* 0, -1 (not a picture, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
+/* 0, -1 (not an image, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
 static int image_decode(const unsigned char *d, long len, short w, short h, Image *out,
                         int (*progress)(void *, int), void *ref)
 {
@@ -1594,7 +1594,7 @@ static void test_urls(void)
     CHECK(url_host_in("256.1.1.1", "256.1.1.1"));  /* not an address: a name, and it matches as one */
 }
 
-/* The layout as a picture: text as bars, rules, borders, and image boxes */
+/* The layout as an image: text as bars, rules, borders, and image boxes */
 static void save_layout(const Layout *L, const char *name, long rows)
 {
     long w = L->width, i, k, y, x;
@@ -1794,7 +1794,7 @@ static void test_referer(void)
 }
 
 /* A GIF made here: 4 colors (white, black, gray, red), red transparent when transparent
-   is set, the picture's index at (x, y) from at(). Its LZW data is a clear code before
+   is set, the image's index at (x, y) from at(). Its LZW data is a clear code before
    every two pixels, so the codes stay 3 bits wide. */
 static long make_gif(unsigned char *g, short w, short h, int transparent, int (*at)(int x, int y))
 {
@@ -1966,7 +1966,7 @@ static void test_out_of_memory(void)
     }
     CHECK(forms_ok);
 
-    /* pictures: nothing made, and IMAGE_NO_MEMORY rather than bad data */
+    /* images: nothing made, and IMAGE_NO_MEMORY rather than bad data */
     gif_len = make_gif(gif, 8, 4, 1, checks);
     allocs = 0;
     CHECK(image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) == 0 && b.mask);

@@ -57,7 +57,7 @@ def noise(x, y, k=0):
 
 
 class Pic:
-    """A picture's samples at the file's depth, and what each pixel should come out as"""
+    """An image's samples at the file's depth, and what each pixel should come out as"""
 
     def __init__(self, w, h, ctype, depth, trns=False):
         self.w, self.h, self.ctype, self.depth = w, h, ctype, depth
@@ -170,7 +170,7 @@ def over(v, a):
 
 
 def pack(pic, xs, ys, dx, dy):
-    """The raw rows of one pass (or the whole picture), unfiltered"""
+    """The raw rows of one pass (or the whole image), unfiltered"""
     rows = []
     d = pic.depth
     for y in range(ys, pic.h, dy):
@@ -340,7 +340,7 @@ def main():
     im.putdata([p[0] for row in pic.px for p in row])
     im.save(os.path.join(OUT, "pil-p.png"), transparency=pic.trns)
     add("pil-p", open(os.path.join(OUT, "pil-p.png"), "rb").read(), "ok", pic)
-    # a typical page picture, for timing: 200 x 150, truecolor and palette, plain and interlaced
+    # a typical page image, for timing: 200 x 150, truecolor and palette, plain and interlaced
     for ct, d in [(2, 8), (3, 8), (6, 8)]:
         pic = Pic(200, 150, ct, d)
         add("big-%d" % ct, encode(pic, 0), "ok", pic)

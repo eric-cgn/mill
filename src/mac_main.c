@@ -52,16 +52,16 @@ enum { BM_ADD = 1, BM_FIRST = 3, BM_EDIT = BM_FIRST + BOOKMARKS + 1 };  /* the s
 #define ALERT_RESUME 207
 enum { UNSENT_STAY = 1, UNSENT_LEAVE };
 
-/* One per distinct picture on the page (the same SRC at the same size is fetched once) */
+/* One per distinct image on the page (the same SRC at the same size is fetched once) */
 typedef struct {
     char *url;
     short aw, ah;       /* WIDTH and HEIGHT from the page, -1 when not given */
-    char state;         /* PIC_WAITING, PIC_SHOWN, PIC_FAILED */
-    Boolean owned;      /* its bits are its own, not the picture memory's */
+    char state;         /* IMAGE_WAITING, IMAGE_SHOWN, IMAGE_FAILED */
+    Boolean owned;      /* its bits are its own, not the image memory's */
     Boolean unplaced;   /* shown, but the page hasn't made room for it yet: it gave no size */
     Image bm;
-} Pic;
-enum { PIC_WAITING, PIC_SHOWN, PIC_FAILED };
+} PageImage;
+enum { IMAGE_WAITING, IMAGE_SHOWN, IMAGE_FAILED };
 
 /* A browser window and its page */
 typedef struct Browser {
@@ -92,16 +92,16 @@ typedef struct Browser {
     char *history[HISTORY];     /* see remember */
     short hist_len, hist_pos;
     char *form_base;            /* form state brought back that had been sent, or NULL */
-    Pic *pics;
-    short npics;
-    short *pic_of;              /* IMG node -> index in pics + 1, or 0 */
+    PageImage *images;
+    short nimages;
+    short *image_of;            /* IMG node -> index in images + 1, or 0 */
     long focus;                 /* the field being typed in, -1 for the address, or -2 for the page */
     long sel_a, sel_b;          /* with -2, the page's text selected: Doc.text offsets, either order */
     Boolean focus_shown;        /* the focused field was on screen at the last draw */
     Rect focus_clip;            /* and where */
     unsigned long refresh_at;   /* client pull: the TickCount to load again at, 0 for none */
     char refresh_url[300];      /* ...the address to load, "" for this page */
-    Boolean relayout_due;       /* pictures came that need room, after a click stopped them */
+    Boolean relayout_due;       /* images came that need room, after a click stopped them */
 } Browser;
 
 static Browser *browsers;       /* every window, front or not */
@@ -184,7 +184,7 @@ static void draw_bits(const unsigned short *rows, short n, short width, const Re
     short i;
     memcpy(buf, rows, n * 2);
     /* Dimmed: every other pixel cleared, in a checkerboard that starts at the
-       picture's own top left corner, so mirror-image pictures (back and forward)
+       image's own top left corner, so images that mirror each other (back and forward)
        dim to mirror images wherever they sit */
     if (dim)
         for (i = 0; i < n; i++) buf[i] &= i % 2 ? 0x5555 : 0xAAAA;
@@ -849,9 +849,9 @@ static void qd_metrics(void *ctx, const MStyle *s, short *a, short *d, short *l)
     *l = fi.leading;
 }
 
-/* ------------------------------------------------------------ the picture memory */
+/* ------------------------------------------------------------ the image memory */
 
-/* Decoded pictures stay here between pages, up to the picture memory setting, so a
+/* Decoded images stay here between pages, up to the image memory setting, so a
    page shown again needs no fetching or decoding. Keyed like the page's own: the
    address and the WIDTH and HEIGHT asked for. */
 typedef struct {
@@ -874,7 +874,7 @@ static Kept *kept_find(const char *url, short aw, short ah)
     return NULL;
 }
 
-/* Make room for need bytes under limit by letting go of pictures no window is showing,
+/* Make room for need bytes under limit by letting go of images no window is showing,
    least recently shown first; returns whether there's room */
 static Boolean kept_trim(long need, long limit)
 {
@@ -891,7 +891,7 @@ static Boolean kept_trim(long need, long limit)
     return true;
 }
 
-/* Let go of every kept picture no window is showing; whether any went */
+/* Let go of every kept image no window is showing; whether any went */
 static Boolean kept_release(void)
 {
     long was = kept_bytes;
@@ -899,7 +899,7 @@ static Boolean kept_release(void)
     return kept_bytes < was;
 }
 
-/* Keep a picture; on success the memory owns its bits */
+/* Keep an image; on success the memory owns its bits */
 static Boolean kept_add(const char *url, short aw, short ah, const Image *bm)
 {
     long limit = image_memory_k() * 1024L, size = IMAGE_BYTES(bm);
@@ -920,24 +920,24 @@ static Boolean kept_add(const char *url, short aw, short ah, const Image *bm)
     return true;
 }
 
-/* ------------------------------------------------------------ pictures */
+/* ------------------------------------------------------------ images */
 
-static void pics_free(void)
+static void images_free(void)
 {
     short i;
     br->relayout_due = false;
-    for (i = 0; i < br->npics; i++) {
-        Pic *p = &br->pics[i];
+    for (i = 0; i < br->nimages; i++) {
+        PageImage *p = &br->images[i];
         Kept *k;
         if (p->owned) stage.dispose(&p->bm);
-        else if (p->state == PIC_SHOWN && (k = kept_find(p->url, p->aw, p->ah))) k->users--;
+        else if (p->state == IMAGE_SHOWN && (k = kept_find(p->url, p->aw, p->ah))) k->users--;
         free(p->url);
     }
-    free(br->pics);
-    free(br->pic_of);
-    br->pics = NULL;
-    br->pic_of = NULL;
-    br->npics = 0;
+    free(br->images);
+    free(br->image_of);
+    br->images = NULL;
+    br->image_of = NULL;
+    br->nimages = 0;
 }
 
 static short px_attr(const Node *n, const char *name)
@@ -959,37 +959,37 @@ static int kind_of(const char *url)
     return s == SCHEME_HTTPS || s == SCHEME_OTHER ? SCHEME_HTTP : s;
 }
 
-/* A Plug-In's own address (plugin://NAME/...): any page may ask for one, as a picture
+/* A Plug-In's own address (plugin://NAME/...): any page may ask for one, as an image
    too, and the Plug-In decides; but nothing redirects to one */
 static Boolean plugin_url(const char *url)
 {
     return !strncmp(url, "plugin:", 7) || !strncmp(url, "PLUGIN:", 7);
 }
 
-/* The page's pictures, and which IMG shows which; false if memory ran out */
-static Boolean pics_collect(void)
+/* The page's images, and which IMG shows which; false if memory ran out */
+static Boolean images_collect(void)
 {
     long i;
     int kind = kind_of(br->page_url);
-    br->pic_of = calloc(br->doc.nnodes, sizeof(short));
-    if (!br->pic_of) return false;
+    br->image_of = calloc(br->doc.nnodes, sizeof(short));
+    if (!br->image_of) return false;
     for (i = 0; i < br->doc.nnodes; i++) {
         const Node *n = &br->doc.nodes[i];
         const char *src;
         char url[300];
         short k, aw, ah;
-        Pic *p;
+        PageImage *p;
         if (n->tag != TAG_IMG || !(src = html_attr(&br->doc, n, "src")) || url_resolve(br->page_url, src, url, sizeof url)) continue;
-        /* no pictures from another kind of address (but Mill's own listing icons, for its listings) */
+        /* no images from another kind of address (but Mill's own listing icons, for its listings) */
         if (kind_of(url) != kind && !plugin_url(url) && strncmp(url, "mill://icon/", 12)) continue;
         aw = px_attr(n, "width");
         ah = px_attr(n, "height");
-        for (k = 0; k < br->npics; k++) if (br->pics[k].aw == aw && br->pics[k].ah == ah && !strcmp(br->pics[k].url, url)) break;
-        if (k == br->npics) {
+        for (k = 0; k < br->nimages; k++) if (br->images[k].aw == aw && br->images[k].ah == ah && !strcmp(br->images[k].url, url)) break;
+        if (k == br->nimages) {
             Kept *keep;
-            if (!(p = realloc(br->pics, (br->npics + 1) * sizeof(Pic)))) return false;
-            br->pics = p;
-            p = &br->pics[br->npics];
+            if (!(p = realloc(br->images, (br->nimages + 1) * sizeof(PageImage)))) return false;
+            br->images = p;
+            p = &br->images[br->nimages];
             memset(p, 0, sizeof *p);
             if (!(p->url = malloc(strlen(url) + 1))) return false;
             strcpy(p->url, url);
@@ -998,24 +998,24 @@ static Boolean pics_collect(void)
             if ((keep = kept_find(url, aw, ah))) {
                 /* shown before: no fetching or decoding */
                 p->bm = keep->bm;
-                p->state = PIC_SHOWN;
+                p->state = IMAGE_SHOWN;
                 keep->used = page_number;
                 keep->users++;
             }
-            br->npics++;
+            br->nimages++;
         }
-        br->pic_of[i] = k + 1;
+        br->image_of[i] = k + 1;
     }
     return true;
 }
 
 static int qd_image_size(void *ctx, long node, short *w, short *h)
 {
-    const Pic *p;
+    const PageImage *p;
     (void)ctx;
-    if (!br->pic_of || !br->pic_of[node]) return 0;
-    p = &br->pics[br->pic_of[node] - 1];
-    if (p->state != PIC_SHOWN) return 0;
+    if (!br->image_of || !br->image_of[node]) return 0;
+    p = &br->images[br->image_of[node] - 1];
+    if (p->state != IMAGE_SHOWN) return 0;
     *w = p->bm.w;
     *h = p->bm.h;
     return 1;
@@ -1123,7 +1123,7 @@ static int qd_control_size(void *ctx, long node, short *w, short *h, short *asc)
 }
 
 static short zoom_step;         /* page zoom, 0 (normal) to 6: the size ladder's step; every window */
-/* The zoom distances and pictures have: the text's, unless only the text is scaled */
+/* The zoom distances and images have: the text's, unless only the text is scaled */
 static int qd_adds_up(void *ctx, const MStyle *s)
 {
     (void)ctx;
@@ -1405,10 +1405,10 @@ static void draw_mark(const Run *r, short base)
         }
 }
 
-static void draw_picture(const Run *r, short top)
+static void draw_image(const Run *r, short top)
 {
     Rect box, in;
-    const Pic *p = br->pic_of && br->pic_of[r->text] ? &br->pics[br->pic_of[r->text] - 1] : NULL;
+    const PageImage *p = br->image_of && br->image_of[r->text] ? &br->images[br->image_of[r->text] - 1] : NULL;
     SetRect(&box, PAGE_LEFT + r->x, top, PAGE_LEFT + r->x + r->width, top + r->size);
     in = box;
     if (r->face) {
@@ -1417,7 +1417,7 @@ static void draw_picture(const Run *r, short top)
         PenNormal();
         InsetRect(&in, r->face, r->face);
     }
-    if (p && p->state == PIC_SHOWN && !p->unplaced) stage.draw(&p->bm, &in);
+    if (p && p->state == IMAGE_SHOWN && !p->unplaced) stage.draw(&p->bm, &in);
     else {
         /* not here (yet): a gray frame, the image icon, and the ALT text if they fit */
         const char *alt = html_attr(&br->doc, &br->doc.nodes[r->text], "alt");
@@ -1444,8 +1444,8 @@ static void draw_picture(const Run *r, short top)
     }
 }
 
-/* Where pics[which] shows in the view, all its places together; false if nowhere */
-static Boolean pic_area(short which, Rect *area)
+/* Where images[which] shows in the view, all its places together; false if nowhere */
+static Boolean image_area(short which, Rect *area)
 {
     long i, k, top = br->scroll_y, bottom = br->scroll_y + (br->view_r.bottom - br->view_r.top);
     Boolean any = false;
@@ -1456,7 +1456,7 @@ static Boolean pic_area(short which, Rect *area)
         for (k = ln->first; k < ln->first + ln->count; k++) {
             const Run *r = &br->lay.runs[k];
             Rect box;
-            if (r->kind != RUN_IMAGE || !br->pic_of || br->pic_of[r->text] != which + 1) continue;
+            if (r->kind != RUN_IMAGE || !br->image_of || br->image_of[r->text] != which + 1) continue;
             SetRect(&box, PAGE_LEFT + r->x, base - r->font, PAGE_LEFT + r->x + r->width, base - r->font + r->size);
             if (any) UnionRect(area, &box, area);
             else *area = box;
@@ -1545,7 +1545,7 @@ const Paint mono_paint = { mono_window, mono_links, mono_page, mono_fill, mono_b
                            mono_print };
 const Paint *painter = &mono_paint;
 
-/* Draw the page's visible part; with only >= 0, just the runs showing that picture */
+/* Draw the page's visible part; with only >= 0, just the runs showing that image */
 static void draw_page(short only)
 {
     long i, top = br->scroll_y, bottom = br->scroll_y + (br->view_r.bottom - br->view_r.top);
@@ -1553,10 +1553,10 @@ static void draw_page(short only)
     Rect area = br->view_r, under;
     Boolean part = page_limited;
     if (page_limited) SectRect(&br->view_r, &page_limit, &area);
-    if (only >= 0 && br->have_page && br->pics[only].bm.mask) {
-        /* a picture the page shows through: the page under it is drawn again first,
+    if (only >= 0 && br->have_page && br->images[only].bm.mask) {
+        /* an image the page shows through: the page under it is drawn again first,
            over what stood in for it while it loaded */
-        if (!pic_area(only, &under) || !SectRect(&area, &under, &area)) return;
+        if (!image_area(only, &under) || !SectRect(&area, &under, &area)) return;
         only = -1;
         part = true;
     }
@@ -1594,7 +1594,7 @@ static void draw_page(short only)
                 const Run *r = &br->lay.runs[k];
                 Boolean white = painter->run(&br->lay, k);
                 if (only >= 0) {
-                    if (r->kind == RUN_IMAGE && br->pic_of && br->pic_of[r->text] == only + 1) draw_picture(r, base - r->font);
+                    if (r->kind == RUN_IMAGE && br->image_of && br->image_of[r->text] == only + 1) draw_image(r, base - r->font);
                     continue;
                 }
                 if (r->kind == RUN_RULE) {
@@ -1606,7 +1606,7 @@ static void draw_page(short only)
                     else FrameRect(&bar);                       /* else outlined, the 1-bit engraving */
                     continue;
                 }
-                if (r->kind == RUN_IMAGE) { draw_picture(r, base - r->font); continue; }
+                if (r->kind == RUN_IMAGE) { draw_image(r, base - r->font); continue; }
                 if (r->kind == RUN_CONTROL) { draw_control(r, base - r->font); continue; }
                 if (r->kind == RUN_MARK) { draw_mark(r, base); continue; }
                 {
@@ -1775,7 +1775,7 @@ static int relayout(void)
     qd_m.progress = NULL;
     br->have_page = true;
     painter->links(&br->lay, br->page_url, br->history, br->hist_len);
-    for (i = 0; i < br->npics; i++) br->pics[i].unplaced = false;   /* each has its room now */
+    for (i = 0; i < br->nimages; i++) br->images[i].unplaced = false;   /* each has its room now */
     /* the page's width: its widest run or frame, and the margin to its right */
     br->page_w = 0;
     for (i = 0; i < br->lay.nruns; i++) if (br->lay.runs[i].x + br->lay.runs[i].width > br->page_w) br->page_w = br->lay.runs[i].x + br->lay.runs[i].width;
@@ -2103,7 +2103,7 @@ typedef struct {
     Boolean saving, declined;
     Saver saver;
     char owner[32];     /* the Plug-In that marked it as its own page, or "" */
-    Pic *picture;       /* a picture, decoded by a format as it comes (load_images) */
+    PageImage *image;   /* an image, decoded by a format as it comes (load_images) */
     FmtRun *run;        /* the format decoding the body as it comes */
     long raw;           /* bytes received, headers and all, as the server sent them */
     char encoding[16];  /* Content-Encoding */
@@ -2155,28 +2155,28 @@ static void response_init(Response *r)
 static Boolean leaving;      /* a new page is loading, and the one shown can go */
 static const char *loading;  /* the address a page is loading from (load's), NULL if none */
 
-/* The pictures of the page being left go back to waiting, letting go of their bits
-   (or their hold on the picture memory's); whether any were showing */
-static Boolean pics_unshow(void)
+/* The images of the page being left go back to waiting, letting go of their bits
+   (or their hold on the image memory's); whether any were showing */
+static Boolean images_unshow(void)
 {
     short i;
     Boolean any = false;
-    for (i = 0; i < br->npics; i++) {
-        Pic *p = &br->pics[i];
+    for (i = 0; i < br->nimages; i++) {
+        PageImage *p = &br->images[i];
         Kept *k;
-        if (p->state != PIC_SHOWN) continue;
+        if (p->state != IMAGE_SHOWN) continue;
         if (p->owned) stage.dispose(&p->bm);
         else if ((k = kept_find(p->url, p->aw, p->ah))) k->users--;
         memset(&p->bm, 0, sizeof p->bm);
         p->owned = false;
-        p->state = PIC_WAITING;
+        p->state = IMAGE_WAITING;
         any = true;
     }
     return any;
 }
 
-/* Memory is short: let go of kept pictures no window shows; then, while a new page
-   loads, the pictures of the page being left, and then that page itself (Back loads it
+/* Memory is short: let go of kept images no window shows; then, while a new page
+   loads, the images of the page being left, and then that page itself (Back loads it
    again). The person asked to go somewhere else, so the new page comes first. True if
    anything went, so it's worth trying again. */
 static Boolean make_room(void)
@@ -2191,10 +2191,10 @@ static Boolean make_room(void)
     if (!leaving || !br->have_page) return false;
     GetPort(&old);
     SetPort(br->win);
-    if (pics_unshow()) kept_release();
+    if (images_unshow()) kept_release();
     else {
         layout_free(&br->lay);
-        pics_free();
+        images_free();
         forms_free(&br->forms);
         html_free(&br->doc);
         free(br->form_base);
@@ -2233,7 +2233,7 @@ static Boolean response_buffer(Response *r)
 static char activity[40];   /* what's loading, ahead of the network's progress */
 static Boolean stopped;
 static Boolean ran_out;     /* memory ran out while loading, which stopped it */
-static Boolean scroll_while_loading;   /* load_images: the page scrolls while its pictures load */
+static Boolean scroll_while_loading;   /* load_images: the page scrolls while its images load */
 static Boolean click_stopped;          /* ...and a click that leaves the page stopped them */
 
 /* Out of memory: loading stops, as if the person had pressed Stop, and what's loaded
@@ -2302,7 +2302,7 @@ static Boolean scroll_key(char c, short modifiers)
 }
 
 /* Command-period or Escape (Clear, on the Plus's keypad) stops loading, and so does a
-   click on the stop sign, and running out of memory. While a page's pictures load, the
+   click on the stop sign, and running out of memory. While a page's images load, the
    page scrolls, and a click that leaves the page (a link, an area of an image map, Back,
    or Forward) stops them. That click stays in the queue, and the main loop handles it
    once loading is over, on the page as it was when it was clicked. */
@@ -2774,8 +2774,8 @@ static short reply_ask(void *ref, const FmtAsk *a)
     char name[64];
     if (members && answer == millShowNow) answer = millBrowseNow;    /* the same, for an archive */
     if (a->depth == 0) r->fmt = a->f;
-    if (r->picture) {
-        /* an inline picture: no dialogs, and only what shows */
+    if (r->image) {
+        /* an inline image: no dialogs, and only what shows */
         if (answer == millShowNow || (answer == millBrowseNow && !listing))
             return a->depth == 0 ? begin_page(r, seekable_member && members ? FMT_PULL : FMT_GO) : FMT_GO;
         return FMT_STOP;
@@ -2899,7 +2899,7 @@ static Boolean reply_save_member(void *ref, const MillEntry *e, Boolean *forks)
 {
     Response *r = ref;
     char mac[256], name[32], type[4], creator[4], t[64];
-    if (r->picture || r->as_text || !r->may_save) return false;
+    if (r->image || r->as_text || !r->may_save) return false;
     charset_name_to_mac(e->name, e->charset, mac, sizeof mac);
     hfs_name(mac, name);
     if (!ask_where_named(name, &r->spec)) { r->declined = true; return false; }
@@ -3061,11 +3061,11 @@ static Boolean start_reply(Response *r)
     int got = 0;
     if (r->save_all) return start_save(r);
     if (r->as_text) return true;    /* the original bytes, not what a format makes of them */
-    wants = r->picture ? millGivesImage | millGivesStream | millGivesMembers : millGivesElements | millGivesStream | millGivesMembers;
+    wants = r->image ? millGivesImage | millGivesStream | millGivesMembers : millGivesElements | millGivesStream | millGivesMembers;
     f = format_for(r->mime, r->url, 0, wants);
     if (!f) {
-        if (r->picture) return true;    /* Mill's own icons: kept whole */
-        /* a picture by itself: its page shows it (and asks for it again, as an image) */
+        if (r->image) return true;    /* Mill's own icons: kept whole */
+        /* an image by itself: its page shows it (and asks for it again, as an image) */
         if (format_for(r->mime, r->url, 0, millGivesImage)) return true;
         if (r->mime[0] && !prefix_ci(r->mime, "text/", 5)) return r->may_save ? start_save(r) : true;
         if (!gz) return true;
@@ -3077,7 +3077,7 @@ static Boolean start_reply(Response *r)
     if ((n = r->len - r->body) > 0 && !(rest = malloc(n))) { ran_out = true; return false; }
     if (n > 0) memcpy(rest, r->buf + r->body, n);
     r->run = format_begin(f, r->mime, gz ? r->encoding : NULL, r->url, r->path, pos, has_pos,
-                          r->picture ? r->picture->aw : -1, r->picture ? r->picture->ah : -1, wants, size, seekable, &r->sink);
+                          r->image ? r->image->aw : -1, r->image ? r->image->ah : -1, wants, size, seekable, &r->sink);
     if (!r->run) { free(rest); r->failed = true; return false; }
     if (f) r->deciding = true;      /* the reply's bytes are kept too, till the format answers */
     else r->len = r->body;
@@ -3095,14 +3095,14 @@ static void keep_raw(Response *r, const char *data, long len)
     r->len += len;
 }
 
-/* "Reading... 3K of 4K", of the body; "Drawing..." once all of a picture is in */
+/* "Reading... 3K of 4K", of the body; "Drawing..." once all of an image is in */
 static void show_progress(Response *r)
 {
     char msg[48];
     long from = r->resume ? r->resume_from : 0;     /* what the part file had */
     long got = from + r->raw - r->body;
     const char *verb = r->saving ? "Saving" : "Reading";
-    if (r->picture && r->total > 0 && r->raw >= r->total) strcpy(msg, "Drawing\311");
+    if (r->image && r->total > 0 && r->raw >= r->total) strcpy(msg, "Drawing\311");
     else if (r->total > 0) sprintf(msg, "%s\311 %ldK of %ldK", verb, done_k(got, from + r->total - r->body),
                                    (from + r->total - r->body + 1023) / 1024);
     else sprintf(msg, "%s\311 %ldK", verb, (got + 1023) / 1024);
@@ -3275,7 +3275,7 @@ static void show_url(const char *url)
 }
 
 /* A history entry is three strings, one after the other, and nothing else (no page,
-   layout, or pictures; Back loads the page again): the address; the page it came from
+   layout, or images; Back loads the page again): the address; the page it came from
    ("" for none), so Reload can say the same again; and what was typed in its forms when
    it was left ("" for nothing), 'S' if that was sent or 'K' if not, then forms_save's
    text. At most history_size() are kept, oldest going first. */
@@ -3336,12 +3336,12 @@ static int prefix_ci(const char *s, const char *p, long n)
     return 1;
 }
 
-enum { BODY_TEXT, BODY_HTML, BODY_PICTURE };
+enum { BODY_TEXT, BODY_HTML, BODY_IMAGE };
 
 typedef struct {
     int code;
     long body;          /* where the body starts */
-    int kind;           /* BODY_TEXT, BODY_HTML or BODY_PICTURE */
+    int kind;           /* BODY_TEXT, BODY_HTML or BODY_IMAGE */
     int charset;        /* from the header's charset=, else CHARSET_GUESS */
     char location[300];
     long refresh, refresh_len;  /* the Refresh header's value, where it is in the reply (len 0: none) */
@@ -3372,7 +3372,7 @@ static void split_response(const char *b, long len, Head *h)
             if (e - l > 13 && prefix_ci(b + l, "Content-Type:", 13)) {
                 long s = l + 13, k;
                 while (s < e && b[s] == ' ') s++;
-                h->kind = prefix_ci(b + s, "text/html", 9) ? BODY_HTML : prefix_ci(b + s, "image/", 6) ? BODY_PICTURE : BODY_TEXT;
+                h->kind = prefix_ci(b + s, "text/html", 9) ? BODY_HTML : prefix_ci(b + s, "image/", 6) ? BODY_IMAGE : BODY_TEXT;
                 for (k = s; k + 8 <= e; k++) {
                     if (prefix_ci(b + k, "charset=", 8)) {
                         long st = k + 8, en;
@@ -3465,7 +3465,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
         list_free(resp->list);
         resp->list = NULL;
         resp->sink.ref = resp;
-        resp->sink.out = resp->picture ? NULL : decoded;
+        resp->sink.out = resp->image ? NULL : decoded;
         resp->sink.ask = reply_ask;
         resp->sink.entry = reply_entry;
         resp->sink.save_member = reply_save_member;
@@ -3565,7 +3565,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
             if (--making_page == 0) UnloadSeg((void *)local_request);  /* mill: pages take memory only while one's made */
         }
         if (err == noErr || err == userCanceledErr) finish_reply(resp);
-        if (resp->run && !resp->picture) {
+        if (resp->run && !resp->image) {
             /* a page a format read: the rest of what it gives */
             format_end(resp->run, resp->cut ? millCutLimit : stopped ? millCutStop : resp->closed ? millCutClosed : 0, NULL, resp->inner);
             resp->run = NULL;
@@ -3578,15 +3578,15 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
         }
         split_response(resp->buf, resp->len, h);
         if (resp->inner[0]) {
-            /* what the format gave: HTML, or text; or a member that's a picture, shown as one.
+            /* what the format gave: HTML, or text; or a member that's an image, shown as one.
                In the character set it said (a Mac's text member: Mac Roman), else guessed. */
-            h->kind = prefix_ci(resp->inner, "text/html", 9) ? BODY_HTML : prefix_ci(resp->inner, "image/", 6) ? BODY_PICTURE : BODY_TEXT;
+            h->kind = prefix_ci(resp->inner, "text/html", 9) ? BODY_HTML : prefix_ci(resp->inner, "image/", 6) ? BODY_IMAGE : BODY_TEXT;
             h->charset = charset_of_type(resp->inner);
         } else if (h->kind != BODY_HTML && h->code < 300 &&
                    (format_for(resp->mime, target, 0, millGivesImage) ||
                     (gzipped(resp) && format_for(resp->mime, NULL, 0, millGivesImage)))) {
-            h->kind = BODY_PICTURE;     /* a picture a format reads, by type or by name */
-        } else if (h->kind == BODY_PICTURE && !format_for(resp->mime, target, 0, millGivesImage)) {
+            h->kind = BODY_IMAGE;     /* an image a format reads, by type or by name */
+        } else if (h->kind == BODY_IMAGE && !format_for(resp->mime, target, 0, millGivesImage)) {
             h->kind = BODY_TEXT;
         }
         if (resp->not_found) {
@@ -3633,8 +3633,8 @@ static OSErr fetch(char *target, const char *from, const char *content_type, Bod
 }
 
 /* A Mac icon from a Plug-In (plugin://NAME/rsrc, x-rsrc/TYPE), at its own size: 0, -1,
-   or IMAGE_NO_MEMORY. Other pictures go to their formats as they arrive. */
-static int decode_image(Pic *p, Response *resp, long body)
+   or IMAGE_NO_MEMORY. Other images go to their formats as they arrive. */
+static int decode_image(PageImage *p, Response *resp, long body)
 {
     IconFamily f;
     long n;
@@ -3649,14 +3649,14 @@ static int decode_image(Pic *p, Response *resp, long body)
 }
 
 #define IMAGES_AUTO (-1)    /* load_images: as the settings say */
-/* A page's pictures stop loading by themselves while this much is left, for laying the
-   page out again, dialogs, and menus; a picture asked for by itself may use it */
-#define PICTURE_ROOM (32L * 1024)
-#define PICTURE_BUFFER (16L * 1024)  /* a picture's reply: headers, and icons kept whole */
+/* A page's images stop loading by themselves while this much is left, for laying the
+   page out again, dialogs, and menus; an image asked for by itself may use it */
+#define IMAGE_ROOM (32L * 1024)
+#define IMAGE_BUFFER (16L * 1024)  /* an image's reply: headers, and icons kept whole */
 
-/* Pictures came whose size the page didn't give: the page is laid out again to make room
+/* Images came whose size the page didn't give: the page is laid out again to make room
    for them. Returns false if memory ran out doing it. */
-static Boolean room_for_pictures(void)
+static Boolean room_for_images(void)
 {
     Boolean ok = true;
     br->relayout_due = false;
@@ -3669,25 +3669,25 @@ static Boolean room_for_pictures(void)
     return ok;
 }
 
-static Boolean wanted(const Pic *p, short which, short i)
+static Boolean wanted(const PageImage *p, short which, short i)
 {
-    if (p->state != PIC_WAITING) return false;
+    if (p->state != IMAGE_WAITING) return false;
     if (which >= 0) return i == which;
     return auto_images() || !strncmp(p->url, "mill:", 5);  /* Mill's own images always load */
 }
 
 /* Fetch and show the page's images, one at a time, after its text: those the settings
-   say to (IMAGES_AUTO), or just pics[which]. Each is read into a buffer of its own,
-   trimmed to fit before it's decoded and let go of after, so pictures have the most room. */
+   say to (IMAGES_AUTO), or just images[which]. Each is read into a buffer of its own,
+   trimmed to fit before it's decoded and let go of after, so images have the most room. */
 static void load_images(Response *resp, short which)
 {
     short i, waiting = 0, n = 0;
     Boolean resized = false;
-    for (i = 0; i < br->npics; i++) if (wanted(&br->pics[i], which, i)) waiting++;
+    for (i = 0; i < br->nimages; i++) if (wanted(&br->images[i], which, i)) waiting++;
     scroll_while_loading = true;
     click_stopped = false;
-    for (i = 0; i < br->npics && !stop_asked(); i++) {
-        Pic *p = &br->pics[i];
+    for (i = 0; i < br->nimages && !stop_asked(); i++) {
+        PageImage *p = &br->images[i];
         char target[300];
         Url u;
         Head h;
@@ -3696,7 +3696,7 @@ static void load_images(Response *resp, short which)
         if ((keep = kept_find(p->url, p->aw, p->ah))) {
             /* another window loaded it meanwhile */
             p->bm = keep->bm;
-            p->state = PIC_SHOWN;
+            p->state = IMAGE_SHOWN;
             keep->used = page_number;
             keep->users++;
             if (p->aw < 0 || p->ah < 0) p->unplaced = resized = true;
@@ -3706,10 +3706,10 @@ static void load_images(Response *resp, short which)
         if (waiting > 1) sprintf(activity, "Image %d of %d", ++n, waiting);
         else strcpy(activity, "Image");
         if (which == IMAGES_AUTO) {
-            while (FreeMem() < PICTURE_ROOM && make_room()) {}
-            if (FreeMem() < PICTURE_ROOM) { out_of_memory(); break; }
+            while (FreeMem() < IMAGE_ROOM && make_room()) {}
+            if (FreeMem() < IMAGE_ROOM) { out_of_memory(); break; }
         }
-        p->state = PIC_FAILED;
+        p->state = IMAGE_FAILED;
         if (!strncmp(p->url, "mill:", 5)) {
             int got;
             while ((got = local_image(p->url, &p->bm)) == IMAGE_NO_MEMORY && make_room()) {}
@@ -3718,19 +3718,19 @@ static void load_images(Response *resp, short which)
         } else {
             OSErr err;
             int got = -1;
-            /* a picture goes to its format as it comes: the buffer is only for the headers,
+            /* an image goes to its format as it comes: the buffer is only for the headers,
                and Mill's own icons */
-            if (!(resp->buf = malloc(PICTURE_BUFFER))) { out_of_memory(); p->state = PIC_WAITING; break; }
-            resp->size = PICTURE_BUFFER;
-            resp->picture = p;
+            if (!(resp->buf = malloc(IMAGE_BUFFER))) { out_of_memory(); p->state = IMAGE_WAITING; break; }
+            resp->size = IMAGE_BUFFER;
+            resp->image = p;
             strcpy(target, p->url);
-            /* a picture alone on a page is that page: no page asked for it */
+            /* an image alone on a page is that page: no page asked for it */
             err = fetch(target, strcmp(p->url, br->page_url) ? br->page_url : NULL, NULL, NULL, resp, &u, &h, false);
             if (err == memFullErr) out_of_memory();
             if (resp->run) {
                 if (!stopped) progress("Drawing\311");     /* the rest is decoded and drawn */
-                /* a stopped picture isn't kept, so it isn't finished either: that's the
-                   dithering, which takes a large picture seconds on a Plus */
+                /* a stopped image isn't kept, so it isn't finished either: that's the
+                   dithering, which takes a large image seconds on a Plus */
                 got = format_end(resp->run, stopped ? millCutStop : resp->failed ? millCutBroken :
                                  resp->closed ? millCutClosed : 0, stopped ? NULL : &p->bm, NULL);
                 resp->run = NULL;
@@ -3739,16 +3739,16 @@ static void load_images(Response *resp, short which)
             } else if (err == noErr && h.code < 300) {
                 got = decode_image(p, resp, h.body);    /* Mill's own icons (x-rsrc) */
             }
-            resp->picture = NULL;
+            resp->image = NULL;
             free(resp->buf);
             resp->buf = NULL;
-            if (got == IMAGE_NO_MEMORY) continue;  /* it shows as a picture that didn't load */
+            if (got == IMAGE_NO_MEMORY) continue;  /* it shows as an image that didn't load */
             if (got) {
-                if (stopped || resp->closed) p->state = PIC_WAITING;  /* it can still be loaded */
+                if (stopped || resp->closed) p->state = IMAGE_WAITING;  /* it can still be loaded */
                 continue;
             }
         }
-        p->state = PIC_SHOWN;
+        p->state = IMAGE_SHOWN;
         p->owned = !kept_add(p->url, p->aw, p->ah, &p->bm);
         if (p->aw < 0 || p->ah < 0) p->unplaced = resized = true;  /* the page has to make room for it */
         else { SetPort(br->win); draw_page(i); }
@@ -3756,10 +3756,10 @@ static void load_images(Response *resp, short which)
     scroll_while_loading = false;
     activity[0] = 0;
     if (resized) {
-        /* a click that stopped the pictures is aimed at the page as it is now: the main
+        /* a click that stopped the images is aimed at the page as it is now: the main
            loop makes room for them after that click, if it didn't leave the page */
         if (click_stopped) br->relayout_due = true;
-        else if (!room_for_pictures()) out_of_memory();
+        else if (!room_for_images()) out_of_memory();
     }
     if (stopped) set_status("Stopped.");
 }
@@ -4068,13 +4068,13 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
         char *fits = realloc(resp.buf, resp.len + 1);  /* shrinks where it is */
         if (fits) resp.buf = fits;
     }
-    if (br->have_page) { layout_free(&br->lay); pics_free(); forms_free(&br->forms); html_free(&br->doc); br->have_page = false; }
+    if (br->have_page) { layout_free(&br->lay); images_free(); forms_free(&br->forms); html_free(&br->doc); br->have_page = false; }
     free(br->form_base);
     br->form_base = NULL;
     leaving = false;    /* what's loading now is this page */
     page_number++;
     if (!failed && (source || h.kind != BODY_HTML)) {
-        /* source and plain text show preformatted, and a picture by itself on a page */
+        /* source and plain text show preformatted, and an image by itself on a page */
         long n = resp.len - h.body, len;
         const char *text = resp.buf + h.body;
         char *page = NULL;
@@ -4082,7 +4082,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
         int cs = h.charset != CHARSET_GUESS ? h.charset : charset_sniff(text, n);
         if (source) {
             page = pre_page(shown_url, text, n, &len);
-        } else if (h.kind == BODY_PICTURE) {
+        } else if (h.kind == BODY_IMAGE) {
             if ((page = malloc(strlen(target) + 32))) len = sprintf(page, "<IMG SRC=\"%s\">", target);
         } else {
             page = pre_page("", text, n, &len);
@@ -4099,7 +4099,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
             parsed = html_parse_charset(&br->doc, resp.buf + h.body, resp.len - h.body, h.charset);
         }
     }
-    /* the source is in the page now; pictures get buffers of their own */
+    /* the source is in the page now; images get buffers of their own */
     free(resp.buf);
     resp.buf = NULL;
     if (parsed) out_of_memory();
@@ -4125,7 +4125,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
     }
     if (record) remember(shown_url, referrer);
     set_title(br->doc.title[0] ? br->doc.title : shown_url);
-    if (!pics_collect()) out_of_memory();
+    if (!images_collect()) out_of_memory();
     br->scroll_x = 0;
     if (relayout() == -1) out_of_memory();
     br->scroll_y = 0;
@@ -4322,7 +4322,7 @@ static void load_image(short which)
     stopped = ran_out = false;
     watch_cursor();
     load_images(&resp, which);
-    if (!stopped) set_status(br->pics[which].state == PIC_SHOWN ? "Done." : "Mill couldn\325t load that image.");
+    if (!stopped) set_status(br->images[which].state == IMAGE_SHOWN ? "Done." : "Mill couldn\325t load that image.");
     set_loading(false);
     InitCursor();
     if (ran_out) out_of_memory_alert("it couldn\325t load that image.");
@@ -4494,8 +4494,8 @@ static const Run *link_at(Point p)
 static const Run *waiting_image_at(Point p)
 {
     const Run *r = run_at(p);
-    return r && r->kind == RUN_IMAGE && !r->link && br->pic_of && br->pic_of[r->text] &&
-           br->pics[br->pic_of[r->text] - 1].state == PIC_WAITING ? r : NULL;
+    return r && r->kind == RUN_IMAGE && !r->link && br->image_of && br->image_of[r->text] &&
+           br->images[br->image_of[r->text] - 1].state == IMAGE_WAITING ? r : NULL;
 }
 
 static void follow(const Run *r)
@@ -4601,13 +4601,13 @@ static void context_menu(Point p, const Run *r)
     long choice;
     Point where = p;
     const char *page = !strncmp(br->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? br->page_url + strlen(VIEW_SOURCE) : br->page_url;
-    short pic = r && r->kind == RUN_IMAGE && br->pic_of && br->pic_of[r->text] ? br->pic_of[r->text] - 1 : -1;
+    short img = r && r->kind == RUN_IMAGE && br->image_of && br->image_of[r->text] ? br->image_of[r->text] - 1 : -1;
     char target[320];
     if (!m || !br->have_page) return;
-    if (pic >= 0) {
+    if (img >= 0) {
         AppendMenu(m, "\pLoad Image");
         codes[n++] = CM_LOAD_IMAGE;
-        if (br->pics[pic].state == PIC_SHOWN) DisableItem(m, n);
+        if (br->images[img].state == IMAGE_SHOWN) DisableItem(m, n);
         AppendMenu(m, "\pView Image");
         codes[n++] = CM_VIEW_IMAGE;
         AppendMenu(m, "\pSave Image As\311");
@@ -4646,17 +4646,17 @@ static void context_menu(Point p, const Run *r)
     if (!LoWord(choice)) return;
     switch (codes[LoWord(choice) - 1]) {
     case CM_LOAD_IMAGE:
-        br->pics[pic].state = PIC_WAITING;  /* one that failed can be tried again */
-        load_image(pic);
+        br->images[img].state = IMAGE_WAITING;  /* one that failed can be tried again */
+        load_image(img);
         break;
     case CM_VIEW_IMAGE:
-        go(br->pics[pic].url, true, br->page_url);  /* on a page of its own */
+        go(br->images[img].url, true, br->page_url);  /* on a page of its own */
         break;
     case CM_SAVE_IMAGE:
-        save_url(br->pics[pic].url, br->page_url, false);
+        save_url(br->images[img].url, br->page_url, false);
         break;
     case CM_COPY_IMAGE:
-        put_scrap(br->pics[pic].url, strlen(br->pics[pic].url));
+        put_scrap(br->images[img].url, strlen(br->images[img].url));
         break;
     case CM_NEW_WINDOW: case CM_SAVE_LINK: case CM_VIEW_LINK: case CM_COPY_LINK:
         if (url_resolve(br->page_url, br->lay.links[r->link - 1], target, sizeof target)) set_status("Mill can\325t open this kind of address.");
@@ -5730,7 +5730,7 @@ static void zoom_by(int dir)
     if (failed) out_of_memory_alert("it shows only part of this page.");
 }
 
-/* After the click that stopped a page's pictures: room for those that came, in any window
+/* After the click that stopped a page's images: room for those that came, in any window
    whose page that click didn't replace. The main loop calls this when no click is queued. */
 static void relayouts_due(void)
 {
@@ -5739,7 +5739,7 @@ static void relayouts_due(void)
     for (x = browsers; x; x = x->next) {
         if (!x->relayout_due) continue;
         use(x);
-        if (!room_for_pictures()) failed = true;
+        if (!room_for_images()) failed = true;
     }
     use(was);
     if (failed) out_of_memory_alert("it shows only part of this page.");
@@ -5906,7 +5906,7 @@ static void close_browser(Browser *x)
     use(x);
     if (x == full) { full = NULL; show_bar(); }    /* the window goes: just the menu bar back */
     net_keep_close(x, NULL);
-    if (x->have_page) { layout_free(&x->lay); pics_free(); forms_free(&x->forms); html_free(&x->doc); }
+    if (x->have_page) { layout_free(&x->lay); images_free(); forms_free(&x->forms); html_free(&x->doc); }
     free(x->form_base);
     plugin_drop(x->held);
     for (i = 0; i < x->hist_len; i++) free(x->history[i]);
@@ -6163,7 +6163,7 @@ int mill_run(WindowPtr splash)
 
     while (!quitting) {
         EventRecord down;
-        /* pictures a click stopped get their room once that click is out of the queue */
+        /* images a click stopped get their room once that click is out of the queue */
         if (!EventAvail(mDownMask, &down)) relayouts_due();
         use(front());
         if (br && br->focus >= 0 && br->focus_shown && br->forms.fields[br->focus].type != FIELD_PASSWORD) {
@@ -6231,13 +6231,13 @@ void memreport_main(void)
             memreport_note(x->forms.fields[i].options, "Page: forms", 0);
             memreport_note(x->forms.fields[i].selected, "Page: forms", 0);
         }
-        memreport_note(x->pics, "Page: picture list", 0);
-        memreport_note(x->pic_of, "Page: picture list", 0);
-        for (i = 0; i < x->npics; i++) {
-            memreport_note(x->pics[i].url, "Page: picture list", 0);
-            if (x->pics[i].owned) {
-                memreport_note(x->pics[i].bm.bits, "Page: pictures (not cached)", 0);
-                memreport_note(x->pics[i].bm.mask, "Page: pictures (not cached)", 0);
+        memreport_note(x->images, "Page: image list", 0);
+        memreport_note(x->image_of, "Page: image list", 0);
+        for (i = 0; i < x->nimages; i++) {
+            memreport_note(x->images[i].url, "Page: image list", 0);
+            if (x->images[i].owned) {
+                memreport_note(x->images[i].bm.bits, "Page: images (not cached)", 0);
+                memreport_note(x->images[i].bm.mask, "Page: images (not cached)", 0);
             }
         }
         for (i = 0; i < x->hist_len; i++) memreport_note(x->history[i], "Window history", 0);

@@ -736,7 +736,7 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
         else w = ZS(S, w);
     }
     if ((v = html_attr(d, n, "height")) && !strchr(v, '%')) h = ZS(S, (short)atol(v));
-    nw = ZS(S, nw);             /* the picture is kept at its normal size, and drawn stretched */
+    nw = ZS(S, nw);             /* the image is kept at its normal size, and drawn stretched */
     nh = ZS(S, nh);
     if (known) {
         if (w < 0 && h < 0) { w = nw; h = nh; }

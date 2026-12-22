@@ -1655,11 +1655,11 @@ OSErr format_pull(FmtRun *run, FmtSource *src)
     return err;
 }
 
-int format_end(FmtRun *run, short cut, Image *pic, char *type)
+int format_end(FmtRun *run, short cut, Image *img, char *type)
 {
     struct MillFormatRun *r = (struct MillFormatRun *)run, *next;
     int got = -1;
-    if (pic) memset(pic, 0, sizeof *pic);
+    if (img) memset(img, 0, sizeof *img);
     if (type) type[0] = 0;
     while (r) {
         /* all its input is in: decided now if the first bytes never filled */
@@ -1670,7 +1670,7 @@ int format_end(FmtRun *run, short cut, Image *pic, char *type)
             r->prm.len = 0;
             call(r->f->plug, millFormatEnd, &r->prm);   /* a stream may give its last bytes now */
         }
-        if (r->canvas && pic && got != 0) got = stage.finish(r->canvas, r->photo, pic);
+        if (r->canvas && img && got != 0) got = stage.finish(r->canvas, r->photo, img);
         if (type && r->final[0]) snprintf(type, 64, "%s", r->final);
         next = r->next;
         free_run(r);
