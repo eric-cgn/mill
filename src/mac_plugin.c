@@ -938,9 +938,10 @@ static pascal long h_to_mac_roman(const char *in, long len, short cs, char *out,
     return o;
 }
 
-static pascal OSErr h_picture_size(MillFormatRef f, short w, short h, short photo, short *dw, short *dh);
-static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, short h, short kind,
-                                  const unsigned char *px, const unsigned char *opaque);
+static pascal OSErr h_image_start(MillFormatRef f, short w, short h, short photo, short *dw, short *dh, MillPixelKind *kind);
+static pascal OSErr h_image_scale(MillFormatRef f, short w, short h);
+static pascal void h_image_rows(MillFormatRef f, short x, short y, short w, short h, MillPixelKind kind,
+                                const unsigned char *px, const unsigned char *opaque);
 static pascal long h_type_for_name(const char *name, char *out, long size);
 static pascal long h_type_for_finder(OSType t, char *out, long size);
 static pascal OSErr h_entry(MillFormatRef f, const MillEntry *e);
@@ -1040,8 +1041,9 @@ void plugin_host_init(void)
     host.MD5 = h_md5;
     host.ToMacRoman = h_to_mac_roman;
     host.PlugInPage = h_plugin_page;
-    host.PictureSize = h_picture_size;
-    host.PictureRect = h_picture_rect;
+    host.ImageStart = h_image_start;
+    host.ImageScale = h_image_scale;
+    host.ImageRows = h_image_rows;
     host.Entry = h_entry;
     host.ReadAt = h_read_at;
     host.Size = h_size;
@@ -1226,7 +1228,7 @@ long type_for_finder(OSType t, char *out, long size)
     return first_word("application/octet-stream", out, size);
 }
 
-#define PICTURE_SPARE (24L * 1024)    /* memory a picture leaves for the rest of Mill */
+#define IMAGE_SPARE (24L * 1024)      /* memory an image leaves for the rest of Mill */
 #define FIRST_BYTES 512               /* what millFormatBegin is given to decide with */
 
 /* Content-Encoding: gzip, undone before the reply's format (plug_gzip.c, in its own segment) */
@@ -1547,8 +1549,8 @@ static pascal OSErr h_entry(MillFormatRef f, const MillEntry *e)
     member_type(e, e->name, type, sizeof type);
     rest = r->prm.rest ? r->prm.rest : "";
     fmt = format_for(type, e->name, (e->flags & millMemberMac) ? e->fileType : 0, r->wants);
-    if (!fmt && !(r->wants & millGivesPicture) && format_for(type, e->name, 0, millGivesPicture)) {
-        /* a picture, on a page: the page is the picture's (Mill asks for it again as an image) */
+    if (!fmt && !(r->wants & millGivesImage) && format_for(type, e->name, 0, millGivesImage)) {
+        /* an image, on a page: the page is the image's (Mill asks for it again as an image) */
         snprintf(r->final, sizeof r->final, "%s", type);
         r->stopped = true;
         return userCanceledErr;
@@ -1677,32 +1679,41 @@ int format_end(FmtRun *run, short cut, Image *pic, char *type)
     return got;
 }
 
-static pascal OSErr h_picture_size(MillFormatRef f, short w, short h, short photo, short *dw, short *dh)
+/* The kind of pixels Mill asks every format for is the stage's, the same for every image */
+static pascal OSErr h_image_start(MillFormatRef f, short w, short h, short photo, short *dw, short *dh, MillPixelKind *kind)
 {
     struct MillFormatRun *r = (struct MillFormatRun *)f;
     int err;
-    if (w < 1 || h < 1) return paramErr;
+    *kind = stage.rgb ? millPixelsRGB : millPixelsGray;
+    if (w < 1 || h < 1 || r->canvas) return paramErr;
     r->photo = photo;
-    if (!r->canvas) {
-        image_fit(w, h, r->aw, r->ah, &r->dw, &r->dh);
-        /* smaller, in proportion, to fit the memory there is: a byte a pixel while it's
-           made, and an eighth of that (twice, with a mask) once it's dithered, and room left */
-        while ((long)r->dw * r->dh * 5 / 4 + PICTURE_SPARE > MaxBlock() && r->dw > 16 && r->dh > 16) {
-            r->dw = (short)((long)r->dw * 7 / 8);
-            r->dh = (short)((long)r->dh * 7 / 8);
-        }
-        while ((err = stage.begin(&r->canvas, r->dw, r->dh, w, h)) == IMAGE_NO_MEMORY && r->dw > 16 && r->dh > 16) {
-            r->dw = (short)((long)r->dw * 7 / 8);
-            r->dh = (short)((long)r->dh * 7 / 8);
-        }
-    } else err = stage.source(r->canvas, w, h);
+    image_fit(w, h, r->aw, r->ah, &r->dw, &r->dh);
+    /* smaller, in proportion, to fit the memory there is: a byte a pixel while it's
+       made, and an eighth of that (twice, with a mask) once it's dithered, and room left */
+    while ((long)r->dw * r->dh * 5 / 4 + IMAGE_SPARE > MaxBlock() && r->dw > 16 && r->dh > 16) {
+        r->dw = (short)((long)r->dw * 7 / 8);
+        r->dh = (short)((long)r->dh * 7 / 8);
+    }
+    while ((err = stage.begin(&r->canvas, r->dw, r->dh, w, h)) == IMAGE_NO_MEMORY && r->dw > 16 && r->dh > 16) {
+        r->dw = (short)((long)r->dw * 7 / 8);
+        r->dh = (short)((long)r->dh * 7 / 8);
+    }
     *dw = r->dw;
     *dh = r->dh;
     return err == 0 ? noErr : err == IMAGE_NO_MEMORY ? memFullErr : paramErr;
 }
 
-static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, short h, short kind,
-                                  const unsigned char *px, const unsigned char *opaque)
+static pascal OSErr h_image_scale(MillFormatRef f, short w, short h)
+{
+    struct MillFormatRun *r = (struct MillFormatRun *)f;
+    int err;
+    if (w < 1 || h < 1 || !r->canvas) return paramErr;
+    err = stage.source(r->canvas, w, h);
+    return err == 0 ? noErr : err == IMAGE_NO_MEMORY ? memFullErr : paramErr;
+}
+
+static pascal void h_image_rows(MillFormatRef f, short x, short y, short w, short h, MillPixelKind kind,
+                                const unsigned char *px, const unsigned char *opaque)
 {
     struct MillFormatRun *r = (struct MillFormatRun *)f;
     if (r->canvas && kind >= millPixelsGray && kind <= millPixelsRGB) stage.rect(r->canvas, x, y, w, h, kind, px, opaque);

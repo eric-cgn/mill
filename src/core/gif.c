@@ -1,21 +1,21 @@
 /* GIF (87a and 89a), read as it arrives: the first image, its transparent color as the
-   page showing through, interlaced or not. A row at a time goes to the sink: grays for
-   Mill's 1-bit stage, looked up as it's decoded, or RGB for a color stage, looked up as
-   each row is done. */
+   page showing through, interlaced or not. A row at a time goes to the sink. When the sink
+   asks for grays, each pixel's gray is looked up as it's decoded. When it asks for RGB,
+   the row's colors are looked up once the row is done. */
 #include <stdlib.h>
 #include <string.h>
 
-#include "picture.h"
+#include "pixels.h"
 
 enum { HEADER, GLOBAL, BLOCK, EXT_LABEL, EXT_SIZE, EXT_DATA, IMAGE, LOCAL, LZW_MIN, SUB_SIZE, SUB_DATA, DONE };
 
 typedef struct {
-    PicSink s;
+    ImageSink s;
     int state, want, got;           /* bytes wanted for a fixed field, and had so far */
     unsigned char field[768];
-    unsigned char lum[256];         /* what each index becomes in a row: its gray for a sink that takes
-                                       grays (the transparent one white), else itself */
-    unsigned char *pal, *rgb;       /* a sink that takes RGB: the palette, and a row as RGB */
+    unsigned char lum[256];         /* what each index becomes in a row: its gray when the sink asks
+                                       for grays (the transparent one white), else itself */
+    unsigned char *pal, *rgb;       /* when the sink asks for RGB: the palette, and a row as RGB */
     int global_n, local_n, transparent, ext_label, left_in_sub;
     short sw, sh, left, top, fw, fh, x, y, pass;
     int interlaced, sized;
@@ -30,16 +30,11 @@ typedef struct {
 
 static int le16(const unsigned char *p) { return p[0] | (p[1] << 8); }
 
-void *gif_begin(const PicSink *s)
+void *gif_begin(const ImageSink *s)
 {
-    int k;
     Gif *g = calloc(1, sizeof *g);
     if (!g) return NULL;
     g->s = *s;
-    if (s->rgb) {
-        if (!(g->pal = calloc(768, 1))) { free(g); return NULL; }
-        for (k = 0; k < 256; k++) g->lum[k] = (unsigned char)k;
-    }
     g->state = HEADER;
     g->want = 13;
     g->transparent = -1;
@@ -76,7 +71,7 @@ static void rgb_row(Gif *g)
         c = g->pal + 3 * *in++;
         out[0] = c[0]; out[1] = c[1]; out[2] = c[2];
     }
-    g->s.rect(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, PIX_RGB, g->rgb, g->opaque);
+    g->s.rows(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, PIX_RGB, g->rgb, g->opaque);
 }
 
 /* One palette index into the row; a finished row goes to the sink. 1 once the image is full. */
@@ -89,7 +84,7 @@ static int pixel(Gif *g, int k)
     if (g->opaque) g->opaque[g->x] = k != g->transparent;
     if (++g->x < g->fw) return 0;
     if (g->pal) rgb_row(g);
-    else g->s.rect(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, PIX_GRAY, g->row, g->opaque);
+    else g->s.rows(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, PIX_GRAY, g->row, g->opaque);
     g->x = 0;
     if (!g->interlaced) g->y++;
     else {
@@ -97,6 +92,21 @@ static int pixel(Gif *g, int k)
         while (g->y >= g->fh && g->pass < 3) g->y = start[++g->pass];
     }
     return g->y >= g->fh;
+}
+
+/* The header is in: start the image, and when the sink asks for RGB, have the rows keep each
+   pixel's index for the palette to make RGB. Kept out of gif_data, so that the decoding loop
+   there is compiled just as it was before the sink said which kind it wants. */
+__attribute__((noinline)) static int start(Gif *g)
+{
+    short dw, dh;
+    int kind = PIX_GRAY, k, r;
+    if ((r = g->s.start(g->s.ref, g->sw, g->sh, 0, &dw, &dh, &kind)) != 0) return r;
+    if (kind == PIX_RGB) {
+        if (!(g->pal = calloc(768, 1))) return -2;
+        for (k = 0; k < 256; k++) g->lum[k] = (unsigned char)k;
+    }
+    return 0;
 }
 
 /* One LZW code; 1 when the image is done, -1 for bad data */
@@ -150,7 +160,7 @@ int gif_data(void *d, const unsigned char *p, long n)
                 g->sw = (short)le16(g->field + 6);
                 g->sh = (short)le16(g->field + 8);
                 if (g->sw < 1 || g->sh < 1) return -1;
-                if ((r = g->s.size(g->s.ref, g->sw, g->sh, 0)) != 0) return r;
+                if ((r = start(g)) != 0) return r;
                 g->sized = 1;
                 if (g->field[10] & 0x80) {
                     g->global_n = 2 << (g->field[10] & 7);

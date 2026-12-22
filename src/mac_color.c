@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "core/picture.h"
+#include "core/pixels.h"
 #include "core/url.h"
 #include "mac_screen.h"
 

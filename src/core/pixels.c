@@ -1,10 +1,10 @@
-/* RGB pixels as grays, for Mill's 1-bit picture stage (image.h). Mill's own formats give
-   grays, so on the Mac this is in a segment of its own, loaded only for a Plug-In that gives
-   RGB. */
+/* RGB pixels as grays, for Mill's 1-bit image stage (image.h). That stage asks every format
+   for grays, so on the Mac this is in a segment of its own, loaded only for a Plug-In that
+   sends RGB anyway. */
 #include <stdlib.h>
 
 #include "image.h"
-#include "picture.h"
+#include "pixels.h"
 
 const unsigned char *pixels_gray(unsigned char **buf, long *have, const unsigned char *px,
                                  const unsigned char *opaque, long n)

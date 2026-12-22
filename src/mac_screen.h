@@ -23,7 +23,7 @@ typedef struct {
    size and whether it has a mask. Each call that makes one returns 0, -1 for one it won't
    make, or IMAGE_NO_MEMORY. */
 typedef struct {
-    /* Nonzero: decoders give it RGB where they have it (core/picture.h, PicSink) */
+    /* Nonzero: it draws in color, and ImageStart asks every format for RGB (mac_plugin.c) */
     char rgb;
     /* An image being made, as core/image.h's canvas calls are */
     int (*begin)(void **c, short w, short h, short sw, short sh);

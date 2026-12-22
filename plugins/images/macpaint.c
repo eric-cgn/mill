@@ -35,7 +35,7 @@ static int rows(Paint *p)
     int x;
     while (p->nb >= ROW && p->y < H) {
         for (x = 0; x < W; x++) p->row[x] = p->bits[x >> 3] & (0x80 >> (x & 7)) ? 0 : 255;
-        p->b.s.rect(p->b.s.ref, 0, p->y++, W, 1, p->row, NULL);
+        p->b.s.rows(p->b.s.ref, 0, p->y++, W, 1, IMG_GRAY, p->row, NULL);
         p->nb -= ROW;
         memmove(p->bits, p->bits + ROW, p->nb);
     }
@@ -58,7 +58,7 @@ int macpaint_data(void *d, const unsigned char *b, long n)
                 p->head[p->at] = c;
                 if (p->at == 3 && bad_version(p->head)) return IMG_BAD;
             }
-            if (p->at == HEAD - 1 && (r = p->b.s.size(p->b.s.ref, W, H, 0)) != 0) return r;
+            if (p->at == HEAD - 1 && (r = img_start(&p->b.s, W, H, 0, NULL)) != 0) return r;
             continue;
         }
         p->nb += packbits(&p->k, c, p->bits + p->nb);

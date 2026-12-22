@@ -1,4 +1,4 @@
-/* GIF as a built-in format Plug-In: pictures, read as they arrive (core/gif.c). */
+/* GIF as a built-in format Plug-In. It reads images as they arrive (core/gif.c). */
 #include <Multiverse.h>
 #include <string.h>
 
@@ -6,19 +6,19 @@
 #define MILL_ENTRY gif_main
 #define MILL_NEW gif_new
 #define MILL_CLOSE gif_close
-#define MILL_FORMAT picture_format
+#define MILL_FORMAT image_format
 #include "../sdk/Glue/MillGlue.c"
 #include "version.h"
 
 #define DECODER_BEGIN gif_begin
 #define DECODER_DATA gif_data
 #define DECODER_END gif_end
-#include "plug_picture.h"
+#include "plug_image.h"
 
 static void gif_close(MillPlugIn *self) { self->host->FreeMem(self); }
 
 static const MillFormat formats[] = {
-    { "gif", "GIF", "Graphics Interchange Format (GIF87a, GIF89a)", "image/gif", "gif", "GIFf", millGivesPicture, 0, NULL }
+    { "gif", "GIF", "Graphics Interchange Format (GIF87a, GIF89a)", "image/gif", "gif", "GIFf", millGivesImage, 0, NULL }
 };
 
 MillPlugIn *gif_new(const MillHost *host, short resFile, MillInfo *info)

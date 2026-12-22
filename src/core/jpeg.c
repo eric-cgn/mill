@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "picture.h"
+#include "pixels.h"
 #include "../third_party/tjpgd/tjpgd.h"
 
 #define POOL 4096
@@ -15,7 +15,7 @@
 enum { MARK, MARKER, LEN1, LEN2, SEGMENT, SCAN, DECODING, FINISHED };
 
 typedef struct {
-    PicSink s;
+    ImageSink s;
     JDEC jd;
     unsigned char pool[POOL];
     int phase, marker, keep;
@@ -56,12 +56,12 @@ static size_t jpeg_in(JDEC *jd, uint8_t *buf, size_t n)
 static int jpeg_out(JDEC *jd, void *bitmap, JRECT *rect)
 {
     Jpeg *j = jd->device;
-    j->s.rect(j->s.ref, (short)rect->left, (short)rect->top, (short)(rect->right - rect->left + 1),
-              (short)(rect->bottom - rect->top + 1), j->jd.rgb ? PIX_RGB : PIX_GRAY, bitmap, NULL);
+    j->s.rows(j->s.ref, (short)rect->left, (short)rect->top, (short)(rect->right - rect->left + 1),
+           (short)(rect->bottom - rect->top + 1), j->jd.rgb ? PIX_RGB : PIX_GRAY, bitmap, NULL);
     return 1;
 }
 
-void *jpeg_begin(const PicSink *s)
+void *jpeg_begin(const ImageSink *s)
 {
     Jpeg *j = calloc(1, sizeof *j);
     if (!j) return NULL;
@@ -123,17 +123,16 @@ static void go_back(Jpeg *j)
 static int start(Jpeg *j)
 {
     short dw, dh;
-    int scale = 0, r;
+    int scale = 0, r, kind = PIX_GRAY;
     if (jd_prepare(&j->jd, jpeg_in, j->pool, POOL, j) != JDR_OK) return -1;
-    if ((r = j->s.size(j->s.ref, (short)j->jd.width, (short)j->jd.height, 1)) != 0) return r;
-    j->s.drawn(j->s.ref, &dw, &dh);
+    if ((r = j->s.start(j->s.ref, (short)j->jd.width, (short)j->jd.height, 1, &dw, &dh, &kind)) != 0) return r;
     /* shrink by 2, 4, or 8 while the result is still at least the size it's drawn */
     while (scale < 3 && (j->jd.width >> (scale + 1)) >= dw && (j->jd.height >> (scale + 1)) >= dh) scale++;
-    if (scale && (r = j->s.size(j->s.ref, (short)((j->jd.width + (1 << scale) - 1) >> scale),
-                                (short)((j->jd.height + (1 << scale) - 1) >> scale), 1)) != 0) return r;
+    if (scale && (r = j->s.scale(j->s.ref, (short)((j->jd.width + (1 << scale) - 1) >> scale),
+                                 (short)((j->jd.height + (1 << scale) - 1) >> scale))) != 0) return r;
     j->jd.scale = (uint8_t)scale;
-    /* a color stage gets RGB, unless the picture is all grays */
-    j->jd.rgb = j->s.rgb && j->jd.ncomp == 3;
+    /* RGB when the sink asks for it, unless the image is all grays */
+    j->jd.rgb = kind == PIX_RGB && j->jd.ncomp == 3;
     j->jd.dcv[0] = j->jd.dcv[1] = j->jd.dcv[2] = 0;
     j->mx = j->jd.msx * 8;
     j->my = j->jd.msy * 8;

@@ -2,7 +2,7 @@
 #include <string.h>
 
 #include "image.h"
-#include "picture.h"
+#include "pixels.h"
 
 #define MAX_SIDE 2048
 #define MAX_PIXELS (256L * 1024)

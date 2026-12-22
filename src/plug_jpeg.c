@@ -1,4 +1,4 @@
-/* JPEG as a built-in format Plug-In: pictures, read as they arrive (core/jpeg.c). */
+/* JPEG as a built-in format Plug-In. It reads images as they arrive (core/jpeg.c). */
 #include <Multiverse.h>
 #include <string.h>
 
@@ -6,19 +6,19 @@
 #define MILL_ENTRY jpeg_main
 #define MILL_NEW jpeg_new
 #define MILL_CLOSE jpeg_close
-#define MILL_FORMAT picture_format
+#define MILL_FORMAT image_format
 #include "../sdk/Glue/MillGlue.c"
 #include "version.h"
 
 #define DECODER_BEGIN jpeg_begin
 #define DECODER_DATA jpeg_data
 #define DECODER_END jpeg_end
-#include "plug_picture.h"
+#include "plug_image.h"
 
 static void jpeg_close(MillPlugIn *self) { self->host->FreeMem(self); }
 
 static const MillFormat formats[] = {
-    { "jpeg", "JPEG", "JPEG File Interchange Format, baseline", "image/jpeg image/pjpeg", "jpg jpeg jpe", "JPEG", millGivesPicture, 0, NULL }
+    { "jpeg", "JPEG", "JPEG File Interchange Format, baseline", "image/jpeg image/pjpeg", "jpg jpeg jpe", "JPEG", millGivesImage, 0, NULL }
 };
 
 MillPlugIn *jpeg_new(const MillHost *host, short resFile, MillInfo *info)

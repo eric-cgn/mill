@@ -178,15 +178,20 @@ typedef struct MillProtocol {
    replaced which.
 
    What a format gives (MillFormat.gives, one or more):
-   - millGivesPicture: when it knows the image's own size it calls PictureSize,
+   - millGivesImage: when it knows the image's own size it calls ImageStart,
      and Mill answers with the size to draw at (both WIDTH and HEIGHT given: that;
      one: the other kept in proportion; neither: its own size; reduced to fit
-     Mill's image memory). It then gives pixels at its own size with
-     PictureRect, in any order. Pixels say what they are: grays, or red, green,
-     and blue. Give grays for an image that has only grays. On a black-and-white
-     screen Mill scales the pixels as grays and dithers the whole when the data
-     ends. On a color or gray screen it dithers each row to the standard 256
-     colors as it comes. Mill keeps the image only at the size it's drawn.
+     Mill's image memory). Mill also says which kind of pixels it draws with now.
+     It asks for millPixelsGray when it draws in black and white and for
+     millPixelsRGB when it draws in color. The format then gives pixels at the
+     image's own size with ImageRows, in any order, and each call says which kind
+     its pixels are. Mill takes either kind, but sending the kind it asks for
+     saves work, because Mill doesn't have to turn each pixel into the other
+     kind. An image that has only grays can always go as grays. On a
+     black-and-white screen Mill scales the pixels as grays and dithers the
+     whole when the data ends. On a color or gray screen it dithers each row to
+     the standard 256 colors as it comes. Mill keeps the image only at the size
+     it's drawn.
    - millGivesElements: HTML, written with Write as it goes. Begin may set outType
      to say its character set ("text/html; charset=macintosh"); Mill reads it so,
      where it would otherwise guess (a META tag, else UTF-8 if it is, else
@@ -194,7 +199,7 @@ typedef struct MillProtocol {
      the original bytes stay the document (View Source, Save, Back, Reload), the
      HTML's relative addresses go by the original's, and it's never a page the
      Plug-In made (PlugInPage). Where only an image will do (IMG, BACKGROUND,
-     image maps), Mill asks for millGivesPicture only.
+     image maps), Mill asks for millGivesImage only.
    - millGivesStream: other bytes, written with Write, whose type is
      MillFormatParams.outType, set by millFormatBegin. Mill passes them to the
      format for that type, and so on. Text a page shows takes its character set
@@ -216,7 +221,7 @@ typedef struct MillProtocol {
      is refused, never followed. */
 
 enum {
-    millGivesPicture  = 1L << 0,
+    millGivesImage    = 1L << 0,
     millGivesElements = 1L << 1,
     millGivesStream   = 1L << 2,
     millGivesMembers  = 1L << 3
@@ -239,6 +244,10 @@ typedef struct MillFormat {
 
 /* Identifies one run in calls to the host */
 typedef struct MillFormatRun *MillFormatRef;
+
+/* The kinds of pixels an image format gives (ImageStart and ImageRows) */
+typedef short MillPixelKind;
+enum { millPixelsGray = 0, millPixelsRGB = 1 };
 
 /* Why a run ended early (MillFormatParams.cut) */
 enum { millCutNone = 0, millCutStop = 1, millCutLimit = 2, millCutMemory = 3, millCutBroken = 4,
@@ -523,20 +532,30 @@ typedef struct MillHost {
        so no server can forge it. */
     pascal void (*PlugInPage)(MillReqRef r);
 
-    /* Formats (millGivesPicture): the image's own size, and whether it's a
-       photo (its tones are stretched before dithering); the size Mill will draw
-       it at comes back in *drawW, *drawH. memFullErr if there's no room. A format
-       that can shrink as it decodes (JPEG) calls it again with the size it'll
-       give pixels at; the drawn size stays. A format's run may also call Write,
-       Status, Progress, and Busy, with its MillFormatRef as the MillReqRef. */
-    pascal OSErr (*PictureSize)(MillFormatRef f, short w, short h, short photo, short *drawW, short *drawH);
-    /* Pixels at the image's own size: rows of w pixels at x, y, of kind
-       millPixelsGray (a byte each, 0 black, 255 white) or millPixelsRGB (three
-       bytes each, red, green, and blue). opaque, if not NULL, is 0 where the page
-       shows through (give it from the first call on, or never); the pixel there
-       doesn't matter. */
-    pascal void (*PictureRect)(MillFormatRef f, short x, short y, short w, short h, short kind,
-                               const unsigned char *pixels, const unsigned char *opaque);
+    /* A format's run may also call Write, Status, Progress, and Busy, with its
+       MillFormatRef as the MillReqRef. */
+    /* Formats (millGivesImage): start the image. w and h are its own size in
+       pixels. photo is 1 for a photograph, whose tones Mill stretches before
+       dithering on a black-and-white screen. Mill makes room for the image and
+       gives back the size it will draw it at in *drawW and *drawH, which may be
+       smaller than the image to fit the memory there is. *kind comes back as the
+       pixels Mill draws with now, millPixelsGray or millPixelsRGB. A format may
+       send either kind, but sending the one Mill asks for saves work. Returns
+       memFullErr if there's no room. Call it once, before any rows. */
+    pascal OSErr (*ImageStart)(MillFormatRef f, short w, short h, short photo,
+                               short *drawW, short *drawH, MillPixelKind *kind);
+    /* Formats: the rows will come at w by h instead of the image's own size.
+       This is for a format that can shrink as it decodes, as JPEG can to a half,
+       a quarter or an eighth. The drawn size stays the same. Call it after
+       ImageStart and before any rows. */
+    pascal OSErr (*ImageScale)(MillFormatRef f, short w, short h);
+    /* Formats: rows of w pixels at x, y, of the given kind (a byte each for
+       gray, 0 black and 255 white, or three bytes each for RGB). opaque, if not
+       NULL, is 0 where the page shows through. Give it from the first call on,
+       or never. */
+    pascal void (*ImageRows)(MillFormatRef f, short x, short y, short w, short h,
+                             MillPixelKind kind, const unsigned char *pixels,
+                             const unsigned char *opaque);
     /* Formats (millGivesMembers): a member, listed or about to be given (see Formats).
        Returns noErr to go on, or userCanceledErr to stop. Moves memory. */
     pascal OSErr (*Entry)(MillFormatRef f, const MillEntry *e);
@@ -658,9 +677,6 @@ enum {
     kMillIconLink = 73,
     kMillIconFloppy = 74
 };
-
-/* What PictureRect's pixels are */
-enum { millPixelsGray = 0, millPixelsRGB = 1 };
 
 /* For ToMacRoman, and MillEntry.charset (millMacRoman and millCP437 there only) */
 enum { millGuess = 0, millMacRoman = 1, millLatin1 = 2, millUTF8 = 3, millCP437 = 4 };

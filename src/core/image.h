@@ -23,7 +23,7 @@ typedef struct { short w, h, row_bytes; unsigned char *bits, *mask; char photo; 
    it's more than Mill makes */
 void image_fit(short sw, short sh, short aw, short ah, short *w, short *h);
 
-/* An image being made at w x h, from pixels at its own size sw x sh (picture.h's
+/* An image being made at w x h, from pixels at its own size sw x sh (pixels.h's
    decoders give them): kept in gray, then dithered (Bill Atkinson's dither, as MacPaint
    and HyperCard did) into an Image when it's all in. Each returns 0, -1 for a size
    Mill won't make, or IMAGE_NO_MEMORY. */
@@ -32,7 +32,7 @@ int canvas_new(ImageCanvas **c, short w, short h, short sw, short sh);
 /* The pixels will come at another size (a JPEG shrinking as it decodes) */
 int canvas_source(ImageCanvas *c, short sw, short sh);
 void canvas_size(const ImageCanvas *c, short *w, short *h);
-/* Rows of pixels at x, y of its own size, as picture.h's PicSink has them */
+/* Rows of pixels at x, y of its own size, as pixels.h's ImageSink has them */
 void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque);
 /* Dither into out (photo: tones stretched first); the canvas is still to be freed */
 int canvas_finish(ImageCanvas *c, int photo, Image *out);

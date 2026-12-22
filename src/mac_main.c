@@ -3061,12 +3061,12 @@ static Boolean start_reply(Response *r)
     int got = 0;
     if (r->save_all) return start_save(r);
     if (r->as_text) return true;    /* the original bytes, not what a format makes of them */
-    wants = r->picture ? millGivesPicture | millGivesStream | millGivesMembers : millGivesElements | millGivesStream | millGivesMembers;
+    wants = r->picture ? millGivesImage | millGivesStream | millGivesMembers : millGivesElements | millGivesStream | millGivesMembers;
     f = format_for(r->mime, r->url, 0, wants);
     if (!f) {
         if (r->picture) return true;    /* Mill's own icons: kept whole */
         /* a picture by itself: its page shows it (and asks for it again, as an image) */
-        if (format_for(r->mime, r->url, 0, millGivesPicture)) return true;
+        if (format_for(r->mime, r->url, 0, millGivesImage)) return true;
         if (r->mime[0] && !prefix_ci(r->mime, "text/", 5)) return r->may_save ? start_save(r) : true;
         if (!gz) return true;
         /* text, gzip'd for the journey: undone */
@@ -3583,10 +3583,10 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
             h->kind = prefix_ci(resp->inner, "text/html", 9) ? BODY_HTML : prefix_ci(resp->inner, "image/", 6) ? BODY_PICTURE : BODY_TEXT;
             h->charset = charset_of_type(resp->inner);
         } else if (h->kind != BODY_HTML && h->code < 300 &&
-                   (format_for(resp->mime, target, 0, millGivesPicture) ||
-                    (gzipped(resp) && format_for(resp->mime, NULL, 0, millGivesPicture)))) {
+                   (format_for(resp->mime, target, 0, millGivesImage) ||
+                    (gzipped(resp) && format_for(resp->mime, NULL, 0, millGivesImage)))) {
             h->kind = BODY_PICTURE;     /* a picture a format reads, by type or by name */
-        } else if (h->kind == BODY_PICTURE && !format_for(resp->mime, target, 0, millGivesPicture)) {
+        } else if (h->kind == BODY_PICTURE && !format_for(resp->mime, target, 0, millGivesImage)) {
             h->kind = BODY_TEXT;
         }
         if (resp->not_found) {

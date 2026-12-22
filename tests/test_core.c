@@ -16,7 +16,7 @@
 #include "../src/core/image.h"
 #include "../src/core/inflate.h"
 #include "../src/core/macenc.h"
-#include "../src/core/picture.h"
+#include "../src/core/pixels.h"
 #include "../src/core/resume.h"
 #include "../src/core/refresh.h"
 #include "../src/core/layout.h"
@@ -810,39 +810,48 @@ static void save_pbm(const Image *b, const char *path)
     fclose(f);
 }
 
-/* The streaming decoders (picture.h) fed a few bytes at a time, into Mill's canvas: what
+/* The streaming decoders (pixels.h) fed a few bytes at a time, into Mill's canvas: what
    Mill's format Plug-Ins do, piece by piece */
-typedef struct { short w, h, sw, sh; ImageCanvas *c; int photo; } TestPic;
+typedef struct { short w, h, sw, sh; ImageCanvas *c; int photo, starts, kind; } TestImage;
 
-static int tp_size(void *ref, short w, short h, int photo)
+static int piece = 7;   /* bytes fed at a time */
+static int want_rgb;    /* the sink asks for RGB, as Mill's color stage does, not grays */
+
+static int ti_start(void *ref, short w, short h, int photo, short *dw, short *dh, int *kind)
 {
-    TestPic *t = ref;
+    TestImage *t = ref;
     int err;
+    *kind = want_rgb ? PIX_RGB : PIX_GRAY;
+    t->starts++;
+    if (t->c) return -1;    /* once only */
     t->photo = photo;
-    if (t->c) return canvas_source(t->c, w, h);
     t->sw = w; t->sh = h;
     if (t->w <= 0 || t->h <= 0) image_fit(w, h, t->w, t->h, &t->w, &t->h);
     err = canvas_new(&t->c, t->w, t->h, w, h);
+    *dw = t->w; *dh = t->h;
     return err;
 }
-static void tp_drawn(void *ref, short *w, short *h) { TestPic *t = ref; *w = t->w; *h = t->h; }
-static void tp_rect(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
+static int ti_scale(void *ref, short w, short h)
 {
-    TestPic *t = ref;
+    TestImage *t = ref;
+    return t->c ? canvas_source(t->c, w, h) : -1;
+}
+static void ti_rows(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
+{
+    TestImage *t = ref;
+    t->kind |= 1 << kind;   /* which kinds came */
     if (t->c) canvas_rect(t->c, x, y, w, h, (short)kind, px, opaque);
 }
-
-static int piece = 7;   /* bytes fed at a time */
-static int want_rgb;    /* the decoders give RGB (as for a color stage), not grays */
+static int last_kinds;  /* the kinds image_decode's last image came in, a bit for each */
 
 /* 0, -1 (not a picture, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
 static int image_decode(const unsigned char *d, long len, short w, short h, Image *out,
                         int (*progress)(void *, int), void *ref)
 {
-    TestPic t;
-    PicSink s;
+    TestImage t;
+    ImageSink s;
     void *dec;
-    void *(*begin)(const PicSink *);
+    void *(*begin)(const ImageSink *);
     int (*data)(void *, const unsigned char *, long);
     void (*end)(void *);
     long pos = 0;
@@ -850,7 +859,7 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Imag
     memset(out, 0, sizeof *out);
     memset(&t, 0, sizeof t);
     t.w = w; t.h = h;
-    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.rgb = want_rgb; s.rect = tp_rect;
+    s.ref = &t; s.start = ti_start; s.scale = ti_scale; s.rows = ti_rows;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { begin = gif_begin; data = gif_data; end = gif_end; }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { begin = jpeg_begin; data = jpeg_data; end = jpeg_end; }
     else return -1;
@@ -863,6 +872,8 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Imag
     }
     if (r == 0) r = data(dec, d + pos, 0);
     end(dec);
+    last_kinds = t.kind;
+    if (t.starts > 1) r = -1;
     if (r == -3 || r == -1 || !t.c) { canvas_free(t.c); return r == -2 ? IMAGE_NO_MEMORY : -1; }
     if (r < 0 && r != -2) r = -1;
     if (r == -2 || r == IMAGE_NO_MEMORY) { canvas_free(t.c); return IMAGE_NO_MEMORY; }
@@ -872,15 +883,22 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Imag
     return r;
 }
 
-/* A picture's own size, from its decoder */
-static int dims_size(void *ref, short w, short h, int photo) { short *d = ref; (void)photo; d[0] = w; d[1] = h; return 9; }
+/* An image's own size, from its decoder */
+static int dims_start(void *ref, short w, short h, int photo, short *dw, short *dh, int *kind)
+{
+    short *d = ref;
+    (void)photo;
+    d[0] = *dw = w; d[1] = *dh = h;
+    *kind = PIX_RGB;
+    return 9;
+}
 static int image_dims(const unsigned char *d, long len, short *w, short *h)
 {
     short got[2] = { 0, 0 };
-    PicSink s;
+    ImageSink s;
     void *dec;
     int r;
-    s.ref = got; s.size = dims_size; s.drawn = tp_drawn; s.rgb = 1; s.rect = tp_rect;
+    s.ref = got; s.start = dims_start; s.scale = ti_scale; s.rows = ti_rows;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { dec = gif_begin(&s); r = gif_data(dec, d, len); gif_end(dec); }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { dec = jpeg_begin(&s); r = jpeg_data(dec, d, len); jpeg_end(dec); }
     else return -1;
@@ -1019,6 +1037,7 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
                 piece = sizes[k];
                 CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits &&
                       !memcmp(c.bits, b.bits, (long)b.row_bytes * h) && !c.mask == !b.mask);
+                CHECK(last_kinds == 1 << PIX_GRAY);     /* grays, as the sink asked */
                 image_free(&c);
             }
             piece = 7;
@@ -1029,6 +1048,7 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
                 long cb = 0;
                 want_rgb = 1;
                 CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits && !c.mask == !b.mask);
+                CHECK(last_kinds == 1 << PIX_RGB || (src[0] != 'G' && last_kinds == 1 << PIX_GRAY));
                 if (c.bits && src[0] == 'G')
                     CHECK(!memcmp(c.bits, b.bits, (long)b.row_bytes * h) &&
                           (!b.mask || !memcmp(c.mask, b.mask, (long)b.row_bytes * h)));
