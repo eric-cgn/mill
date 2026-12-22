@@ -17,6 +17,7 @@
 #include "mac_sys.h"
 #include "mac_upload.h"
 #include "mac_memreport.h"
+#include "segments.h"
 
 /* The built-ins, each in a code segment of its own (mill.segmap) */
 pascal OSErr http_main(short selector, void *params, void **self);
@@ -24,6 +25,12 @@ pascal OSErr https_main(short selector, void *params, void **self);
 pascal OSErr file_main(short selector, void *params, void **self);
 pascal OSErr gif_main(short selector, void *params, void **self);
 pascal OSErr jpeg_main(short selector, void *params, void **self);
+/* ...and their segments' names, by Plug.builtin. The build makes segments.h from
+   mill.segmap (tools/segments.py), with a name for each file the map puts in a segment of
+   its own. A built-in whose file isn't one of them doesn't compile. */
+static const unsigned char *const builtin_segment[BUILTINS] = {
+    SEGMENT_plug_http, SEGMENT_plug_https, SEGMENT_plug_file, SEGMENT_plug_gif, SEGMENT_plug_jpeg
+};
 
 Plug *plugs;
 short nplugs;
@@ -93,6 +100,14 @@ Boolean plugin_load(Plug *p, MillOpenParams *op)
         MoveHHi(p->code);
         HLock(p->code);
         op->resFile = p->res;
+    } else {
+        /* A built-in's code goes high too, so it doesn't split the free memory below it.
+           The jump table then finds its segment loaded and locks it where it is. */
+        short was = CurResFile();
+        Handle h;
+        UseResFile(app_res);
+        if ((h = Get1NamedResource('CODE', builtin_segment[p->builtin - 1])) != NULL) MoveHHi(h);
+        UseResFile(was);
     }
     p->self = NULL;
     if (call(p, millOpen, op) != noErr) { unload(p); return false; }
