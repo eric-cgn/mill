@@ -50,7 +50,9 @@ void colors_fit(PageColors *pc, long nruns, long nboxes)
     shrink((void **)&pc->rgb, pc->n, sizeof(long));
     shrink((void **)&pc->runs, nruns, 1);
     shrink((void **)&pc->boxes, nboxes, 1);
+    shrink((void **)&pc->backs, nruns, 1);
     if (pc->runs) pc->cap_runs = nruns;
+    if (pc->backs) pc->cap_backs = nruns;
     if (pc->boxes) pc->cap_boxes = nboxes;
 }
 
@@ -59,5 +61,6 @@ void colors_free(PageColors *pc)
     free(pc->rgb);
     free(pc->runs);
     free(pc->boxes);
+    free(pc->backs);
     free(pc->seen);
 }

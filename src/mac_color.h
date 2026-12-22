@@ -52,7 +52,7 @@ void color_run(const PageColors *pc, const Run *r, long k);
 Boolean color_box(const PageColors *pc, long i);
 void color_black(void);
 void color_plain(void);
-/* A run drawn by the font Plug-In: the port's colors, and the screen's depth */
+/* A run drawn by the font Plug-In: its color, the color behind it, and the screen's depth */
 void color_font(MillFontParams *p);
 /* Which of a page's links have been visited: those in the window's history (n entries,
    each starting with its address) */

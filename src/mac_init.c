@@ -238,6 +238,7 @@ static void read_font_plug(short ref, const char *file)
     if (!n) return;
     font_plug.res = ref;
     font_plug.shared = true;
+    font_plug.code_id = 128;            /* (129, on a color screen: color_init) */
     strcpy(font_plug.file, file);
     font_plug.status = PLUG_FAILED;
     if (!plugin_load(&font_plug, &op)) return;

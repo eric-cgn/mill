@@ -305,24 +305,29 @@ typedef struct MillEntry {
 
 /* ---- Fonts ----------------------------------------------------------------
    A font file (type 'FFIL' in the Plug-Ins folder, like Web Fonts) may also hold a
-   Plug-In ('MPlg' and 'MIfc' beside its fonts) that draws font families itself, from
+   Plug-In ('MPlg' 128 and 'MIfc' beside its fonts) that draws font families itself, from
    outlines of its own. Its MillInfo lists them (fontCount, fonts); a family of the same
    name in the file's FONDs gives the bitmaps. Mill opens it when a run of text first
    needs it and keeps it until Mill quits, or until memory is short. The font file's
    resources stay open all along: resFile is the font file's own. It draws only its own
    families, never the System's fonts, TrueType or not.
 
+   The file may hold a second Plug-In, 'MPlg' 129, that Mill loads in place of the first
+   when it draws in color. Web Fonts' Smooth Fonts is one, and it smooths the letters'
+   edges. Mill asks only 'MPlg' 128 for the families. It has 'MPlg' 129 draw them from the
+   size the Smooth text setting gives (General, on the Settings page) up to maxSize.
+
    Mill picks what draws each run of text, a size and a style at a time. In a font
-   file's family (Mill Serif, Mill Mono): its bitmaps at their sizes; the Plug-In from
-   minSize to maxSize, in every style; any other size, the nearest of those. A run the
+   file's family (Mill Serif, Mill Mono): the Plug-In from minSize to maxSize, in every
+   style; its bitmaps at their other sizes; any other size, the nearest of those. A run the
    Plug-In draws is measured and drawn with millFont in place of QuickDraw's text calls:
    - millFontOpen: get ready to draw font at size in face. An error if it can't (no
      memory): Mill uses the nearest bitmap then.
    - millFontWidth: text's width in pixels, as Draw would advance.
    - millFontDraw: draw text in the current port from pen, on the baseline, in mode
      (srcOr; srcBic for white text on a dark background at 1 bit), and give its
-     width. In color it's given the text's color, the color behind it, and the
-     screen's depth.
+     width. In color it's given the text's color, the color behind it (the page's,
+     or a table cell's), and the screen's depth.
    A face without outlines is the Plug-In's to make (Web Fonts: bold italic is the
    italic made bold, as QuickDraw makes it: one pixel wider). Mill draws underlines.
    millFontOpen also gives the size's ascent, descent, and leading, which Mill makes

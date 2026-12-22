@@ -86,7 +86,7 @@ Boolean plugin_load(Plug *p, MillOpenParams *op)
             op->interface = GetHandleSize(h) >= 2 ? *(short *)*h : 0;
             ReleaseResource(h);
         } else if (Count1Resources('MPlg') > 0) op->interface = 0;
-        p->code = op->interface == kMillInterface ? Get1IndResource('MPlg', 1) : NULL;
+        p->code = op->interface != kMillInterface ? NULL : p->code_id ? Get1Resource('MPlg', p->code_id) : Get1IndResource('MPlg', 1);
         UseResFile(was);
         if (!p->code) { unload(p); return false; }
         HNoPurge(p->code);

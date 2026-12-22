@@ -568,8 +568,8 @@ static Boolean pack_has(PackFam *pf, short size)
    or its outline, unless it's bold and the run 10 point or less: a bold outline drawn 1 bit
    deep has a plain one's stems there (Times Bold at 9 and 10), so QuickDraw makes bold, a
    pixel wider, from the plain strike. Asked of the run's size, not each one tried, so bold
-   10 isn't drawn at 11. A font file's: its bitmaps, and its outlines in every style (the Plug-In
-   makes the ones it lacks). */
+   10 isn't drawn at 11. A font file's: its outlines in every style at the sizes its Plug-In
+   draws (the Plug-In makes the styles it lacks), and its bitmaps at the others. */
 static int sys_has(void *ctx, short size, int style)
 {
     short font = ((Strikes *)ctx)->sys;
@@ -584,8 +584,8 @@ static int sys_has(void *ctx, short size, int style)
 static int pack_has_style(void *ctx, short size, int style)
 {
     Strikes *st = ctx;
-    if (style ? styled_has(st->pack->id, st->pack->ref, size, style) == 1 : pack_has(st->pack, size)) return HAS_PACK;
-    return st->min && size >= st->min && size <= st->max ? HAS_PLUG : 0;
+    if (st->min && size >= st->min && size <= st->max) return HAS_PLUG;
+    return (style ? styled_has(st->pack->id, st->pack->ref, size, style) == 1 : pack_has(st->pack, size)) ? HAS_PACK : 0;
 }
 
 /* The font Plug-In's family of the name, or -1 */

@@ -35,6 +35,7 @@ typedef struct {
     short link;
     char pre, align, hidden;
     char dark;              /* on a dark background: text goes white */
+    unsigned char back;     /* the BGCOLOR of the cell it's in, an index into Layout.col (0: the page's) */
 } Ctx;
 
 /* A table measured for an enclosing table: its narrowest and widest, and each cell's (two
@@ -225,8 +226,9 @@ static Run *add_run(State *S, const Ctx *c)
     Layout *L = S->L;
     Run *r;
     if (grow((void **)&L->runs, &L->cap_runs, L->nruns + 1, sizeof(Run)) ||
-        (L->col.rgb && colors_keep(&L->col.runs, &L->col.cap_runs, L->cap_runs))) { S->oom = 1; return NULL; }
-    if (L->col.rgb) L->col.runs[L->nruns] = c->color;
+        (L->col.rgb && (colors_keep(&L->col.runs, &L->col.cap_runs, L->cap_runs) ||
+                        colors_keep(&L->col.backs, &L->col.cap_backs, L->cap_runs)))) { S->oom = 1; return NULL; }
+    if (L->col.rgb) { L->col.runs[L->nruns] = c->color; L->col.backs[L->nruns] = c->back; }
     r = &L->runs[L->nruns++];
     memset(r, 0, sizeof *r);
     return r;
@@ -1234,6 +1236,7 @@ static void table(State *S, long node, Ctx c)
         const Node *cn = &d->nodes[cl->node];
         Ctx cc = cell_ctx(cn, c);
         cc.dark = cl->dark;
+        if (cl->color) cc.back = cl->color;
         char al = align_attr(cell_attr(d, cl, "align"), cn->tag == TAG_TH ? ALIGN_CENTER : ALIGN_LEFT);
         cl->lines = L->nlines;
         cl->boxes = L->nboxes;

@@ -18,6 +18,7 @@
 #define NO_COLOR (-1L)
 
 static long fore_now = NO_COLOR;
+static long back_run;           /* what's behind the run color_run was last given */
 
 static void rgb_of(long v, RGBColor *c)
 {
@@ -52,6 +53,7 @@ void color_run(const PageColors *pc, const Run *r, long k)
     short link = r->link;
     if (r->kind == RUN_CONTROL) { color_plain(); back_page = pc; return; }
     if (back_page) { color_page(pc); back_page = NULL; }
+    back_run = pc->backs[k] ? pc->rgb[pc->backs[k]] : pc->bg ? pc->rgb[pc->bg] : 0xFFFFFFL;
     if (i) fore(pc->rgb[i]);
     else if (!link) fore(pc->text ? pc->rgb[pc->text] : 0L);
     else if (pc->seen && pc->seen[link - 1]) fore(pc->vlink ? pc->rgb[pc->vlink] : VLINK_COLOR);
@@ -77,7 +79,7 @@ void color_font(MillFontParams *p)
 {
     p->mode = srcOr;
     GetForeColor(&p->color);
-    GetBackColor(&p->back);
+    rgb_of(back_run, &p->back);
     p->depth = screen_depth;
 }
 
@@ -264,6 +266,25 @@ pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count
 
 /* ------------------------------------------------------------ deciding */
 
+/* A font file's smooth letters, its 'MPlg' 129 if it has one (Web Fonts: Smooth Fonts), in
+   place of its 1-bit ones, from the size the setting "smooth_from" gives (General, on the
+   Settings page) up to the largest the font file draws */
+static void smooth_init(void)
+{
+    short was = CurResFile(), from = (short)atoi(setting("smooth_from", "14")), i;
+    Handle h;
+    if (font_plug.status != PLUG_READY || from < 1) return;
+    UseResFile(font_plug.res);
+    SetResLoad(false);
+    h = Get1Resource('MPlg', 129);
+    SetResLoad(true);
+    UseResFile(was);
+    if (!h) return;
+    ReleaseResource(h);
+    font_plug.code_id = 129;
+    for (i = 0; i < nplug_fonts; i++) plug_fonts[i].min = from;
+}
+
 /* The setting "color" (General, on the Settings page): Automatic, or Off to draw as on a Plus */
 void color_init(void)
 {
@@ -288,4 +309,5 @@ void color_init(void)
         pic_import = pstage_from_bitmap;
     }
     color_on = stage_plug != NULL;
+    if (color_on) smooth_init();
 }

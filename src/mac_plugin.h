@@ -54,6 +54,7 @@ struct Plug {
     FSSpec spec;
     short res;              /* its file's resources while loaded */
     Boolean shared;         /* res is a font file's, open all along: never closed here */
+    short code_id;          /* the 'MPlg' to load, by ID; 0: the file's first */
     Handle code;
     void *self;
 };

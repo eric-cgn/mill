@@ -85,12 +85,13 @@ typedef struct { char *name; long y; } Anchor;
    index 1 (0 is none, and there are at most 255). runs and boxes are parallel to the
    Layout's, the index of each one's color. A run's is its FONT COLOR, or 0 for the page's
    text color, or for a link the link color. A box's is a cell's BGCOLOR, or 0 for what its
-   thick says. text, bg, link, and vlink are BODY's TEXT, BGCOLOR, LINK, and VLINK. */
+   thick says. backs is parallel to runs too: the BGCOLOR of the cell each run is in, or 0
+   for the page's. text, bg, link, and vlink are BODY's TEXT, BGCOLOR, LINK, and VLINK. */
 typedef struct {
     long *rgb;
     short n;
-    unsigned char *runs, *boxes;
-    long cap_runs, cap_boxes;
+    unsigned char *runs, *boxes, *backs;
+    long cap_runs, cap_boxes, cap_backs;
     unsigned char text, bg, link, vlink;
     unsigned char *seen;    /* for each link, nonzero if it's been visited: the platform's to fill in */
 } PageColors;

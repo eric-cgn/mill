@@ -75,6 +75,9 @@ typedef struct {
 	uint16_t size, ncl;   /* bytes allocated */
 	int16_t c0, r0, w, h, rs, csh, rb; /* first column and row (y up), size */
 	int16_t ix0, ix1, iy0, iy1;        /* ink box after tt_render (cells) */
+#ifdef TT_SMOOTH
+	int16_t grid;      /* 1, 2, or 4: the first column and row are on multiples of it */
+#endif
 } TTRaster;
 /* renders the loaded glyph (f->x, f->y) into r; 1 if any ink. Clears its
  * cells as it goes; r->bits keeps the ink until tt_copy is called */
@@ -96,6 +99,12 @@ typedef struct {
 	uint8_t bits[1];   /* h rows of rowBytes, leftmost pixel = bit 7 */
 } TTGlyph;
 TTGlyph *tt_glyph(TTFont *f, TTRaster *r, uint16_t ci);   /* tt_free it; 0 = missing or no memory */
+#ifdef TT_SMOOTH
+/* smooth.c: the same, its pixels 4 bits each (high nibble first, (w + 1) / 2 bytes a row),
+ * from 0 for none of it covered to 15 for all of it.  The font is scaled to size before
+ * and after */
+TTGlyph *tt_smooth(TTFont *f, TTRaster *r, uint16_t ci, int16_t size);
+#endif
 
 /* memory hooks */
 void *tt_alloc(uint32_t n);

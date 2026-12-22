@@ -1,20 +1,40 @@
 Web Fonts code
 
-The Plug-In inside Web Fonts that draws Mill Serif and Mill Mono from 18
-point up, from the outlines Web Fonts carries ('Msfn' resources, listed in
-'Mfnt' 128). tools/webfonts/build.py puts it in the file as MPlg 128 with its
-MIfc; Web Fonts is never a Plug-In file of its own.
+The Plug-Ins inside Web Fonts that draw Mill Serif and Mill Mono from the
+outlines Web Fonts carries ('Msfn' resources, listed in 'Mfnt' 128).
+tools/webfonts/build.py puts them in the file as MPlg 128 and MPlg 129, with
+their MIfc. Web Fonts is never a Plug-In file of its own.
+
+MPlg 128 draws 1-bit letters from 18 point up. MPlg 129, Smooth Fonts, is the
+same code built with TT_SMOOTH. Mill loads it in place of MPlg 128 when it
+draws in color, so a black-and-white Mac never loads it. It draws from 14
+point up, or from the size the Smooth text setting gives, and the bitmaps
+stay below that.
 
 A letter is drawn the first time a page needs it at a size, and kept: up to
-24K of letters in all, in purgeable handles, and given back when memory is
-short. Fonts are read from the file's resource fork a letter at a time.
-Bold italic is the italic made one pixel bolder, as QuickDraw makes bold.
-Lines are as tall as each outline's ascender, descender, and line gap
-('hhea') make them at the size.
+24K of letters in all, or 64K in Smooth Fonts, in purgeable handles that are
+given back when memory is short. Fonts are read from the file's resource fork
+a letter at a time. Bold italic is the italic made one pixel bolder, as
+QuickDraw makes bold. Lines are as tall as each outline's ascender,
+descender, and line gap ('hhea') make them at the size.
 
-The engine (tt.h, parse.c, raster.c, glyph.c, strike.c) is written from
-Apple's TrueType Reference Manual: no hinting, nonzero winding, dropout
+Smooth Fonts fills a letter at 4 times its size in each direction and counts
+the bits in each 4 x 4 block, which says how much of each pixel the letter
+covers (smooth.c). Each pixel takes 4 bits. Up to 48 point, the scan
+converter takes most letters at 4 times the size. A letter too big for it is
+filled at 2 times instead. Mill says what color the text is and what color is
+behind it, the page's or a table cell's. Smooth Fonts asks Mill once for the
+screen's pixels for 16 colors from one to the other (MillHost.ColorRamp) and
+draws each pixel the letter touches in the color for how much it covers. It
+never reads the screen and never changes the screen's colors. In a port that
+isn't in color, such as a printer's, it draws the pixels at least half
+covered, in the text's color. Smooth Fonts needs Color QuickDraw, so it's
+built for the 68020.
+
+The engine (tt.h, parse.c, raster.c, glyph.c, strike.c, smooth.c) is written
+from Apple's TrueType Reference Manual: no hinting, nonzero winding, dropout
 control (TT_DROPOUT), integer arithmetic for the 68000. strike.c, a whole
 'FONT' at once, isn't linked.
 
-Build: ./build.sh writes build/Web Fonts.flt (-Os, 68000).
+Build: ./build.sh writes build/Web Fonts.flt (-Os, 68000) and
+build/Smooth Fonts.flt (-Os, 68020).

@@ -175,6 +175,8 @@ static int lay(const char *page, const Setting *st, int *err)
             for (i = 0; i < L.nruns; i++) put(" %d", L.col.runs[i]);
             put("\nboxes");
             for (i = 0; i < L.nboxes; i++) put(" %d", L.col.boxes[i]);
+            put("\nbacks");
+            for (i = 0; i < L.nruns; i++) put(" %d", L.col.backs[i]);
             put("\n");
         }
     }
