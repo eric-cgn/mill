@@ -23,8 +23,8 @@ CAPACITY = 800 * 1024
 
 
 def part_number(v, disk='DM02'):
-    """A Mill disk's part number, which follows Mill's version: #1E6-DM02-V21 for this disk with
-    2.1. disk: DM02, this one (DM01 is the System Disk; the Millennium Pack's disks are mill-extras')"""
+    """A Mill disk's part number, which follows Mill's version: #1E6-DM02-V300 for this disk
+    with 3.0.0. disk: DM02, this one (DM01 is the System Disk; the Millennium Pack's disks are mill-extras')"""
     return '#1E6-%s-V%s' % (disk, re.match(r'\d+(\.\d+)*', v).group(0).replace('.', ''))
 
 

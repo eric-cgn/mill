@@ -27,7 +27,8 @@ The exceptions:
 Mill runs on a Mac Plus with 1 MB of memory, and every byte of the base program is spent on
 every Mac. Keep a change as small as it can be, measure what it adds to the code (`CODE`
 resources) and to the other resources, and say so in the pull request. A feature that can be a
-Plug-In should be one.
+Plug-In should be one. Code that only color uses goes in the Color segment (`src/mac_color.c`),
+which a black-and-white Mac never loads.
 
 ## How changes are made
 

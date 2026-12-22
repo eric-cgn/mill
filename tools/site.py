@@ -66,11 +66,12 @@ def site(out):
          '<HTML><HEAD><TITLE>Mill</TITLE></HEAD><BODY>',
          '<H1><IMG SRC="icon.gif" WIDTH=32 HEIGHT=32 ALT=""> Mill</H1>',
          '<P>A web browser for classic Macs. Freeware from OneInAMillion Software.',
-         '<P>Mill is a capable web browser for monochrome Macs. It is the most feature-complete, '
-         'no-nonsense browser available for the Plus and later.',
+         '<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and for color '
+         'Macs too. It is the most feature-complete, no-nonsense browser available for the Plus and later.',
          '<P><B>System Requirements:</B>',
          '<UL><LI>Mac Plus or later, 1 MB RAM<LI>System 6.0.3, MacTCP 1.1, or later<LI>700K free RAM'
          '<LI>Recommended: System 6.0.8, 2 MB RAM'
+         '<LI>For color: a Mac with Color QuickDraw, which means a 68020 or later, and a color or gray screen'
          '<LI>About 800K of disk for everything</UL>']
     if rel:
         v, files = rel[0]
