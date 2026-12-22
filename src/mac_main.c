@@ -3625,9 +3625,8 @@ static int decode_image(Pic *p, Response *resp, long body)
 
 #define IMAGES_AUTO (-1)    /* load_images: as the settings say */
 /* A page's pictures stop loading by themselves while this much is left, for laying the
-   page out again, dialogs, and menus; a picture asked for by itself may use it. A color
-   stage's images take a byte a pixel, 8 times what 1-bit ones take. */
-#define PICTURE_ROOM (32L * 1024 * (stage_plug ? 8 : 1))
+   page out again, dialogs, and menus; a picture asked for by itself may use it */
+#define PICTURE_ROOM (32L * 1024)
 #define PICTURE_BUFFER (16L * 1024)  /* a picture's reply: headers, and icons kept whole */
 
 /* Pictures came whose size the page didn't give: the page is laid out again to make room
