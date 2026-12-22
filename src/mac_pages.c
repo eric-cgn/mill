@@ -871,10 +871,11 @@ static void config(Out *o, const Url *u, const char *body, long len)
     out_s(o, "<TR><TD VALIGN=TOP WIDTH=110><B>Load images automatically</B><TD><INPUT TYPE=checkbox NAME=load_images VALUE=yes");
     if (auto_images()) out_s(o, " CHECKED");
     out_s(o, "> When off, use the context menu to load individually."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>Color</B><TD><INPUT TYPE=checkbox NAME=color VALUE=yes");
-    if (strcmp(setting("color", "yes"), "no")) out_s(o, " CHECKED");
-    out_s(o, "> Pages and images in color on a color or gray screen, with Color Images installed. "
-             "Takes effect the next time Mill starts."
+             "<TR><TD VALIGN=TOP WIDTH=110><B>Color</B><TD><SELECT NAME=color>");
+    out_s(o, strcmp(setting("color", "Automatic"), "Off") ? "<OPTION SELECTED>Automatic<OPTION>Off"
+                                                          : "<OPTION>Automatic<OPTION SELECTED>Off");
+    out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen when Color "
+             "Images is installed. Takes effect the next time Mill starts."
              "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
     if (accept_cookies()) out_s(o, " CHECKED");
     out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."

@@ -71,7 +71,7 @@ static void connection_check(const ConfigIO *io, const char *body, long len);
 static void general(const ConfigIO *io, const char *body, long len, char *note, int note_size, char *typed, char *rules,
                     int size)
 {
-    static const char *const boxes[] = { "welcome", "scale_text_only", "full_screen_bars", "load_images", "color",
+    static const char *const boxes[] = { "welcome", "scale_text_only", "full_screen_bars", "load_images",
                                          "cookies", "decode_macbinary", "upload_ext" };
     char home[256], v[160], *c;
     Url check;
@@ -94,6 +94,8 @@ static void general(const ConfigIO *io, const char *body, long len, char *note, 
     if (io->field(body, len, "upload_as", v, 20) &&
         (!strcmp(v, "Automatic") || !strcmp(v, "Data fork only") || !strcmp(v, "MacBinary") || !strcmp(v, "BinHex")))
         io->put("upload_as", v);
+    if (io->field(body, len, "color", v, 20) && (!strcmp(v, "Automatic") || !strcmp(v, "Off")))
+        io->put("color", v);
     connection_check(io, body, len);
     if (io->field(body, len, "file_types", typed, size)) {
         int bad;

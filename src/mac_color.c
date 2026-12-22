@@ -264,13 +264,13 @@ pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count
 
 /* ------------------------------------------------------------ deciding */
 
-/* The setting "color" (General, on the Settings page): "no" draws as on a Plus */
+/* The setting "color" (General, on the Settings page): Automatic, or Off to draw as on a Plus */
 void color_init(void)
 {
     MillOpenParams op;
     Plug *p = NULL;
     short i;
-    if (!strcmp(setting("color", "yes"), "no")) return;
+    if (!strcmp(setting("color", "Automatic"), "Off")) return;
     /* the last with a stage, as the last format with a key wins */
     for (i = 0; i < nplugs; i++) if (plugs[i].status == PLUG_READY && (plugs[i].flags & millHasStage)) p = &plugs[i];
     if (p && plugin_load(p, &op)) {

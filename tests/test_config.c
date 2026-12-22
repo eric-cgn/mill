@@ -70,7 +70,7 @@ static void start(void)
     put("scale_text_only", "no");
     put("full_screen_bars", "yes");
     put("load_images", "yes");
-    put("color", "yes");
+    put("color", "Automatic");
     put("cookies", "no");
     put("decode_macbinary", "yes");
     put("upload_ext", "no");
@@ -129,7 +129,7 @@ int main(void)
                 "&font_fixed=Monaco&user_agent=New&upload_as=BinHex&file_types=", note) == 1);
     assert(!note[0]);
     assert(!strcmp(get("welcome"), "no") && !strcmp(get("load_images"), "no") && !strcmp(get("decode_macbinary"), "no"));
-    assert(!strcmp(get("full_screen_bars"), "no") && !strcmp(get("color"), "no"));
+    assert(!strcmp(get("full_screen_bars"), "no") && !strcmp(get("color"), "Automatic"));
     assert(!strcmp(get("homepage"), "http://new/") && !strcmp(get("upload_as"), "BinHex") && !strcmp(get("file_types"), ""));
     others_unchanged(" homepage image_memory history keep_alive font_prop font_fixed user_agent upload_as file_types"
                      " welcome scale_text_only full_screen_bars load_images color cookies decode_macbinary upload_ext"
@@ -140,11 +140,17 @@ int main(void)
     /* General with its boxes ticked */
     start();
     keep();
-    assert(save("section=general&scale_text_only=yes&full_screen_bars=yes&color=yes&cookies=yes&upload_ext=yes", note) == 1 && !note[0]);
-    assert(!strcmp(get("full_screen_bars"), "yes") && !strcmp(get("color"), "yes"));
+    assert(save("section=general&scale_text_only=yes&full_screen_bars=yes&color=Off&cookies=yes&upload_ext=yes", note) == 1 && !note[0]);
+    assert(!strcmp(get("full_screen_bars"), "yes") && !strcmp(get("color"), "Off"));
     assert(!strcmp(get("scale_text_only"), "yes") && !strcmp(get("cookies"), "yes") && !strcmp(get("upload_ext"), "yes"));
     assert(!strcmp(get("welcome"), "no"));
     others_unchanged(" welcome scale_text_only full_screen_bars load_images color cookies decode_macbinary upload_ext net_check ");
+
+    /* Color takes only Automatic or Off */
+    start();
+    assert(save("section=general&color=Off", note) == 1 && !strcmp(get("color"), "Off"));
+    assert(save("section=general&color=Purple", note) == 1 && !strcmp(get("color"), "Off"));
+    assert(save("section=general&color=Automatic", note) == 1 && !strcmp(get("color"), "Automatic"));
 
     /* Printing: its own two boxes and nothing else, even if the body has others' fields */
     start();
