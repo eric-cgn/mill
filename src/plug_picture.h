@@ -3,7 +3,7 @@
    _END, then includes this, so each has its own copy in its own segment. */
 #include "core/picture.h"
 
-extern struct Plug *stage_plug;     /* mac_color.h */
+#include "mac_screen.h"
 
 typedef struct {
     const MillHost *host;
@@ -39,8 +39,8 @@ static OSErr picture_format(MillPlugIn *self, short selector, MillFormatParams *
         p->ref = f->ref;
         p->dw = p->dh = 0;
         s.ref = p; s.size = pic_size; s.drawn = pic_drawn; s.rect = pic_rect;
-        /* Mill's own 1-bit stage takes grays, as it always has; a color stage gets RGB */
-        s.rgb = stage_plug != NULL;
+        /* Mill's own 1-bit stage takes grays, as it always has, and the color stage RGB */
+        s.rgb = stage.rgb;
         if (!(p->dec = DECODER_BEGIN(&s))) { self->host->FreeMem(p); return memFullErr; }
         f->state = p;
         return noErr;

@@ -12,6 +12,7 @@
 #include "core/inflate.h"
 #include "core/range.h"
 #include "mac_color.h"
+#include "mac_screen.h"
 #include "mac_local.h"
 #include "mac_plugin.h"
 #include "mac_sys.h"
@@ -131,21 +132,6 @@ void plugins_quit(void)
     short i;
     for (i = 0; i < nplugs; i++) if (plugs[i].loaded) plugin_close(&plugs[i]);
     if (font_plug.loaded) plugin_close(&font_plug);
-}
-
-/* The picture stage in use (mac_color.h): Mill's own, unless color_init says */
-int (*pic_begin)(void **c, short w, short h, short sw, short sh);
-int (*pic_source)(void *c, short sw, short sh);
-void (*pic_rect)(void *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque);
-int (*pic_finish)(void *c, int photo, Bitmap1 *out);
-void (*pic_end)(void *c);
-void (*pic_free)(Bitmap1 *b);
-void (*pic_draw)(const Bitmap1 *b, const Rect *in);
-int (*pic_import)(Bitmap1 *b);
-
-OSErr plugin_stage(MillStageParams *s)
-{
-    return call(stage_plug, millStage, s);
 }
 
 OSErr plugin_font(MillFontParams *p)
@@ -1058,12 +1044,6 @@ void plugin_host_init(void)
     host.GzUnused = h_gz_unused;
     host.GzEnd = h_gz_end;
     host.ColorRamp = h_color_ramp;
-    pic_begin = (int (*)(void **, short, short, short, short))canvas_new;
-    pic_source = (int (*)(void *, short, short))canvas_source;
-    pic_rect = (void (*)(void *, short, short, short, short, short, const unsigned char *, const unsigned char *))canvas_rect;
-    pic_finish = (int (*)(void *, int, Bitmap1 *))canvas_finish;
-    pic_end = (void (*)(void *))canvas_free;
-    pic_free = image_free;
 }
 
 #ifdef MILL_MEMREPORT
@@ -1251,7 +1231,7 @@ struct MillFormatRun {
     PlugFormat *f;              /* NULL: the bytes go straight out (a page undone from gzip) */
     MillFormatParams prm;
     char type[80], url[300], path[256];
-    void *canvas;               /* the picture stage's, while a picture is made */
+    void *canvas;               /* the image stage's, while an image is made */
     short dw, dh, photo, aw, ah;
     long wants;
     const FmtSink *sink;
@@ -1288,7 +1268,7 @@ static void gz_done(void)
 static void free_run(struct MillFormatRun *r)
 {
     if (!r) return;
-    if (r->canvas) pic_end(r->canvas);
+    if (r->canvas) stage.end(r->canvas);
     if (r->gz) { encoding_end(r->gz); gz_done(); }
     if (r->f) done_with(r->f->plug);
     free(r->pend);
@@ -1659,7 +1639,7 @@ OSErr format_pull(FmtRun *run, FmtSource *src)
     return err;
 }
 
-int format_end(FmtRun *run, short cut, Bitmap1 *pic, char *type)
+int format_end(FmtRun *run, short cut, Image *pic, char *type)
 {
     struct MillFormatRun *r = (struct MillFormatRun *)run, *next;
     int got = -1;
@@ -1674,7 +1654,7 @@ int format_end(FmtRun *run, short cut, Bitmap1 *pic, char *type)
             r->prm.len = 0;
             call(r->f->plug, millFormatEnd, &r->prm);   /* a stream may give its last bytes now */
         }
-        if (r->canvas && pic && got != 0) got = pic_finish(r->canvas, r->photo, pic);
+        if (r->canvas && pic && got != 0) got = stage.finish(r->canvas, r->photo, pic);
         if (type && r->final[0]) snprintf(type, 64, "%s", r->final);
         next = r->next;
         free_run(r);
@@ -1697,11 +1677,11 @@ static pascal OSErr h_picture_size(MillFormatRef f, short w, short h, short phot
             r->dw = (short)((long)r->dw * 7 / 8);
             r->dh = (short)((long)r->dh * 7 / 8);
         }
-        while ((err = pic_begin(&r->canvas, r->dw, r->dh, w, h)) == IMAGE_NO_MEMORY && r->dw > 16 && r->dh > 16) {
+        while ((err = stage.begin(&r->canvas, r->dw, r->dh, w, h)) == IMAGE_NO_MEMORY && r->dw > 16 && r->dh > 16) {
             r->dw = (short)((long)r->dw * 7 / 8);
             r->dh = (short)((long)r->dh * 7 / 8);
         }
-    } else err = pic_source(r->canvas, w, h);
+    } else err = stage.source(r->canvas, w, h);
     *dw = r->dw;
     *dh = r->dh;
     return err == 0 ? noErr : err == IMAGE_NO_MEMORY ? memFullErr : paramErr;
@@ -1711,7 +1691,7 @@ static pascal void h_picture_rect(MillFormatRef f, short x, short y, short w, sh
                                   const unsigned char *px, const unsigned char *opaque)
 {
     struct MillFormatRun *r = (struct MillFormatRun *)f;
-    if (r->canvas && kind >= millPixelsGray && kind <= millPixelsRGB) pic_rect(r->canvas, x, y, w, h, kind, px, opaque);
+    if (r->canvas && kind >= millPixelsGray && kind <= millPixelsRGB) stage.rect(r->canvas, x, y, w, h, kind, px, opaque);
 }
 
 static pascal long h_type_for_name(const char *name, char *out, long size) { return type_for_name(name, out, size); }

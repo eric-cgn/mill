@@ -486,7 +486,6 @@ void sys_init(void)
 /* ------------------------------------------------------------ color */
 
 Boolean color_on;
-Plug *stage_plug;
 short screen_depth = 1;
 
 /* ------------------------------------------------------------ connecting at launch */

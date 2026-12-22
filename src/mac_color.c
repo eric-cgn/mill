@@ -1,13 +1,15 @@
-/* Color, in a segment of its own (mill.segmap) that only a Mac drawing in color loads:
-   the page's colors, and a Plug-In's picture stage, through millStage (MillPlugIn.h,
-   Picture stages). */
+/* Color, in a segment of its own (mill.segmap) that only a Mac drawing in color loads, built
+   for the 68020, which every Mac with Color QuickDraw has: the page's colors, and the color
+   image stage (mac_screen.h) with its icons. */
 #include <Multiverse.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/picture.h"
 #include "core/url.h"
 #include "mac_color.h"
 #include "mac_local.h"
+#include "mac_screen.h"
 #include "mac_sys.h"
 
 /* ------------------------------------------------------------ the page's colors */
@@ -106,150 +108,373 @@ WindowPtr color_window(const Rect *r, WindowPtr behind)
 }
 
 
-static OSErr stage_call(MillStageParams *s)
+/* ------------------------------------------------------------ the color image stage */
+
+/* An image is dithered to the 216 colors of the cube in the standard 256-color table, the
+   colors Netscape Navigator and Internet Explorer call browser-safe, as its rows arrive.
+   Only those 8-bit pixels are kept, at the size the image is drawn, and CopyBits maps them
+   to the screen at any depth. Mill never changes the screen's colors.
+
+   The dither is ordered (Bayer's 4 x 4 matrix): each pixel's threshold comes from where it
+   is, so rows can come in any order, as an interlaced GIF's do, and nothing is carried from
+   one pixel to the next. The nearest cube color is arithmetic on each channel. */
+
+#define MAX_SIDE 2048
+#define MAX_PIXELS (256L * 1024)
+
+/* The standard 256-color table's index for a cube color, from each channel's darkness,
+   0 (full) to 5 (none). The cube is entries 0 to 214, white first. Its black is 255. */
+#define CUBE(r, g, b) ((r) * 36 + (g) * 6 + (b) == 215 ? 255 : (r) * 36 + (g) * 6 + (b))
+
+static CTabHandle clut8;        /* the standard 256-color table ('clut' 8) */
+static unsigned char *dark;     /* a channel's darkness in sixteenths of a cube step, 0 to 80 */
+
+/* An image being made: its pixels at the size it's drawn, and which source column and row
+   lands where (each source pixel fills the target pixels whose centers fall in it, as in
+   Mill's own stage) */
+typedef struct {
+    Image pic;
+    short sw, sh;
+    short *xs, *ys;         /* source column/row -> first target column/row; sw+1 and sh+1 long */
+} Canvas;
+
+/* Bayer's matrix: each pixel's threshold, in sixteenths of a cube step */
+static const unsigned char BAYER[4][4] = {
+    { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 }
+};
+
+/* Which target columns (or rows) each of n source ones fills, out of size */
+static void spread(short *at, short n, short size)
 {
-    return plugin_stage(s);
+    long i;
+    for (i = 0; i <= n; i++) {
+        long t = (i * size * 2 + n) / (2L * n);
+        at[i] = (short)(t > size ? size : t);
+    }
+    at[n] = size;
 }
 
-static int stage_err(OSErr err) { return err == noErr ? 0 : err == memFullErr ? IMAGE_NO_MEMORY : -1; }
-
-static int pstage_begin(void **c, short w, short h, short sw, short sh)
+static int source_size(void *cv, short sw, short sh)
 {
-    MillStageParams s;
-    OSErr err;
-    memset(&s, 0, sizeof s);
-    s.what = millStageBegin;
-    s.w = w; s.h = h; s.sw = sw; s.sh = sh;
-    err = stage_call(&s);
-    *c = err == noErr ? s.canvas : NULL;
-    return *c ? 0 : err == noErr ? IMAGE_NO_MEMORY : stage_err(err);
+    Canvas *c = cv;
+    short *xs, *ys;
+    if (sw < 1 || sh < 1) return -1;
+    xs = malloc((sw + 1) * (long)sizeof(short));
+    ys = malloc((sh + 1) * (long)sizeof(short));
+    if (!xs || !ys) { free(xs); free(ys); return IMAGE_NO_MEMORY; }
+    free(c->xs);
+    free(c->ys);
+    c->xs = xs; c->ys = ys;
+    c->sw = sw; c->sh = sh;
+    spread(xs, sw, c->pic.w);
+    spread(ys, sh, c->pic.h);
+    return 0;
 }
 
-static int pstage_source(void *c, short sw, short sh)
+static void canvas_end(void *cv)
 {
-    MillStageParams s;
-    memset(&s, 0, sizeof s);
-    s.what = millStageSource;
-    s.canvas = c;
-    s.sw = sw; s.sh = sh;
-    return stage_err(stage_call(&s));
-}
-
-static void pstage_rect(void *c, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
-{
-    MillStageParams s;
-    memset(&s, 0, sizeof s);
-    s.what = millStageRect;
-    s.canvas = c;
-    s.x = x; s.y = y; s.w = w; s.h = h;
-    s.kind = kind;
-    s.pixels = px;
-    s.opaque = opaque;
-    stage_call(&s);
-}
-
-static int pstage_finish(void *c, int photo, Bitmap1 *out)
-{
-    MillStageParams s;
-    OSErr err;
-    memset(out, 0, sizeof *out);
-    memset(&s, 0, sizeof s);
-    s.what = millStageFinish;
-    s.canvas = c;
-    s.photo = (short)photo;
-    s.picture = (MillPicture *)out;
-    err = stage_call(&s);
-    if (err == noErr && !out->bits) err = memFullErr;
-    return stage_err(err);
-}
-
-static void pstage_end(void *c)
-{
-    MillStageParams s;
+    Canvas *c = cv;
     if (!c) return;
-    memset(&s, 0, sizeof s);
-    s.what = millStageEnd;
-    s.canvas = c;
-    stage_call(&s);
+    free(c->pic.bits);
+    free(c->pic.mask);
+    free(c->xs);
+    free(c->ys);
+    free(c);
 }
 
-static void pstage_draw(const Bitmap1 *b, const Rect *in)
+static int begin(void **cv, short w, short h, short sw, short sh)
 {
-    MillStageParams s;
-    memset(&s, 0, sizeof s);
-    s.what = millStageDraw;
-    s.picture = (MillPicture *)b;
-    s.bounds = *in;
-    stage_call(&s);
+    Canvas *c;
+    int err;
+    *cv = NULL;
+    if (w < 1 || h < 1 || w > MAX_SIDE || h > MAX_SIDE || (long)w * h > MAX_PIXELS) return -1;
+    if (!(c = calloc(1, sizeof *c))) return IMAGE_NO_MEMORY;
+    c->pic.w = w;
+    c->pic.h = h;
+    /* rows a multiple of 4 bytes, which CopyBits moves fastest; index 0 is white */
+    c->pic.row_bytes = (short)((w + 3) & ~3);
+    if (!(c->pic.bits = calloc((long)c->pic.row_bytes * h, 1))) { canvas_end(c); return IMAGE_NO_MEMORY; }
+    if ((err = source_size(c, sw, sh)) != 0) { canvas_end(c); return err; }
+    *cv = c;
+    return 0;
 }
 
-static void pstage_free(Bitmap1 *b)
+/* Rows of source pixels at x, y, dithered into the target pixels each one fills */
+static void put(void *cv, short x, short y, short w, short h, short kind, const unsigned char *px, const unsigned char *opaque)
 {
-    MillStageParams s;
-    if (!b->bits && !b->mask) return;
-    memset(&s, 0, sizeof s);
-    s.what = millStageFree;
-    s.picture = (MillPicture *)b;
-    stage_call(&s);
+    Canvas *c = cv;
+    short step = kind == PIX_RGB ? 3 : 1, rb = c->pic.row_bytes, mrb = IMAGE_ROW(c->pic.w);
+    short i, j;
+    /* the first pixels say whether there's a mask: it starts covering nothing */
+    if (opaque && !c->pic.mask && !(c->pic.mask = calloc((long)mrb * c->pic.h, 1))) opaque = NULL;
+    for (j = 0; j < h; j++) {
+        long sy = (long)y + j, k = (long)j * w;
+        short y0, y1;
+        if (sy < 0 || sy >= c->sh || (y0 = c->ys[sy]) == (y1 = c->ys[sy + 1])) continue;
+        for (i = 0; i < w; i++, k++) {
+            long sx = (long)x + i;
+            const unsigned char *p;
+            short x0, x1, tx, ty, r, g, b;
+            if (sx < 0 || sx >= c->sw || (x0 = c->xs[sx]) == (x1 = c->xs[sx + 1])) continue;
+            if (opaque && !opaque[k]) continue;     /* the page shows through: white, and no mask */
+            p = px + k * step;
+            r = dark[p[0]];
+            g = step == 3 ? dark[p[1]] : r;
+            b = step == 3 ? dark[p[2]] : r;
+            for (ty = y0; ty < y1; ty++) {
+                unsigned char *out = c->pic.bits + (long)ty * rb;
+                const unsigned char *t = BAYER[ty & 3];
+                for (tx = x0; tx < x1; tx++) {
+                    short d = t[tx & 3];
+                    out[tx] = (unsigned char)CUBE((r + d) >> 4, (g + d) >> 4, (b + d) >> 4);
+                }
+                if (c->pic.mask) {
+                    unsigned char *m = c->pic.mask + (long)ty * mrb;
+                    for (tx = x0; tx < x1; tx++) m[tx >> 3] |= 0x80 >> (tx & 7);
+                }
+            }
+        }
+    }
+}
+
+/* Hand the image over; its mask goes if it covers the whole box */
+static int finish(void *cv, int photo, Image *out)
+{
+    Canvas *c = cv;
+    unsigned char *m = c->pic.mask;
+    short x, y, mrb = IMAGE_ROW(c->pic.w);
+    Boolean all = true;
+    (void)photo;
+    for (y = 0; m && all && y < c->pic.h; y++)
+        for (x = 0; all && x < c->pic.w; x++) all = (m[(long)y * mrb + (x >> 3)] & (0x80 >> (x & 7))) != 0;
+    if (m && all) { free(m); c->pic.mask = NULL; }
+    *out = c->pic;
+    c->pic.bits = c->pic.mask = NULL;
+    return 0;
+}
+
+static void draw(const Image *b, const Rect *in)
+{
+    PixMap pm;
+    BitMap mask;
+    RGBColor fore, back;
+    memset(&pm, 0, sizeof pm);
+    pm.baseAddr = (Ptr)b->bits;
+    pm.rowBytes = (short)(b->row_bytes | 0x8000);
+    SetRect(&pm.bounds, 0, 0, b->w, b->h);
+    pm.hRes = pm.vRes = 72L << 16;
+    pm.pixelSize = pm.cmpSize = 8;
+    pm.cmpCount = 1;
+    pm.pmTable = clut8;
+    /* CopyBits colors an image with the port's colors unless they're black and white:
+       set them so, and put back the page's after */
+    GetForeColor(&fore);
+    GetBackColor(&back);
+    ForeColor(blackColor);
+    BackColor(whiteColor);
+    if (b->mask) {
+        mask.baseAddr = (Ptr)b->mask;
+        mask.rowBytes = IMAGE_ROW(b->w);
+        mask.bounds = pm.bounds;
+        CopyMask((BitMap *)&pm, &mask, &qd.thePort->portBits, &pm.bounds, &pm.bounds, in);
+    } else CopyBits((BitMap *)&pm, &qd.thePort->portBits, &pm.bounds, in, srcCopy, NULL);
+    RGBForeColor(&fore);
+    RGBBackColor(&back);
+}
+
+static void dispose(Image *b)
+{
+    free(b->bits);
+    free(b->mask);
     b->bits = b->mask = NULL;
 }
 
-static int pstage_from_bitmap(Bitmap1 *b)
+/* One of Mill's own 1-bit images, as grays */
+static int bitmap(Image *b)
 {
-    Bitmap1 out;
+    Image out;
     void *c;
     unsigned char *row;
     short x, y, w = b->w, h = b->h;
     int err;
     if (!(row = malloc(2L * w))) { image_free(b); return IMAGE_NO_MEMORY; }
-    if ((err = pstage_begin(&c, w, h, w, h)) != 0) { free(row); image_free(b); return err; }
+    if ((err = begin(&c, w, h, w, h)) != 0) { free(row); image_free(b); return err; }
     for (y = 0; y < h; y++) {
         const unsigned char *bits = b->bits + (long)y * b->row_bytes, *mask = b->mask ? b->mask + (long)y * b->row_bytes : NULL;
         for (x = 0; x < w; x++) {
             row[x] = bits[x >> 3] & (0x80 >> (x & 7)) ? 0 : 255;
             row[w + x] = !mask || (mask[x >> 3] & (0x80 >> (x & 7)));
         }
-        pstage_rect(c, 0, y, w, 1, millPixelsGray, row, b->mask ? row + w : NULL);
+        put(c, 0, y, w, 1, PIX_GRAY, row, b->mask ? row + w : NULL);
     }
     free(row);
     image_free(b);
-    err = pstage_finish(c, 0, &out);
-    pstage_end(c);
+    err = finish(c, 0, &out);
+    canvas_end(c);
     if (!err) *b = out;
     return err;
 }
 
-int color_icon(OSType type, const void *data, long len, const void *mask, Bitmap1 *out)
+/* ------------------------------------------------------------ color icons */
+
+/* 'ics8' and 'icl8' are indices into the standard 256-color table, so their pixels are kept
+   as they are. 'ics4' and 'icl4' index the 16-color table, and a 'cicn' has a table of its
+   own: each of their colors becomes the nearest cube color. The mask is the black-and-white
+   icon's ('ics#' or 'ICN#') when there is one, a 'cicn''s own, or else everything inside
+   the icon's white border. */
+
+#define MAX_CICN 128    /* the widest and tallest 'cicn' drawn */
+
+static unsigned short be16(const unsigned char *p) { return (unsigned short)(p[0] << 8 | p[1]); }
+
+/* The nearest cube color to a color's red, green, and blue (the high bytes of each) */
+static unsigned char nearest(unsigned char r, unsigned char g, unsigned char b)
 {
-    MillStageParams s;
-    OSErr err;
+    return (unsigned char)CUBE((5 * (255 - r) + 127) / 255, (5 * (255 - g) + 127) / 255, (5 * (255 - b) + 127) / 255);
+}
+
+/* Mask in everything but the white (index 0) that reaches the edge, for an icon w x h of
+   8-bit pixels (rb a row) without a mask of its own: the outline's inside is covered */
+static void outline_mask(const unsigned char *px, short rb, short w, short h, unsigned char *mask)
+{
+    unsigned char out[MAX_CICN * MAX_CICN / 8];
+    short x, y, mrb = IMAGE_ROW(w);
+    Boolean more = true;
+    memset(out, 0, sizeof out);
+#define OUT(x, y) (out[((y) * MAX_CICN + (x)) >> 3] & (0x80 >> (((y) * MAX_CICN + (x)) & 7)))
+    while (more) {
+        more = false;
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                if (px[(long)y * rb + x] || OUT(x, y)) continue;
+                if (x == 0 || y == 0 || x == w - 1 || y == h - 1 || OUT(x - 1, y) || OUT(x + 1, y) || OUT(x, y - 1) ||
+                    OUT(x, y + 1)) {
+                    out[(y * MAX_CICN + x) >> 3] |= 0x80 >> ((y * MAX_CICN + x) & 7);
+                    more = true;
+                }
+            }
+    }
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++)
+            if (!OUT(x, y)) mask[(long)y * mrb + (x >> 3)] |= 0x80 >> (x & 7);
+#undef OUT
+}
+
+/* An image w x h for an icon: 8-bit pixels, and a mask covering nothing */
+static int icon_new(Image *out, short w, short h)
+{
     memset(out, 0, sizeof *out);
-    memset(&s, 0, sizeof s);
-    s.what = millStageIcon;
-    s.type = type;
-    s.pixels = data;
-    s.len = len;
-    s.opaque = mask;
-    s.picture = (MillPicture *)out;
-    err = stage_call(&s);
-    if (err == noErr && !out->bits) err = memFullErr;
-    return stage_err(err);
+    out->w = w;
+    out->h = h;
+    out->row_bytes = (short)((w + 3) & ~3);
+    out->bits = malloc((long)out->row_bytes * h);
+    out->mask = calloc((long)IMAGE_ROW(w) * h, 1);
+    if (out->bits && out->mask) return 0;
+    dispose(out);
+    return IMAGE_NO_MEMORY;
 }
 
-int color_system_icon(short id, Handle mask, Bitmap1 *bm)
+/* A 'cicn' (Inside Macintosh V, Color QuickDraw): its PixMap, mask BitMap, BitMap, and a
+   handle, then the mask's rows, the bitmap's, its color table, and its pixels */
+static int cicn(const unsigned char *d, long len, Image *out)
 {
-    Handle c = screen_depth > 4 ? GetResource('ics8', id) : NULL;
-    int got;
-    if (!c && !(c = GetResource('ics4', id))) return -1;
-    if (GetHandleSize(mask) < 64) return -1;
-    HLock(c);
-    HLock(mask);
-    got = color_icon(screen_depth > 4 && GetHandleSize(c) >= 256 ? 'ics8' : 'ics4', *c, GetHandleSize(c), *mask, bm);
-    HUnlock(mask);
-    HUnlock(c);
-    return got;
+    unsigned char lut[256];
+    const unsigned char *mrows, *table, *prows;
+    short prb, depth, w, h, mrb, brb, n, x, y, k;
+    if (len < 82) return -1;
+    prb = be16(d + 4) & 0x3FFF;
+    h = be16(d + 10) - be16(d + 6);
+    w = be16(d + 12) - be16(d + 8);
+    depth = be16(d + 32);
+    mrb = be16(d + 54);
+    brb = be16(d + 68);
+    if (w < 1 || h < 1 || w > MAX_CICN || h > MAX_CICN || (depth != 1 && depth != 2 && depth != 4 && depth != 8) ||
+        (long)prb * 8 < (long)w * depth || (long)mrb * 8 < w)
+        return -1;
+    mrows = d + 82;
+    table = mrows + (long)mrb * h + (long)brb * h;
+    if (table + 8 > d + len) return -1;
+    n = be16(table + 6) + 1;
+    prows = table + 8 + 8L * n;
+    if (n < 1 || n > 256 || prows + (long)prb * h > d + len) return -1;
+    memset(lut, 0, sizeof lut);
+    /* a device's table goes in order; any other says each entry's pixel value */
+    for (k = 0; k < n; k++) {
+        const unsigned char *e = table + 8 + 8 * k;
+        lut[be16(table + 4) & 0x8000 ? k : e[1]] = nearest(e[2], e[4], e[6]);
+    }
+    if (icon_new(out, w, h)) return IMAGE_NO_MEMORY;
+    for (y = 0; y < h; y++) {
+        const unsigned char *row = prows + (long)y * prb, *mrow = mrows + (long)y * mrb;
+        for (x = 0; x < w; x++) {
+            long bit = (long)x * depth;
+            out->bits[(long)y * out->row_bytes + x] = lut[(row[bit >> 3] >> (8 - depth - (bit & 7))) & ((1 << depth) - 1)];
+            if (mrow[x >> 3] & (0x80 >> (x & 7))) out->mask[(long)y * IMAGE_ROW(w) + (x >> 3)] |= 0x80 >> (x & 7);
+        }
+    }
+    return 0;
 }
 
+/* An 'ics8', 'ics4', 'icl8', 'icl4', or 'cicn' of len bytes at data, masked by mask (its
+   'ics#' or 'ICN#') if that isn't NULL; -1 for any other type */
+static int color_member(OSType type, const unsigned char *data, long len, const unsigned char *mask, Image *out)
+{
+    static unsigned char four[16];      /* the 16-color table's cube colors, once they're known */
+    static Boolean have_four;
+    short side, depth, x, y, mrb;
+    switch (type) {
+    case 'ics8': side = 16; depth = 8; break;
+    case 'ics4': side = 16; depth = 4; break;
+    case 'icl8': side = 32; depth = 8; break;
+    case 'icl4': side = 32; depth = 4; break;
+    case 'cicn': return cicn(data, len, out);
+    default: return -1;
+    }
+    if (len < (long)side * side * depth / 8) return -1;
+    if (depth == 4 && !have_four) {
+        CTabHandle t = GetCTable(4);
+        if (!t) return IMAGE_NO_MEMORY;
+        for (x = 0; x < 16 && x <= (**t).ctSize; x++) {
+            const RGBColor *c = &(**t).ctTable[x].rgb;
+            four[(**t).ctTable[x].value & 15] = nearest(c->red >> 8, c->green >> 8, c->blue >> 8);
+        }
+        DisposeCTable(t);
+        have_four = true;
+    }
+    if (icon_new(out, side, side)) return IMAGE_NO_MEMORY;
+    for (y = 0; y < side; y++)
+        for (x = 0; x < side; x++)
+            out->bits[(long)y * out->row_bytes + x] =
+                depth == 8 ? data[y * side + x] : four[(data[y * side / 2 + x / 2] >> (x & 1 ? 0 : 4)) & 15];
+    /* the 'ics#' or 'ICN#': its bitmap, then its mask, in rows of 2 or 4 bytes as a mask's are */
+    mrb = side / 8;
+    if (mask) memcpy(out->mask, mask + (long)mrb * side, (long)mrb * side);
+    else outline_mask(out->bits, out->row_bytes, side, side, out->mask);
+    return 0;
+}
+
+/* The family's 'ics8', or its 'ics4' on a screen of 16 colors or fewer or without one, with
+   its 'ics#''s mask; or the one icon given. Any other icon is made in 1 bit, then in color. */
+static int icon(const IconFamily *f, Image *out)
+{
+    int got;
+    if (f->data) got = color_member(f->type, f->data, f->len, NULL, out);
+    else {
+        Handle c = screen_depth > 4 ? GetResource('ics8', f->id) : NULL, m = GetResource('ics#', f->id);
+        OSType t = 'ics8';
+        got = -1;
+        if (!c) { c = GetResource('ics4', f->id); t = 'ics4'; }
+        if (c && m && GetHandleSize(m) >= 64) {
+            HLock(c);
+            HLock(m);
+            got = color_member(t, (const unsigned char *)*c, GetHandleSize(c), (const unsigned char *)*m, out);
+            HUnlock(m);
+            HUnlock(c);
+        }
+    }
+    if (got != -1) return got;
+    return (got = mono_icon(f, out)) == 0 ? bitmap(out) : got;
+}
 pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count, long *pixels)
 {
     short i;
@@ -285,29 +510,24 @@ static void smooth_init(void)
     for (i = 0; i < nplug_fonts; i++) plug_fonts[i].min = from;
 }
 
-/* The setting "color" (General, on the Settings page): Automatic, or Off to draw as on a Plus */
+/* Color from here on: the color stage, and the font file's smooth letters */
 void color_init(void)
 {
-    MillOpenParams op;
-    Plug *p = NULL;
-    short i;
+    short v;
     if (!strcmp(setting("color", "Automatic"), "Off")) return;
-    /* the last with a stage, as the last format with a key wins */
-    for (i = 0; i < nplugs; i++) if (plugs[i].status == PLUG_READY && (plugs[i].flags & millHasStage)) p = &plugs[i];
-    if (p && plugin_load(p, &op)) {
-        /* open until Mill quits: it holds every picture */
-        p->loaded = true;
-        p->users++;
-        stage_plug = p;
-        pic_begin = pstage_begin;
-        pic_source = pstage_source;
-        pic_rect = pstage_rect;
-        pic_finish = pstage_finish;
-        pic_end = pstage_end;
-        pic_free = pstage_free;
-        pic_draw = pstage_draw;
-        pic_import = pstage_from_bitmap;
-    }
-    color_on = stage_plug != NULL;
-    if (color_on) smooth_init();
+    if (!(clut8 = GetCTable(8)) || !(dark = malloc(256))) return;
+    /* 80 is 5 steps of 16: a channel at 0 is 5 steps dark, at 255 none */
+    for (v = 0; v < 256; v++) dark[v] = (unsigned char)(((255 - v) * 80L + 127) / 255);
+    stage.rgb = 1;
+    stage.begin = begin;
+    stage.source = source_size;
+    stage.rect = put;
+    stage.finish = finish;
+    stage.end = canvas_end;
+    stage.draw = draw;
+    stage.dispose = dispose;
+    stage.icon = icon;
+    stage.bitmap = bitmap;
+    color_on = true;
+    smooth_init();
 }

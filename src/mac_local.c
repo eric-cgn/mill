@@ -4,8 +4,8 @@
 
 #include "core/charset.h"
 #include "core/filetypes.h"
-#include "mac_color.h"
 #include "mac_local.h"
+#include "mac_screen.h"
 #include "mac_sys.h"
 #include "mac_memreport.h"
 #include "version.h"
@@ -311,7 +311,7 @@ int form_field(const char *body, long len, const char *name, char *out_buf, int 
 }
 
 /* An image from Mill itself, ready for the image stage in use */
-int local_image(const char *url, Bitmap1 *bm)
+int local_image(const char *url, Image *bm)
 {
     Handle h;
     short *head_words;
@@ -322,18 +322,14 @@ int local_image(const char *url, Bitmap1 *bm)
            ('ics#' 64 to 79). The System file is open with or without the Finder. */
         static const short SYSTEM_ICON[11] = { -3999, -4000, 0, 0, -4000, -3996, 0, -3995, 0, 0, -3998 };
         long id = atol(url + 12);
-        short sys;
+        IconFamily f;
         int got;
         if (id < 64 || id > 79) return -1;
-        sys = sys_seven && id - 64 < 11 ? SYSTEM_ICON[id - 64] : 0;
-        h = sys ? GetResource('ics#', sys) : NULL;
-        /* in color, its color icon, if the System has one */
-        if (h && stage_plug && (got = color_system_icon(sys, h, bm)) != -1) return got;
-        if (!h && !(h = GetResource('ics#', (short)id))) return -1;
-        HLock(h);
-        got = image_icon("ics#", (const unsigned char *)*h, GetHandleSize(h), bm);
-        HUnlock(h);
-        return got == 0 && pic_import ? pic_import(bm) : got;
+        memset(&f, 0, sizeof f);
+        f.id = sys_seven && id - 64 < 11 ? SYSTEM_ICON[id - 64] : 0;
+        if (f.id && (got = stage.icon(&f, bm)) != -1) return got;
+        f.id = (short)id;
+        return stage.icon(&f, bm);
     }
     if (strcmp(url, "mill://splash")) return -1;
     if (!(h = GetResource('SPLS', 128))) return IMAGE_NO_MEMORY;  /* it's always there */
@@ -348,8 +344,7 @@ int local_image(const char *url, Bitmap1 *bm)
     if (bm->bits) memcpy(bm->bits, *h + 6, size);
     HUnlock(h);
     ReleaseResource(h);
-    if (!bm->bits) return IMAGE_NO_MEMORY;
-    return pic_import ? pic_import(bm) : 0;
+    return bm->bits ? stage.bitmap(bm) : IMAGE_NO_MEMORY;
 }
 
 #ifdef MILL_MEMREPORT

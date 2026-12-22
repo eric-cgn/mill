@@ -16,7 +16,7 @@ Boolean font_file_request(const Url *u, net_sink sink, void *ref);
 
 /* An image Mill has built in (mill://splash, mill://icon/N), made by the image stage in
    use; returns 0, -1 if there is none by that name, or IMAGE_NO_MEMORY */
-int local_image(const char *url, Bitmap1 *out);
+int local_image(const char *url, Image *out);
 
 /* Fetches url as any page is fetched (proxy, User-Agent, redirects, Stop) into buf: the
    body's length, at most size, or -1 with why it couldn't in Mill's usual words. mac_main

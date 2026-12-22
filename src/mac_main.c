@@ -21,6 +21,7 @@
 #include "mac_color.h"
 #include "mac_icons.h"
 #include "mac_local.h"
+#include "mac_screen.h"
 #include "mac_login.h"
 #include "mac_net.h"
 #include "mac_memreport.h"
@@ -59,7 +60,7 @@ typedef struct {
     char state;         /* PIC_WAITING, PIC_SHOWN, PIC_FAILED */
     Boolean owned;      /* its bits are its own, not the picture memory's */
     Boolean unplaced;   /* shown, but the page hasn't made room for it yet: it gave no size */
-    Bitmap1 bm;
+    Image bm;
 } Pic;
 enum { PIC_WAITING, PIC_SHOWN, PIC_FAILED };
 
@@ -856,7 +857,7 @@ static void qd_metrics(void *ctx, const MStyle *s, short *a, short *d, short *l)
 typedef struct {
     char *url;
     short aw, ah;
-    Bitmap1 bm;
+    Image bm;
     long used;          /* the page load that last showed it */
     short users;        /* windows whose page shows it now */
 } Kept;
@@ -865,7 +866,6 @@ static Kept *kept;
 static short nkept;
 static long kept_bytes, page_number;
 
-static long bitmap_bytes(const Bitmap1 *b) { return (long)b->row_bytes * b->h * (b->mask ? 2 : 1); }
 
 static Kept *kept_find(const char *url, short aw, short ah)
 {
@@ -883,9 +883,9 @@ static Boolean kept_trim(long need, long limit)
         for (i = 0; i < nkept; i++)
             if (!kept[i].users && (oldest < 0 || kept[i].used < kept[oldest].used)) oldest = i;
         if (oldest < 0) return false;
-        kept_bytes -= bitmap_bytes(&kept[oldest].bm);
+        kept_bytes -= IMAGE_BYTES(&kept[oldest].bm);
         free(kept[oldest].url);
-        pic_free(&kept[oldest].bm);
+        stage.dispose(&kept[oldest].bm);
         kept[oldest] = kept[--nkept];
     }
     return true;
@@ -900,9 +900,9 @@ static Boolean kept_release(void)
 }
 
 /* Keep a picture; on success the memory owns its bits */
-static Boolean kept_add(const char *url, short aw, short ah, const Bitmap1 *bm)
+static Boolean kept_add(const char *url, short aw, short ah, const Image *bm)
 {
-    long limit = image_memory_k() * 1024L, size = bitmap_bytes(bm);
+    long limit = image_memory_k() * 1024L, size = IMAGE_BYTES(bm);
     Kept *k;
     if (size > limit || !kept_trim(size, limit)) return false;
     if (!(k = realloc(kept, (nkept + 1) * sizeof(Kept)))) return false;
@@ -929,7 +929,7 @@ static void pics_free(void)
     for (i = 0; i < br->npics; i++) {
         Pic *p = &br->pics[i];
         Kept *k;
-        if (p->owned) pic_free(&p->bm);
+        if (p->owned) stage.dispose(&p->bm);
         else if (p->state == PIC_SHOWN && (k = kept_find(p->url, p->aw, p->ah))) k->users--;
         free(p->url);
     }
@@ -1417,25 +1417,8 @@ static void draw_picture(const Run *r, short top)
         PenNormal();
         InsetRect(&in, r->face, r->face);
     }
-    if (p && p->state == PIC_SHOWN && !p->unplaced && pic_draw) pic_draw(&p->bm, &in);
-    else if (p && p->state == PIC_SHOWN && !p->unplaced) {
-        BitMap bm;
-        if (page_col) color_plain();    /* a 1-bit picture's own black and white */
-        bm.rowBytes = p->bm.row_bytes;
-        SetRect(&bm.bounds, 0, 0, p->bm.w, p->bm.h);
-        if (p->bm.mask) {
-            /* transparent parts: clear where the picture covers, then add its black,
-               so the page (a dark cell too) shows through the rest */
-            bm.baseAddr = (Ptr)p->bm.mask;
-            CopyBits(&bm, &qd.thePort->portBits, &bm.bounds, &in, srcBic, NULL);
-            bm.baseAddr = (Ptr)p->bm.bits;
-            CopyBits(&bm, &qd.thePort->portBits, &bm.bounds, &in, srcOr, NULL);
-        } else {
-            bm.baseAddr = (Ptr)p->bm.bits;
-            CopyBits(&bm, &qd.thePort->portBits, &bm.bounds, &in, srcCopy, NULL);
-        }
-        if (page_col) color_page(page_col);
-    } else {
+    if (p && p->state == PIC_SHOWN && !p->unplaced) stage.draw(&p->bm, &in);
+    else {
         /* not here (yet): a gray frame, the image icon, and the ALT text if they fit */
         const char *alt = html_attr(&br->doc, &br->doc.nodes[r->text], "alt");
         short text_x = in.left + 3;
@@ -2137,7 +2120,7 @@ static Boolean pics_unshow(void)
         Pic *p = &br->pics[i];
         Kept *k;
         if (p->state != PIC_SHOWN) continue;
-        if (p->owned) pic_free(&p->bm);
+        if (p->owned) stage.dispose(&p->bm);
         else if ((k = kept_find(p->url, p->aw, p->ah))) k->users--;
         memset(&p->bm, 0, sizeof p->bm);
         p->owned = false;
@@ -3608,19 +3591,16 @@ static OSErr fetch(char *target, const char *from, const char *content_type, Bod
    or IMAGE_NO_MEMORY. Other pictures go to their formats as they arrive. */
 static int decode_image(Pic *p, Response *resp, long body)
 {
-    char type[5] = "    ";
+    IconFamily f;
     long n;
     if (strncmp(resp->mime, "x-rsrc/", 7)) return -1;
+    memset(&f, 0, sizeof f);
+    f.type = '    ';
     n = strlen(resp->mime + 7);
-    memcpy(type, resp->mime + 7, n < 4 ? n : 4);
-    n = image_icon(type, (const unsigned char *)resp->buf + body, resp->len - body, &p->bm);
-    if (n == -1 && stage_plug) {
-        /* a color icon, which only a color stage draws */
-        OSType t;
-        memcpy(&t, type, 4);
-        return color_icon(t, resp->buf + body, resp->len - body, NULL, &p->bm);
-    }
-    return n == 0 && pic_import ? pic_import(&p->bm) : (int)n;
+    memcpy(&f.type, resp->mime + 7, n < 4 ? n : 4);
+    f.data = (const unsigned char *)resp->buf + body;
+    f.len = resp->len - body;
+    return stage.icon(&f, &p->bm);
 }
 
 #define IMAGES_AUTO (-1)    /* load_images: as the settings say */
@@ -3709,7 +3689,7 @@ static void load_images(Response *resp, short which)
                 got = format_end(resp->run, stopped ? millCutStop : resp->failed ? millCutBroken :
                                  resp->closed ? millCutClosed : 0, stopped ? NULL : &p->bm, NULL);
                 resp->run = NULL;
-                if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { pic_free(&p->bm); got = -1; }
+                if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { stage.dispose(&p->bm); got = -1; }
                 if (got == IMAGE_NO_MEMORY) out_of_memory();
             } else if (err == noErr && h.code < 300) {
                 got = decode_image(p, resp, h.body);    /* Mill's own icons (x-rsrc) */

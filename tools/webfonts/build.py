@@ -348,9 +348,8 @@ def about_text(cfg, fonts, a):
             lines += ['%s outlines (%d to %d point; regular, bold, and italic):' % (f['family'], lo, hi),
                       '  ' + f['outlines']['from'] + '.']
     if a.code and a.smooth:
-        lines += ['', 'On a color or gray screen with Color Images installed, Mill draws the outlines with',
-                  'smooth edges. They take over from the bitmaps at 14 point, or at the size the Smooth',
-                  'text setting gives.']
+        lines += ['', 'On a color or gray screen, Mill draws the outlines with smooth edges. They take',
+                  'over from the bitmaps at 14 point, or at the size the Smooth text setting gives.']
     lines += ['', 'The font names are Mill\'s own, not the designs\'.', '',
               'The fonts keep the licenses they came under, which require their copyright notices',
               'and license texts to stay with every copy: resource TXGZ 129 "License" of this file,',

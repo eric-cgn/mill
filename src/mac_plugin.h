@@ -209,7 +209,7 @@ OSErr format_pull(FmtRun *r, FmtSource *src);
 /* The end (cut: millCut...): the picture, if the chain made one, into *pic (0, -1 for
    none, IMAGE_NO_MEMORY), and the type at its end (format_out_type) into type (64
    bytes), if not NULL; the chain is freed */
-int format_end(FmtRun *r, short cut, Bitmap1 *pic, char *type);
+int format_end(FmtRun *r, short cut, Image *pic, char *type);
 /* The type the chain gives at its end, if it's bytes for the page ("text/html", a
    member's type), or a picture member's type when the page is to be that picture */
 const char *format_out_type(const FmtRun *r);
@@ -229,7 +229,5 @@ extern PlugFont plug_fonts[PLUG_FONTS];
 extern short nplug_fonts;
 /* millFont, loading the Plug-In if it isn't: noErr, or why not */
 OSErr plugin_font(MillFontParams *p);
-/* millStage, to the Plug-In whose picture stage is in use (mac_color.h) */
-OSErr plugin_stage(MillStageParams *s);
 
 #endif

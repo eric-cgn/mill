@@ -875,8 +875,8 @@ static void config(Out *o, const Url *u, const char *body, long len)
              "<TR><TD VALIGN=TOP WIDTH=110><B>Color</B><TD><SELECT NAME=color>");
     out_s(o, strcmp(setting("color", "Automatic"), "Off") ? "<OPTION SELECTED>Automatic<OPTION>Off"
                                                           : "<OPTION>Automatic<OPTION SELECTED>Off");
-    out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen when Color "
-             "Images is installed. Takes effect the next time Mill starts."
+    out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen. Off draws them "
+             "in black and white. The change takes effect the next time Mill starts."
              "<TR><TD VALIGN=TOP WIDTH=110><B>Smooth text</B><TD><SELECT NAME=smooth_from>");
     {
         static const char *const from[] = { "12", "14", "18", "24" };

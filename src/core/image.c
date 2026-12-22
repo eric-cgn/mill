@@ -15,7 +15,7 @@ typedef struct {
     unsigned char *px;
     short w, h, sw, sh;
     short *xs, *ys;     /* source column/row -> first target column/row; sw+1 and sh+1 long */
-    unsigned char *mask;    /* a Bitmap1 mask at the target size, or NULL; see put_mask */
+    unsigned char *mask;    /* a Image mask at the target size, or NULL; see put_mask */
     unsigned char *tmp;     /* a row given as RGB, as grays */
     long ntmp;
 } Gray;
@@ -63,7 +63,7 @@ static void put_mask(Gray *g, long sx, long sy)
 }
 
 /* Hand g's mask to out, with out's bits cleared where it's 0; none if it covers it all */
-static void take_mask(Gray *g, Bitmap1 *out)
+static void take_mask(Gray *g, Image *out)
 {
     long i, n = (long)out->row_bytes * out->h, all = 1;
     short x, y;
@@ -108,7 +108,7 @@ __attribute__((optimize("O2"))) static void levels(Gray *g)
 
 /* Atkinson's: an eighth of the error to each of six neighbors, the rest dropped,
    which keeps light areas clean and gives the crisp look of early Mac pictures */
-__attribute__((optimize("O2"))) static int dither(const Gray *g, Bitmap1 *out)
+__attribute__((optimize("O2"))) static int dither(const Gray *g, Image *out)
 {
     short w = g->w, h = g->h, x, y;
     short *rows = calloc(3 * (w + 3), sizeof(short));
@@ -209,7 +209,7 @@ void canvas_rect(ImageCanvas *c, short x, short y, short w, short h, short kind,
         }
 }
 
-__attribute__((optimize("O2"))) int canvas_finish(ImageCanvas *c, int photo, Bitmap1 *out)
+__attribute__((optimize("O2"))) int canvas_finish(ImageCanvas *c, int photo, Image *out)
 {
     int err;
     memset(out, 0, sizeof *out);
@@ -225,14 +225,14 @@ void canvas_free(ImageCanvas *c)
     free(c);
 }
 
-void image_free(Bitmap1 *b)
+void image_free(Image *b)
 {
     free(b->bits);
     free(b->mask);
     b->bits = b->mask = NULL;
 }
 
-int image_icon(const char *type, const unsigned char *data, long len, Bitmap1 *out)
+int image_icon(const char *type, const unsigned char *data, long len, Image *out)
 {
     short side, masked;
     long n;

@@ -1,5 +1,0 @@
-Images and icons in color, on a Mac with Color QuickDraw and a color or gray screen.
-
-Images are dithered to the 216 browser-safe colors of the Mac's standard 256-color palette. Mill never changes the screen's colors.
-
-On System 7, listings show the System's own color icons.

@@ -707,7 +707,7 @@ static void test_html32(void)
 }
 
 /* Write a 1-bit bitmap as a PBM, for looking at */
-static void save_pbm(const Bitmap1 *b, const char *path)
+static void save_pbm(const Image *b, const char *path)
 {
     FILE *f = fopen(path, "wb");
     short y;
@@ -743,7 +743,7 @@ static int piece = 7;   /* bytes fed at a time */
 static int want_rgb;    /* the decoders give RGB (as for a color stage), not grays */
 
 /* 0, -1 (not a picture, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
-static int image_decode(const unsigned char *d, long len, short w, short h, Bitmap1 *out,
+static int image_decode(const unsigned char *d, long len, short w, short h, Image *out,
                         int (*progress)(void *, int), void *ref)
 {
     TestPic t;
@@ -904,7 +904,7 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
     long len, i, black = 0;
     unsigned char *src;
     short nw, nh;
-    Bitmap1 b;
+    Image b;
     snprintf(path, sizeof path, "tests/fixtures/%s", name);
     if (!(src = (unsigned char *)slurp(path, &len))) { printf("skip %s\n", name); return; }
     CHECK(image_dims(src, len, &nw, &nh) == 0 && nw == want_w && nh == want_h);
@@ -922,7 +922,7 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
             /* the same however the data comes: a byte at a time, or all at once */
             int sizes[2] = { 1, 1 << 20 }, k;
             for (k = 0; k < 2; k++) {
-                Bitmap1 c;
+                Image c;
                 piece = sizes[k];
                 CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits &&
                       !memcmp(c.bits, b.bits, (long)b.row_bytes * h) && !c.mask == !b.mask);
@@ -932,7 +932,7 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
             /* RGB made into grays by the canvas: for a GIF, the same as the grays it looks
                up itself; for a JPEG, its Y and the gray of its RGB differ only in rounding */
             {
-                Bitmap1 c;
+                Image c;
                 long cb = 0;
                 want_rgb = 1;
                 CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits && !c.mask == !b.mask);
@@ -1734,7 +1734,7 @@ static void test_transparent(void)
 {
     unsigned char gif[8192];
     long len;
-    Bitmap1 b;
+    Image b;
     int x, y, ok;
     short scale;
     /* at its own size and twice it, each pixel's mask follows its source pixel */
@@ -1815,7 +1815,7 @@ static void test_out_of_memory(void)
     Doc d;
     Layout L;
     Forms F;
-    Bitmap1 b;
+    Image b;
     if (!src) { printf("skip out of memory\n"); return; }
     allocs = 0;
     CHECK(html_parse(&d, src, len) == 0 && layout_doc(&L, &d, &M, 496) == 0);
