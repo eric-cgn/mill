@@ -77,9 +77,6 @@ int print_backgrounds(void);
 int accept_cookies(void);
 /* The User-Agent sent with each request; "" sends none */
 const char *user_agent(void);
-/* The bookmarks a new Mill starts with, in slots 1 on */
-extern const char *const first_bookmarks[];
-extern const int n_first_bookmarks;
 
 /* Bookmarks: ten slots, n from 0 (Command-1) to 9 (Command-0), kept in the settings */
 #define BOOKMARKS 10

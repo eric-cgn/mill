@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/bookmarks.h"
 #include "core/charset.h"
 #include "core/filetypes.h"
 #include "mac_local.h"
@@ -229,17 +230,10 @@ const char *user_agent(void)
     return setting("user_agent", MILL_DEFAULT_AGENT);
 }
 
-/* Each slot is a setting, bookmark1 to bookmark10: "address title" (addresses have no spaces) */
-static void bookmark_name(int n, char *name)
-{
-    sprintf(name, "bookmark%d", (n + 1) % 100);
-}
-
-/* The bookmarks a new Mill starts with, in slots 1 to 8, in the order the Welcome to the Internet
-   guide's Places page gives them; 9 and 10 are left for the user. A slot
-   the user empties is saved empty, so these never come back. Settings from before 2.1 get
-   them as core/migrate.h says. */
-const char *const first_bookmarks[] = {
+/* The bookmarks a new Mill starts with, in slots 1 to 9, in the order the Welcome to the Internet
+   guide's Places page gives them. Slot 10 is left for the user. Once the user saves a bookmark,
+   the list is theirs, and a change here doesn't reach it (core/bookmarks.h). */
+static const char *const first_bookmarks[] = {
     "http://welcome.1in1e6.com/ Welcome to the Internet",
     "http://frogfind.com/ FrogFind",
     "http://info.cern.ch/ The First Web Site",
@@ -250,15 +244,15 @@ const char *const first_bookmarks[] = {
     "dict://dict.org/d:internet Dictionary",
     "time://time.nist.gov/ Correct Time"
 };
-const int n_first_bookmarks = sizeof first_bookmarks / sizeof *first_bookmarks;
+#define N_FIRST_BOOKMARKS (int)(sizeof first_bookmarks / sizeof *first_bookmarks)
 
+static const SettingsIO settings_io = { setting, setting_put };
+
+/* Each slot is "address title", and addresses have no spaces */
 int bookmark(int n, char *url, int url_size, char *title, int title_size)
 {
-    char name[24];
-    const char *v, *sp;
+    const char *v = bookmark_get(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n), *sp;
     long ul;
-    bookmark_name(n, name);
-    v = setting(name, n >= 0 && n < n_first_bookmarks ? first_bookmarks[n] : "");
     if (!v[0]) return 0;
     sp = strchr(v, ' ');
     ul = sp ? sp - v : (long)strlen(v);
@@ -269,13 +263,12 @@ int bookmark(int n, char *url, int url_size, char *title, int title_size)
 
 void bookmark_put(int n, const char *url, const char *title)
 {
-    char name[24], v[400], *c;
+    char v[400], *c;
     long ul = strcspn(url ? url : "", " \r\n");
-    bookmark_name(n, name);
-    if (!url || !ul) { put_setting(name, strlen(name), "", 0); return; }
-    snprintf(v, sizeof v, "%.*s %s", (int)ul, url, title ? title : "");
+    v[0] = 0;
+    if (url && ul) snprintf(v, sizeof v, "%.*s %s", (int)ul, url, title ? title : "");
     for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one line in the settings file */
-    put_setting(name, strlen(name), v, strlen(v));
+    bookmark_save(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n, v);
 }
 
 OSErr bookmark_set(int n, const char *url, const char *title)

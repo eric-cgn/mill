@@ -448,7 +448,7 @@ void settings_migrate(void)
     const char *v = setting("version", NULL);
     if (!settings_found) { setting_put("version", MILL_VERSION); return; }
     if (v && !strcmp(v, MILL_VERSION)) return;
-    settings_upgrade(&io, v, MILL_DEFAULT_AGENT, font_default(0), font_default(1), first_bookmarks, n_first_bookmarks);
+    settings_upgrade(&io, v, MILL_DEFAULT_AGENT, font_default(0), font_default(1));
     setting_put("version", MILL_VERSION);
     settings_write();
 }

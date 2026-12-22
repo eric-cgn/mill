@@ -1,9 +1,10 @@
-/* Host tests for bringing an older Mill's settings up to this one's (src/core/migrate.c):
-   each case is a settings file's lines, what Web Fonts makes the defaults, and what
-   settings_upgrade should leave. */
+/* Host tests for bringing an older Mill's settings up to this one's (src/core/migrate.c), and
+   for the bookmark slots in the settings (src/core/bookmarks.c). Each upgrade case is a settings
+   file's lines, what Web Fonts makes the defaults, and what settings_upgrade should leave. */
 #include <stdio.h>
 #include <string.h>
 
+#include "../src/core/bookmarks.h"
 #include "../src/core/migrate.h"
 
 static int failures = 0;
@@ -42,8 +43,8 @@ static void load(const char *const *lines)
     }
 }
 
-/* 2.1's starting bookmarks (mac_local.c's first_bookmarks) */
-static const char *const first[] = {
+/* 2.1.4's starting bookmarks */
+static const char *const first21[] = {
     "http://welcome.1in1e6.com/ Welcome to the Internet",
     "http://frogfind.com/ FrogFind",
     "http://info.cern.ch/ The First Web Site",
@@ -54,14 +55,26 @@ static const char *const first[] = {
     "time://time.nist.gov/ Correct Time"
 };
 
+/* 3.0's starting bookmarks (mac_local.c's first_bookmarks) */
+static const char *const first30[] = {
+    "http://welcome.1in1e6.com/ Welcome to the Internet",
+    "http://frogfind.com/ FrogFind",
+    "http://info.cern.ch/ The First Web Site",
+    "gopher://gopher.floodgap.com/ Floodgap Gopher",
+    "gopher://macintoshgarden.org/ Macintosh Garden Gopher",
+    "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
+    "finger://graph.no/oslo Weather by Finger",
+    "dict://dict.org/d:internet Dictionary",
+    "time://time.nist.gov/ Correct Time"
+};
+
 static void upgrade(const char *const *lines, int web_fonts)
 {
     load(lines);
-    settings_upgrade(&io, get("version", NULL), AGENT, web_fonts ? "Mill Serif" : "Times", web_fonts ? "Mill Mono" : "Courier",
-                     first, 8);
+    settings_upgrade(&io, get("version", NULL), AGENT, web_fonts ? "Mill Serif" : "Times", web_fonts ? "Mill Mono" : "Courier");
 }
 
-/* Whether bookmark1 to bookmark10 are want's ten ("" for empty; a missing one counts as empty) */
+/* Whether bookmark1 to bookmark10 are all saved, as want's ten */
 static int slots(const char *const *want)
 {
     char name[16];
@@ -69,8 +82,20 @@ static int slots(const char *const *want)
     for (i = 0; i < 10; i++) {
         const char *v;
         sprintf(name, "bookmark%d", i + 1);
-        v = get(name, "");
+        v = get(name, NULL);
+        if (!v) { printf("  %s isn't saved\n", name); return 0; }
         if (strcmp(v, want[i])) { printf("  %s=%s, not %s\n", name, v, want[i]); return 0; }
+    }
+    return 1;
+}
+
+/* Whether Mill shows want's ten, with first as its starting bookmarks */
+static int shown(const char *const *first, int n_first, const char *const *want)
+{
+    int i;
+    for (i = 0; i < 10; i++) {
+        const char *v = bookmark_get(&io, first, n_first, i);
+        if (strcmp(v, want[i])) { printf("  slot %d shows %s, not %s\n", i + 1, v, want[i]); return 0; }
     }
     return 1;
 }
@@ -162,9 +187,36 @@ int main(void)
     upgrade(typed4_agent, 1);
     CHECK(is("user_agent", "Mozilla/4.0 (compatible; MSIE 4.0; Mac_68000)"));
 
-    /* bookmarks saved by the 2.1 builds still called 2.0.1, which started with seven: the
-       final test's settings file, exactly */
+    /* bookmarks */
     {
+        static const char *const none[] = { NULL };
+        static const char *const want30[] = { first30[0], first30[1], first30[2], first30[3], first30[4], first30[5],
+            first30[6], first30[7], first30[8], "" };
+        static const char *const mine30[] = { first30[0], first30[1], first30[2], "http://example.com/ Mine", first30[4],
+            first30[5], first30[6], first30[7], first30[8], "" };
+        /* a later Mill with one more starting bookmark, in the middle */
+        static const char *const later[] = { first30[0], first30[1], "http://example.org/ New", first30[2], first30[3],
+            first30[4], first30[5], first30[6], first30[7], first30[8] };
+        static const char *const blank10[] = { "", "", "", "", "", "", "", "", "", "" };
+        /* 2.1.4's settings with CERN retitled, Floodgap emptied and one added in slot 9 */
+        static const char *const v214[] = { "version=2.1.4",
+            "bookmark3=http://info.cern.ch/ CERN", "bookmark4=", "bookmark9=http://example.com/ Mine", NULL };
+        static const char *const v214_want[] = { first21[0], first21[1], "http://info.cern.ch/ CERN", "",
+            first21[4], first21[5], first21[6], first21[7], "http://example.com/ Mine", "" };
+        /* 2.1.4's with all ten saved as its starting list, which is the user's own and stays */
+        static const char *const v214_all[] = { "version=2.1.4",
+            "bookmark1=http://welcome.1in1e6.com/ Welcome to the Internet",
+            "bookmark2=http://frogfind.com/ FrogFind",
+            "bookmark3=http://info.cern.ch/ The First Web Site",
+            "bookmark4=gopher://gopher.floodgap.com/ Floodgap Gopher",
+            "bookmark5=ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
+            "bookmark6=finger://graph.no/oslo Weather by Finger",
+            "bookmark7=dict://dict.org/d:internet Dictionary",
+            "bookmark8=time://time.nist.gov/ Correct Time",
+            "bookmark9=", "bookmark10=", NULL };
+        static const char *const v214_all_want[] = { first21[0], first21[1], first21[2], first21[3], first21[4],
+            first21[5], first21[6], first21[7], "", "" };
+        /* the 2.1 builds still called 2.0.1 saved their own starting seven, and those stay */
         static const char *const dev201[] = { "font_fixed=Courier",
             "user_agent=Mozilla/1.22 (compatible; Mill/2.0.1; Macintosh; 68K)",
             "bookmark1=http://welcome.1in1e6.com/ Welcome to the Internet",
@@ -175,63 +227,71 @@ int main(void)
             "bookmark6=ftp://ftp.jussieu.fr/pub/mac/info-mac/ Info-Mac Archive",
             "bookmark7=time://time.nist.gov/ Correct Time",
             "bookmark8=", "bookmark9=", "bookmark10=", NULL };
-        static const char *const want21[] = { first[0], first[1], first[2], first[3], first[4], first[5], first[6], first[7], "", "" };
-        /* the user's own: one added in 8, Floodgap emptied, CERN retitled, textfiles kept */
-        static const char *const changed[] = {
-            "bookmark1=http://welcome.1in1e6.com/ Welcome to the Internet",
-            "bookmark2=http://frogfind.com/ FrogFind",
-            "bookmark3=http://info.cern.ch/ CERN",
-            "bookmark4=http://www.textfiles.com/ textfiles.com",
-            "bookmark5=",
-            "bookmark6=ftp://ftp.jussieu.fr/pub/mac/info-mac/ Info-Mac Archive",
-            "bookmark7=time://time.nist.gov/ Correct Time",
-            "bookmark8=http://example.com/ Mine", "bookmark9=", "bookmark10=", NULL };
-        static const char *const changed_want[] = {
+        static const char *const dev201_want[] = {
             "http://welcome.1in1e6.com/ Welcome to the Internet", "http://frogfind.com/ FrogFind",
-            "http://info.cern.ch/ CERN", "http://www.textfiles.com/ textfiles.com", "",
-            "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive", "time://time.nist.gov/ Correct Time",
-            "http://example.com/ Mine", "", "" };
-        /* jussieu's moved, but FUNET's is already in another slot: kept as it is */
-        static const char *const both[] = {
-            "bookmark1=ftp://ftp.jussieu.fr/pub/mac/info-mac/ Info-Mac Archive",
-            "bookmark2=ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac at FUNET", NULL };
-        static const char *const both_want[] = {
-            "ftp://ftp.jussieu.fr/pub/mac/info-mac/ Info-Mac Archive",
-            "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac at FUNET", "", "", "", "", "", "", "", "" };
-        /* released 2.0.1 and earlier: all ten empty, or none saved */
+            "http://info.cern.ch/ The First Web Site", "http://www.textfiles.com/ textfiles.com",
+            "gopher://gopher.floodgap.com/ Floodgap Gopher", "ftp://ftp.jussieu.fr/pub/mac/info-mac/ Info-Mac Archive",
+            "time://time.nist.gov/ Correct Time", "", "", "" };
+        /* released 2.0.1, which had no starting bookmarks, with the user's own in 1 and 9 */
+        static const char *const own20[] = { "bookmark1=http://example.com/ Mine",
+            "bookmark9=gopher://gopher.floodgap.com/ Gopher", NULL };
+        static const char *const own20_want[] = { "http://example.com/ Mine", "", "", "", "", "", "", "",
+            "gopher://gopher.floodgap.com/ Gopher", "" };
+        /* released 2.0.1 saved all ten empty from its Settings page, and they stay empty */
         static const char *const empty[] = { "bookmark1=", "bookmark2=", "bookmark3=", "bookmark4=", "bookmark5=",
             "bookmark6=", "bookmark7=", "bookmark8=", "bookmark9=", "bookmark10=", NULL };
-        /* released 2.0.1 with the user's own in 1 and 9, one a starting address */
-        static const char *const own20[] = { "bookmark1=http://example.com/ Mine",
-            "bookmark9=gopher://gopher.floodgap.com/ Gopher", "bookmark10=", NULL };
-        static const char *const own20_want[] = { "http://example.com/ Mine", first[1], first[2], "",
-            first[4], first[5], first[6], first[7], "gopher://gopher.floodgap.com/ Gopher", "" };
-        /* 2.1's own: nothing changes, even 2.0.1's seven */
-        static const char *const v21_old[] = { "version=2.1",
-            "bookmark4=http://www.textfiles.com/ textfiles.com",
-            "bookmark6=ftp://ftp.jussieu.fr/pub/mac/info-mac/ Info-Mac Archive", "bookmark8=", NULL };
-        static const char *const v21_old_want[] = { "", "", "", "http://www.textfiles.com/ textfiles.com", "",
-            "ftp://ftp.jussieu.fr/pub/mac/info-mac/ Info-Mac Archive", "", "", "", "" };
-        static const char *const none10[] = { "", "", "", "", "", "", "", "", "", "" };
+        static const char *const v30[] = { "version=3.0d1", "bookmark2=http://example.com/ Mine", NULL };
 
+        /* a new Mill shows its nine, and slot 10 is empty */
+        load(none);
+        CHECK(!bookmarks_saved(&io));
+        CHECK(shown(first30, 9, want30));
+        CHECK(!strcmp(bookmark_get(&io, first30, 9, -1), "") && !strcmp(bookmark_get(&io, first30, 9, 10), ""));
+        /* saving one saves all ten as they were shown */
+        bookmark_save(&io, first30, 9, 3, "http://example.com/ Mine");
+        CHECK(bookmarks_saved(&io));
+        CHECK(slots(mine30));
+        /* a later change to the starting bookmarks doesn't touch the saved list */
+        CHECK(shown(later, 10, mine30));
+        bookmark_save(&io, later, 10, 9, "http://example.net/ Ten");
+        CHECK(!strcmp(get("bookmark3", ""), first30[2]) && !strcmp(get("bookmark10", ""), "http://example.net/ Ten"));
+        /* an emptied slot stays empty */
+        load(none);
+        bookmark_save(&io, first30, 9, 0, "");
+        CHECK(!strcmp(bookmark_get(&io, first30, 9, 0), ""));
+        CHECK(!strcmp(bookmark_get(&io, first30, 9, 1), first30[1]));
+        /* a slot missing from a saved list shows empty, not a starting bookmark */
+        load(own20);
+        CHECK(shown(first30, 9, own20_want));
+
+        /* 2.1.4's settings with some slots saved look as 2.1.4 showed them */
+        upgrade(v214, 1);
+        CHECK(slots(v214_want));
+        CHECK(shown(first30, 9, v214_want));
+        upgrade(v214_all, 1);
+        CHECK(slots(v214_all_want));
+        /* 2.x settings without bookmarks get the new list */
+        upgrade(v214_agent, 1);
+        CHECK(!bookmarks_saved(&io));
+        CHECK(shown(first30, 9, want30));
+        upgrade(v21_unset, 1);
+        CHECK(!bookmarks_saved(&io));
+        upgrade(v20_none, 1);
+        CHECK(!bookmarks_saved(&io));
+        CHECK(shown(first30, 9, want30));
+        /* settings from before 2.1 stay as they are */
         upgrade(dev201, 1);
-        CHECK(slots(want21));
+        CHECK(slots(dev201_want));
         CHECK(is("user_agent", AGENT));
         CHECK(is("font_fixed", "Mill Mono"));
-        upgrade(changed, 1);
-        CHECK(slots(changed_want));
-        upgrade(both, 1);
-        CHECK(slots(both_want));
-        upgrade(empty, 1);
-        CHECK(slots(want21));
-        upgrade(v20_none, 1);
-        CHECK(slots(want21));
         upgrade(own20, 1);
-        CHECK(slots(own20_want));
-        upgrade(v21_old, 1);
-        CHECK(slots(v21_old_want));
-        upgrade(v21_unset, 1);
-        CHECK(slots(none10));
+        CHECK(shown(first30, 9, own20_want));
+        CHECK(is("bookmark2", NULL));
+        upgrade(empty, 1);
+        CHECK(slots(blank10));
+        /* a 3.0 build's settings aren't filled in */
+        upgrade(v30, 1);
+        CHECK(is("bookmark1", NULL));
     }
 
     if (failures) { printf("%d failures\n", failures); return 1; }
