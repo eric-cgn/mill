@@ -39,45 +39,54 @@ static void fore(long v)
     fore_now = v;
 }
 
-void color_page(const PageColors *pc)
+static void color_page(const Layout *L)
 {
     RGBColor c;
-    rgb_of(pc->bg ? pc->rgb[pc->bg] : 0xFFFFFFL, &c);
+    rgb_of(L->col.bg ? L->col.rgb[L->col.bg] : 0xFFFFFFL, &c);
     RGBBackColor(&c);
     fore_now = NO_COLOR;
 }
 
-static const PageColors *back_page;  /* set: a control left the background white */
-
-void color_run(const PageColors *pc, const Run *r, long k)
-{
-    unsigned char i = pc->runs[k];
-    short link = r->link;
-    if (r->kind == RUN_CONTROL) { color_plain(); back_page = pc; return; }
-    if (back_page) { color_page(pc); back_page = NULL; }
-    back_run = pc->backs[k] ? pc->rgb[pc->backs[k]] : pc->bg ? pc->rgb[pc->bg] : 0xFFFFFFL;
-    if (i) fore(pc->rgb[i]);
-    else if (!link) fore(pc->text ? pc->rgb[pc->text] : 0L);
-    else if (pc->seen && pc->seen[link - 1]) fore(pc->vlink ? pc->rgb[pc->vlink] : VLINK_COLOR);
-    else fore(pc->link ? pc->rgb[pc->link] : LINK_COLOR);
-}
-
-Boolean color_box(const PageColors *pc, long i)
-{
-    unsigned char k = pc->boxes[i];
-    if (!k) return false;
-    fore(pc->rgb[k]);
-    return true;
-}
-
-void color_plain(void)
+static void color_done(void)
 {
     ForeColor(blackColor);
     BackColor(whiteColor);
     fore_now = NO_COLOR;
 }
 
-void color_font(MillFontParams *p)
+static Boolean back_white;     /* a form control left the background white */
+
+/* A form control is drawn black on white, and the next run gets the page's background back */
+static Boolean color_run(const Layout *L, long k)
+{
+    const PageColors *pc = &L->col;
+    const Run *r = &L->runs[k];
+    if (r->kind == RUN_CONTROL) { color_done(); back_white = true; return false; }
+    if (back_white) { color_page(L); back_white = false; }
+    back_run = r->back ? pc->rgb[r->back] : pc->bg ? pc->rgb[pc->bg] : 0xFFFFFFL;
+    if (r->color) fore(pc->rgb[r->color]);
+    else if (!r->link) fore(pc->text ? pc->rgb[pc->text] : 0L);
+    else if (pc->seen && pc->seen[r->link - 1]) fore(pc->vlink ? pc->rgb[pc->vlink] : VLINK_COLOR);
+    else fore(pc->link ? pc->rgb[pc->link] : LINK_COLOR);
+    return false;
+}
+
+/* A cell's BGCOLOR; without one, what the fill is at 1 bit */
+static void color_fill(const Layout *L, long i, const Rect *r)
+{
+    const Box *b = &L->boxes[i];
+    if (b->color || b->thick == 0) {
+        fore(b->color ? L->col.rgb[b->color] : 0L);
+        PaintRect(r);
+    } else if (b->thick == -1) EraseRect(r);
+}
+
+static void color_frames(void)
+{
+    fore(0L);
+}
+
+static void color_font(MillFontParams *p)
 {
     p->mode = srcOr;
     GetForeColor(&p->color);
@@ -85,12 +94,8 @@ void color_font(MillFontParams *p)
     p->depth = screen_depth;
 }
 
-void color_black(void)
-{
-    fore(0L);
-}
-
-void color_links(Layout *L, const char *page, char *const *history, short n)
+/* A visited link is one in the window's history */
+static void color_links(Layout *L, const char *page, char *const *history, short n)
 {
     char url[300];
     long i;
@@ -101,6 +106,8 @@ void color_links(Layout *L, const char *page, char *const *history, short n)
         if (!url_resolve(page, L->links[i], url, sizeof url))
             for (h = 0; h < n && !L->col.seen[i]; h++) L->col.seen[i] = !strcmp(history[h], url);
 }
+
+static Paint color_paint;
 
 WindowPtr color_window(const Rect *r, WindowPtr behind)
 {
@@ -528,6 +535,14 @@ void color_init(void)
     stage.dispose = dispose;
     stage.icon = icon;
     stage.bitmap = bitmap;
+    color_paint.links = color_links;
+    color_paint.page = color_page;
+    color_paint.fill = color_fill;
+    color_paint.frames = color_frames;
+    color_paint.run = color_run;
+    color_paint.font = color_font;
+    color_paint.done = color_done;
+    painter = &color_paint;
     color_on = true;
     smooth_init();
 }

@@ -14,7 +14,7 @@ exec docker run --rm --platform linux/amd64 -v "$PWD":/src -w /src \
     -Dmalloc=t_malloc -Dcalloc=t_calloc -Drealloc=t_realloc \
     tests/test_core.c src/core/*.c src/third_party/tjpgd/tjpgd.c && /tmp/t && cp /tmp/out-*.pbm tests/out/ &&
   gcc -std=c99 -Wall -Wextra -Werror -Wno-pointer-sign -fsanitize=address,undefined -g -o /tmp/tl \
-    tests/test_layout.c src/core/layout.c src/core/colors.c src/core/html.c src/core/charset.c && /tmp/tl &&
+    tests/test_layout.c src/core/layout.c src/core/html.c src/core/charset.c && /tmp/tl &&
   gcc -std=c99 -Wall -Wextra -Werror -Wno-pointer-sign -fsanitize=address,undefined -g -o /tmp/th \
     tests/test_http.c src/core/http11.c src/core/range.c && /tmp/th &&
   gcc -std=c99 -Wall -Wextra -Werror -Wno-pointer-sign -fsanitize=address,undefined -g -o /tmp/tmig \

@@ -1,7 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "colors.h"
 #include "layout.h"
 
 #define MARGIN 8
@@ -31,11 +30,11 @@ enum { LAYOUT, MEASURE_MIN, MEASURE_MAX };
 typedef struct {
     short font, size_index;
     unsigned char face;
-    unsigned char color;    /* FONT COLOR, an index into Layout.col (0: the page's text or link color) */
+    unsigned char color;    /* FONT COLOR, an index into the page's colors (0: its text or link color) */
     short link;
     char pre, align, hidden;
     char dark;              /* on a dark background: text goes white */
-    unsigned char back;     /* the BGCOLOR of the cell it's in, an index into Layout.col (0: the page's) */
+    unsigned char back;     /* the BGCOLOR of the cell it's in, an index into the page's colors (0: the page's) */
 } Ctx;
 
 /* A table measured for an enclosing table: its narrowest and widest, and each cell's (two
@@ -223,14 +222,12 @@ short layout_shift(short size, unsigned char face)
 
 static Run *add_run(State *S, const Ctx *c)
 {
-    Layout *L = S->L;
     Run *r;
-    if (grow((void **)&L->runs, &L->cap_runs, L->nruns + 1, sizeof(Run)) ||
-        (L->col.rgb && (colors_keep(&L->col.runs, &L->col.cap_runs, L->cap_runs) ||
-                        colors_keep(&L->col.backs, &L->col.cap_backs, L->cap_runs)))) { S->oom = 1; return NULL; }
-    if (L->col.rgb) { L->col.runs[L->nruns] = c->color; L->col.backs[L->nruns] = c->back; }
-    r = &L->runs[L->nruns++];
+    if (grow((void **)&S->L->runs, &S->L->cap_runs, S->L->nruns + 1, sizeof(Run))) { S->oom = 1; return NULL; }
+    r = &S->L->runs[S->L->nruns++];
     memset(r, 0, sizeof *r);
+    r->color = c->color;
+    r->back = c->back;
     return r;
 }
 
@@ -245,13 +242,10 @@ static long add_gen(State *S, const char *s, long len)
 
 static void add_box(State *S, long y, short x, short w, short h, short thick, unsigned char color)
 {
-    Layout *L = S->L;
     Box *b;
-    if (grow((void **)&L->boxes, &L->cap_boxes, L->nboxes + 1, sizeof(Box)) ||
-        (L->col.rgb && colors_keep(&L->col.boxes, &L->col.cap_boxes, L->cap_boxes))) { S->oom = 1; return; }
-    if (L->col.rgb) L->col.boxes[L->nboxes] = color;
-    b = &L->boxes[L->nboxes++];
-    b->y = y; b->x = x; b->w = w; b->h = h; b->thick = thick;
+    if (grow((void **)&S->L->boxes, &S->L->cap_boxes, S->L->nboxes + 1, sizeof(Box))) { S->oom = 1; return; }
+    b = &S->L->boxes[S->L->nboxes++];
+    b->y = y; b->x = x; b->w = w; b->h = h; b->thick = (signed char)thick; b->color = color;
 }
 
 static void reach(State *S)
@@ -485,7 +479,7 @@ __attribute__((optimize("O2"))) static void add_word(State *S, const Ctx *c, con
     if (S->L->nruns > S->line_first && !S->fresh) {
         Run *p = &S->L->runs[S->L->nruns - 1];
         if (p->kind == RUN_TEXT && p->font == s.font && p->size == s.size && p->face == s.face && p->link == c->link &&
-            (!S->L->col.rgb || S->L->col.runs[S->L->nruns - 1] == c->color) &&
+            p->color == c->color &&
             ((sp && p->text + p->len + 1 == text && S->d->text[p->text + p->len] == ' ') || (!sp && p->text + p->len == text)) &&
             p->len + len + 1 < 30000) {
             p->len = (short)(text + len - p->text);
@@ -894,7 +888,7 @@ typedef struct {
     short minh;                  /* HEIGHT in pixels (HTML 3.2 has it on a cell): its row is at least this tall */
     long lines, boxes, anchors;  /* where its content starts in the Layout's arrays */
     char dark, fill;             /* text white; and a fill: 0 none, 1 black, -1 white */
-    unsigned char color;         /* its BGCOLOR, an index into Layout.col (0: none, or none kept) */
+    unsigned char color;         /* its BGCOLOR, an index into the page's colors (0: none) */
 } Cell;
 
 typedef struct {
@@ -950,8 +944,9 @@ static void collect(State *S, Grid *g, long parent)
     }
 }
 
-/* (colors.h) */
-long layout_color(const char *v)
+/* A color ("#rrggbb", "rrggbb", or one of HTML's sixteen names) as 0xRRGGBB, or -1 for none
+   or unknown */
+static long layout_color(const char *v)
 {
     static const struct { const char *name; long rgb; } NAMES[] = {
         { "black", 0x000000 }, { "silver", 0xC0C0C0 }, { "gray", 0x808080 }, { "white", 0xFFFFFF },
@@ -982,8 +977,19 @@ static int dark_color(const char *v)
     return ((rgb >> 16 & 255) * 299 + (rgb >> 8 & 255) * 587 + (rgb & 255) * 114) / 1000 < 128;
 }
 
-/* A color's index in the page's colors, 0 if they aren't kept */
-#define COLOR_OF(S, v) ((S)->L->col.rgb ? colors_index(&(S)->L->col, (v)) : 0)
+/* A color's index in the page's colors (layout.h, PageColors), added if it's new: 0 for none,
+   for one Mill doesn't know, and past the 255th */
+static unsigned char color_index(State *S, const char *v)
+{
+    PageColors *pc = &S->L->col;
+    long rgb = layout_color(v), i;
+    if (rgb < 0) return 0;
+    for (i = 1; i < pc->n; i++) if (pc->rgb[i] == rgb) return (unsigned char)i;
+    if (pc->n >= 256 || grow((void **)&pc->rgb, &pc->cap, pc->n ? pc->n + 1 : 2, sizeof(long))) return 0;
+    if (!pc->n) pc->n = 1;
+    pc->rgb[pc->n] = rgb;
+    return (unsigned char)pc->n++;
+}
 
 static Ctx cell_ctx(const Node *cn, Ctx c)
 {
@@ -1220,12 +1226,12 @@ static void table(State *S, long node, Ctx c)
     {
         const char *tv = html_attr(d, &d->nodes[node], "bgcolor");
         int td = dark_color(tv);
-        unsigned char tc = COLOR_OF(S, tv);
+        unsigned char tc = color_index(S, tv);
         for (i = 0; i < g->ncells; i++) {
             Cell *cl = &g->cells[i];
             const char *cv = cell_attr(d, cl, "bgcolor");
             int dk = dark_color(cv);
-            cl->color = dk < 0 ? tc : COLOR_OF(S, cv);
+            cl->color = dk < 0 ? tc : color_index(S, cv);
             if (dk < 0) dk = td;
             cl->dark = dk < 0 ? c.dark : (char)dk;
             cl->fill = dk < 0 ? 0 : dk ? 1 : c.dark ? -1 : 0;
@@ -1283,10 +1289,11 @@ static void table(State *S, long node, Ctx c)
     /* fills and borders after the shifting, so they stay where they're put */
     for (i = 0; i < g->ncells; i++) {
         Cell *cl = &g->cells[i];
-        /* in color, every cell with a BGCOLOR is filled with it */
+        /* every cell with a BGCOLOR is filled with it in color; at 1 bit, only a dark one,
+           or a light one inside a dark one */
         if (cl->fill || cl->color)
             add_box(S, ry[cl->row], g->cx[cl->col], g->cx[cl->col + cl->cspan] - spacing - g->cx[cl->col],
-                    (short)(ry[cl->row + cl->rspan] - spacing - ry[cl->row]), cl->fill > 0 ? 0 : -1, cl->color);
+                    (short)(ry[cl->row + cl->rspan] - spacing - ry[cl->row]), cl->fill > 0 ? 0 : cl->fill < 0 ? -1 : -2, cl->color);
     }
     for (i = 0; border && i < g->ncells; i++) {
         Cell *cl = &g->cells[i];
@@ -1365,8 +1372,8 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
             }
             c.font = sh->faces[i].font;
         }
-        if (S->L->col.rgb && (v = html_attr(d, n, "color"))) {
-            unsigned char k = colors_index(&S->L->col, v);
+        if ((v = html_attr(d, n, "color"))) {
+            unsigned char k = color_index(S, v);
             if (k) c.color = k;
         }
         break;
@@ -1602,7 +1609,11 @@ int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
     c.font = FONT_PROP;
     c.size_index = 3;
     L->width = width;
-    if (m->colors) colors_begin(&L->col, d);   /* without the memory, none are kept */
+    /* BODY's colors, on the page's root (html.c) */
+    L->col.text = color_index(&S, html_attr(d, &d->nodes[0], "text"));
+    L->col.bg = color_index(&S, html_attr(d, &d->nodes[0], "bgcolor"));
+    L->col.link = color_index(&S, html_attr(d, &d->nodes[0], "link"));
+    L->col.vlink = color_index(&S, html_attr(d, &d->nodes[0], "vlink"));
     sh.words = calloc(WORDS, sizeof(Word));
     walk(&S, 0, c);
     finish_line(&S, 0, &c);
@@ -1620,7 +1631,7 @@ int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
     fit((void **)&L->links, &L->cap_links, L->nlinks, sizeof(char *));
     fit((void **)&L->anchors, &L->cap_anchors, L->nanchors, sizeof(Anchor));
     fit((void **)&L->boxes, &L->cap_boxes, L->nboxes, sizeof(Box));
-    if (L->col.rgb) colors_fit(&L->col, L->nruns, L->nboxes);
+    fit((void **)&L->col.rgb, &L->col.cap, L->col.n, sizeof(long));
     return sh.stopped ? -2 : S.oom ? -1 : 0;
 }
 
@@ -1630,7 +1641,7 @@ void layout_free(Layout *L)
     for (i = 0; i < L->nlinks; i++) free(L->links[i]);
     for (i = 0; i < L->nanchors; i++) free(L->anchors[i].name);
     free(L->lines); free(L->runs); free(L->gen); free(L->links); free(L->anchors); free(L->boxes);
-    if (L->col.rgb) colors_free(&L->col);
+    free(L->col.rgb); free(L->col.seen);
     memset(L, 0, sizeof *L);
 }
 

@@ -46,9 +46,6 @@ typedef struct {
        whole number of pixels, as in a font at a size it has a strike of), so a run that grows
        by a word needn't be measured again whole; 0 if not (a scaled font). May be NULL: never. */
     int (*adds_up)(void *ctx, const MStyle *s);
-    /* 1 to keep the page's colors (Layout.col), on a Mac that draws in color; 0 leaves
-       them out, and the layout is as it always was */
-    char colors;
 } Metrics;
 
 enum { RUN_TEXT, RUN_GEN, RUN_RULE, RUN_IMAGE, RUN_CONTROL, RUN_MARK };
@@ -58,7 +55,10 @@ enum { RUN_TEXT, RUN_GEN, RUN_RULE, RUN_IMAGE, RUN_CONTROL, RUN_MARK };
 enum { MARK_DISC, MARK_CIRCLE, MARK_SQUARE };
 
 /* RUN_IMAGE and RUN_CONTROL: text is the IMG (or INPUT, SELECT, TEXTAREA) node, size its
-   height, font its height above the baseline, and face an image's border width */
+   height, font its height above the baseline, and face an image's border width.
+   color is the run's FONT COLOR, an index into Layout.col, or 0 for the page's text color,
+   or for a link the link color. back is the BGCOLOR of the table cell it's in, or 0 for
+   the page's. */
 typedef struct {
     long text;          /* offset into Doc.text (RUN_TEXT) or Layout.gen (RUN_GEN) */
     short len;
@@ -66,6 +66,7 @@ typedef struct {
     short font, size;
     unsigned char face, kind;
     short link;         /* 1-based index into Layout.links, 0 for none */
+    unsigned char color, back;
 } Run;
 
 typedef struct {
@@ -74,24 +75,21 @@ typedef struct {
     long first, count;  /* runs */
 } MLine;
 
-/* A frame: table and cell borders. thick 0 is a black fill (a dark BGCOLOR), and -1 a
-   white one (a light cell inside a dark one); a fill comes after the fills inside it, so
-   fills are drawn last to first, before any frames. */
-typedef struct { long y; short x, w, h, thick; } Box;
+/* A frame or a fill: table and cell borders, and cells' BGCOLORs. A frame's thick is its
+   width. A fill's color is its BGCOLOR, an index into Layout.col, and thick says what it is
+   at 1 bit: 0 black (a dark BGCOLOR), -1 white (a light cell inside a dark one), -2 none.
+   A fill comes after the fills inside it, so fills are drawn last to first, before any
+   frames. */
+typedef struct { long y; short x, w, h; signed char thick; unsigned char color; } Box;
 
 typedef struct { char *name; long y; } Anchor;
 
-/* The page's colors, kept only when Metrics.colors asks. rgb holds them as 0xRRGGBB from
-   index 1 (0 is none, and there are at most 255). runs and boxes are parallel to the
-   Layout's, the index of each one's color. A run's is its FONT COLOR, or 0 for the page's
-   text color, or for a link the link color. A box's is a cell's BGCOLOR, or 0 for what its
-   thick says. backs is parallel to runs too: the BGCOLOR of the cell each run is in, or 0
-   for the page's. text, bg, link, and vlink are BODY's TEXT, BGCOLOR, LINK, and VLINK. */
+/* The page's colors, which runs and boxes give by index. rgb holds them as 0xRRGGBB from
+   index 1, n - 1 of them: 0 is none, and there are at most 255. text, bg, link, and vlink
+   are BODY's TEXT, BGCOLOR, LINK, and VLINK. */
 typedef struct {
     long *rgb;
-    short n;
-    unsigned char *runs, *boxes, *backs;
-    long cap_runs, cap_boxes, cap_backs;
+    long n, cap;
     unsigned char text, bg, link, vlink;
     unsigned char *seen;    /* for each link, nonzero if it's been visited: the platform's to fill in */
 } PageColors;
@@ -103,7 +101,7 @@ typedef struct {
     char **links; long nlinks, cap_links;
     Anchor *anchors; long nanchors, cap_anchors;
     Box *boxes; long nboxes, cap_boxes;
-    PageColors col;                         /* rgb NULL: none kept */
+    PageColors col;
     long height;
     short width, tallest;                   /* tallest line, for finding the lines near a y */
 } Layout;

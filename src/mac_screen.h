@@ -1,11 +1,13 @@
-/* How Mill draws: its image stage, which makes and draws images. It's Mill's own black and
-   white one, as on a Plus, unless Mill decides at launch to draw in color. Then color_init
-   (mac_color.c) points it at the color stage. mac_color.c is a segment of its own, which a
-   Mac drawing in black and white never loads. */
+/* How Mill draws: its image stage, which makes and draws images, and its paint, which colors
+   the page as draw_page draws it. Both are Mill's own black and white, as on a Plus, unless
+   Mill decides at launch to draw in color. Then color_init (mac_color.c) points them at
+   color's. mac_color.c is a segment of its own, which a Mac drawing in black and white
+   never loads. */
 #ifndef MILL_SCREEN_H
 #define MILL_SCREEN_H
 
 #include "core/image.h"
+#include "core/layout.h"
 #include "MillPlugIn.h"
 
 /* An icon for the image stage: the icons at id in the open resource files (the System
@@ -39,6 +41,29 @@ typedef struct {
 } ImageStage;
 
 extern ImageStage stage;
+
+/* The paint: the colors of what draw_page draws. Mill's own draws in black and white,
+   with white text on a dark table cell. */
+typedef struct Paint {
+    /* Once a page is laid out: which of its links have been visited, from the window's
+       history (n entries, each starting with its address) */
+    void (*links)(Layout *L, const char *page, char *const *history, short n);
+    /* The page is about to be drawn: its background, which EraseRect fills */
+    void (*page)(const Layout *L);
+    /* Box i's fill (Box.thick 0 or less), at r in the window */
+    void (*fill)(const Layout *L, long i, const Rect *r);
+    /* The frames are next, in black */
+    void (*frames)(void);
+    /* Run k is next: its color. True if its text is white on a dark cell (srcBic). */
+    Boolean (*run)(const Layout *L, long k);
+    /* A run the font Plug-In draws: its colors, and the screen's depth (MillFontParams) */
+    void (*font)(MillFontParams *p);
+    /* The page is drawn: black on white again */
+    void (*done)(void);
+} Paint;
+
+extern const Paint *painter;
+extern const Paint mono_paint;      /* Mill's own (mac_main.c) */
 
 /* Mill's own 1-bit stage's drawing, which the color stage uses for a port that isn't in color */
 void mono_draw(const Image *b, const Rect *in);

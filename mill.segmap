@@ -30,7 +30,6 @@ SEGMENT Events
 *mac_events.c.obj
 SEGMENT Color
 *mac_color.c.obj
-*colors.c.obj
 SEGMENT Pixels
 *pixels.c.obj
 SEGMENT Mill

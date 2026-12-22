@@ -249,7 +249,6 @@ static void set_loading(Boolean on)
    STATUS_SECS after it last changed. */
 static Boolean page_limited;            /* draw_page: only page_limit */
 static Boolean plain_cells;             /* draw_page: dark cells white, with black text (printing) */
-static const PageColors *page_col;      /* draw_page: the page's colors, while it's drawn in color */
 static Rect page_limit;
 
 static void draw_page(short only);
@@ -787,9 +786,10 @@ static void use_face(const Face *f, const MStyle *s)
     text_style(f->font, f->size, s->face & FACE_QD);
 }
 
-/* A run in the font Plug-In's family: its width, or drawn (pen: the baseline's start), and
-   the width; -1 if the Plug-In can't (no memory), and QuickDraw measures or draws it */
-static long plug_run(const Face *f, const MStyle *s, const char *text, long len, short what, short h, short v)
+/* A run in the font Plug-In's family: its width, or drawn (pen: the baseline's start, in
+   mode), and the width; -1 if the Plug-In can't (no memory), and QuickDraw measures or
+   draws it */
+static long plug_run(const Face *f, const MStyle *s, const char *text, long len, short what, short h, short v, short mode)
 {
     MillFontParams p;
     memset(&p, 0, sizeof p);
@@ -801,8 +801,8 @@ static long plug_run(const Face *f, const MStyle *s, const char *text, long len,
     p.len = len;
     p.pen.h = h;
     p.pen.v = v;
-    p.mode = (s->face & FACE_INVERSE) && !plain_cells ? srcBic : srcOr;
-    if (page_col) color_font(&p);   /* in color: srcOr, the run's color, and the page's */
+    p.mode = mode;
+    if (what == millFontDraw) painter->font(&p);
     return plugin_font(&p) == noErr ? p.width : -1;
 }
 
@@ -813,7 +813,7 @@ static long qd_width(void *ctx, const MStyle *s, const char *text, long len)
     Boolean ol;
     Face f = face_of(s);
     (void)ctx;
-    if (f.plug && (pw = plug_run(&f, s, text, len, millFontWidth, 0, 0)) >= 0) return pw;
+    if (f.plug && (pw = plug_run(&f, s, text, len, millFontWidth, 0, 0, srcOr)) >= 0) return pw;
     was = font_enter(&f);
     use_face(&f, s);
     ol = outline_enter(&f);
@@ -1130,7 +1130,7 @@ static int qd_adds_up(void *ctx, const MStyle *s)
     return face_of(s).adds;
 }
 
-static Metrics qd_m = { qd_width, qd_metrics, qd_image_size, qd_control_size, NULL, NULL, qd_font_by_name, 0, 0, qd_adds_up, 0 };
+static Metrics qd_m = { qd_width, qd_metrics, qd_image_size, qd_control_size, NULL, NULL, qd_font_by_name, 0, 0, qd_adds_up };
 static short dist_zoom(void) { return qd_m.text_only || qd_m.zoom < 9 ? 9 : qd_m.zoom; }
 
 /* Where a control is in the window right now; false if it isn't laid out */
@@ -1496,6 +1496,32 @@ static void sel_invert(long a, long b)
     }
 }
 
+/* ------------------------------------------------------------ Mill's own paint */
+
+/* (mac_screen.h, Paint) Mill's own draws in black and white, as QuickDraw's port starts out:
+   a dark table cell is filled black, and the text in it is white unless it's printed */
+static void mono_links(Layout *L, const char *page, char *const *history, short n)
+{
+    (void)L; (void)page; (void)history; (void)n;
+}
+
+static void mono_page(const Layout *L) { (void)L; }
+
+static void mono_fill(const Layout *L, long i, const Rect *r)
+{
+    if (L->boxes[i].thick == 0) PaintRect(r);
+    else if (L->boxes[i].thick == -1) EraseRect(r);
+}
+
+static void mono_black(void) {}
+
+static Boolean mono_run(const Layout *L, long k) { return (L->runs[k].face & FACE_INVERSE) && !plain_cells; }
+
+static void mono_font(MillFontParams *p) { (void)p; }
+
+const Paint mono_paint = { mono_links, mono_page, mono_fill, mono_black, mono_run, mono_font, mono_black };
+const Paint *painter = &mono_paint;
+
 /* Draw the page's visible part; with only >= 0, just the runs showing that picture */
 static void draw_page(short only)
 {
@@ -1503,7 +1529,6 @@ static void draw_page(short only)
     RgnHandle save;
     Rect area = br->view_r, under;
     Boolean part = page_limited;
-    const PageColors *pc = br->have_page && br->lay.col.rgb ? &br->lay.col : NULL;
     if (page_limited) SectRect(&br->view_r, &page_limit, &area);
     if (only >= 0 && br->have_page && br->pics[only].bm.mask) {
         /* a picture the page shows through: the page under it is drawn again first,
@@ -1514,7 +1539,7 @@ static void draw_page(short only)
     }
     save = keep_clip();
     ClipRect(&area);
-    if (pc) color_page(page_col = pc);   /* the page's background, which EraseRect fills */
+    painter->page(&br->lay);  /* the page's background, which EraseRect fills */
     if (only < 0) { EraseRect(&area); if (!part) br->focus_shown = false; }
     if (br->have_page) {
         /* fills first, last to first so outer cells go under inner ones; then frames */
@@ -1524,10 +1549,9 @@ static void draw_page(short only)
             if (b->thick > 0 || plain_cells || b->y + b->h <= top || b->y >= bottom) continue;
             SetRect(&r, PAGE_LEFT + b->x, br->view_r.top + (short)(b->y - br->scroll_y),
                     PAGE_LEFT + b->x + b->w, br->view_r.top + (short)(b->y - br->scroll_y) + b->h);
-            if ((pc && color_box(pc, i)) || b->thick == 0) PaintRect(&r);
-            else EraseRect(&r);
+            painter->fill(&br->lay, i, &r);
         }
-        if (pc) color_black();
+        painter->frames();
         for (i = 0; i < br->lay.nboxes && only < 0; i++) {
             const Box *b = &br->lay.boxes[i];
             Rect r;
@@ -1545,7 +1569,7 @@ static void draw_page(short only)
             if (ln->y + ln->height <= top) continue;
             for (k = ln->first; k < ln->first + ln->count; k++) {
                 const Run *r = &br->lay.runs[k];
-                if (pc) color_run(pc, r, k);
+                Boolean white = painter->run(&br->lay, k);
                 if (only >= 0) {
                     if (r->kind == RUN_IMAGE && br->pic_of && br->pic_of[r->text] == only + 1) draw_picture(r, base - r->font);
                     continue;
@@ -1572,11 +1596,10 @@ static void draw_page(short only)
                     f = face_of(&rs);
                     use_face(&f, &rs);
                     short up = layout_shift(r->size, r->face);
-                    Boolean white = (r->face & FACE_INVERSE) && !plain_cells && !pc;
                     if (white) TextMode(srcBic);  /* white, on a dark cell */
                     MoveTo(PAGE_LEFT + r->x, base - up);
                     if (f.plug && (pw = plug_run(&f, &rs, r->kind == RUN_GEN ? br->lay.gen + r->text : br->doc.text + r->text,
-                                                 r->len, millFontDraw, PAGE_LEFT + r->x, base - up)) >= 0) {
+                                                 r->len, millFontDraw, PAGE_LEFT + r->x, base - up, white ? srcBic : srcOr)) >= 0) {
                         if (r->face & FACE_UNDERLINE) {         /* QuickDraw's place for it, a pixel under the baseline */
                             if (white) PenMode(patBic);
                             MoveTo(PAGE_LEFT + r->x, base - up + 1);
@@ -1603,8 +1626,7 @@ static void draw_page(short only)
         }
         if (only < 0 && br->focus < -1) sel_invert(br->sel_a, br->sel_b);
     }
-    if (pc) color_plain();
-    page_col = NULL;
+    painter->done();
     unclip(save);
     draw_status();  /* the message stays over the page */
 }
@@ -1729,7 +1751,7 @@ static int relayout(void)
     }
     qd_m.progress = NULL;
     br->have_page = true;
-    if (br->lay.col.rgb) color_links(&br->lay, br->page_url, br->history, br->hist_len);
+    painter->links(&br->lay, br->page_url, br->history, br->hist_len);
     for (i = 0; i < br->npics; i++) br->pics[i].unplaced = false;   /* each has its room now */
     /* the page's width: its widest run or frame, and the margin to its right */
     br->page_w = 0;
@@ -5074,6 +5096,7 @@ static void draw_fit(const char *t, short left, short right, short base)
 static void print_one(Layout *play, const long *starts, short n, short npages, const Rect *paper, short edge)
 {
     Layout lay = br->lay;
+    const Paint *was = painter;
     Rect view = br->view_r;
     long sy = br->scroll_y, sx = br->scroll_x;
     Boolean up = br->status_up;
@@ -5085,7 +5108,9 @@ static void print_one(Layout *play, const long *starts, short n, short npages, c
     br->scroll_x = 0;
     br->status_up = false;
     plain_cells = !print_backgrounds();
+    painter = &mono_paint;  /* printed in black and white */
     draw_page(-1);
+    painter = was;
     plain_cells = false;
     br->lay = lay;
     br->view_r = view;
@@ -5151,10 +5176,8 @@ static void print_page(void)
     SetPort(br->win);
     qd_m.progress = print_laying_out;
     qd_m.zoom = 0;          /* a sheet is at normal size */
-    qd_m.colors = 0;        /* and printed in black and white */
     err = layout_doc(&play, &br->doc, &qd_m, paper.right - paper.left);
     qd_m.zoom = zoom_step ? LADDER[zoom_step] : 0;
-    qd_m.colors = color_on;
     qd_m.progress = NULL;
     if (!err && !(starts = paginate(&play, paper.bottom - paper.top - 2 * edge, &npages))) err = -1;
     if (err) {
@@ -6084,7 +6107,6 @@ int mill_run(WindowPtr splash)
     net_idle = net_waiting;
     plugins_init();
     if (sys_color) color_init();
-    qd_m.colors = color_on;
     settings_migrate();
     fonts_choose();
     /* Connect at launch, when it's on (not without MacTCP: the first page says so).
