@@ -97,7 +97,6 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->methods.format = 0;
     me->methods.font = 0;
     me->methods.gzOut = 0;
-    me->methods.stage = 0;
     me->base.methods = &me->methods;
     me->protocol[kSmb] = *smb_protocol();
     info->name = SMB_NAME;

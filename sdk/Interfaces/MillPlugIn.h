@@ -13,11 +13,8 @@
    writes back a whole HTTP response, like a small web server or proxy.
 
    A format reads a kind of file as it arrives, a piece at a time, and gives Mill
-   a picture, HTML (elements), or a stream of other bytes (see Formats, below). It
+   an image, HTML (elements), or a stream of other bytes (see Formats, below). It
    has its own heading under Formats.
-
-   A Plug-In may also hold a picture stage, which makes and draws Mill's pictures
-   in place of Mill's own 1-bit stage (see Picture stages, below).
 
    Rules for every compiler (MPW and CodeWarrior):
    - No int in this interface: short is 16 bits, long is 32.
@@ -93,8 +90,7 @@ enum {
     millFormatEnd   = 6,    /* params: MillFormatParams */
     millFormatPull  = 7,    /* params: MillFormatParams */
     millFont        = 8,    /* params: MillFontParams */
-    millGzOut       = 9,    /* params: MillGzOutParams */
-    millStage       = 10    /* params: MillStageParams */
+    millGzOut       = 9     /* params: MillGzOutParams */
 };
 /* A selector a Plug-In doesn't know is answered with millUnknown, so later
    versions of Mill can add selectors without breaking older Plug-Ins. */
@@ -159,7 +155,7 @@ typedef struct MillProtocol {
    and its first bytes (up to 512; fewer only when that is all of it), and the
    format answers what Mill is to do with it (MillFormatParams.answer):
    - millShowNow: Data follows for each piece, from the start (the first bytes
-     again), then End. A picture, HTML, a stream, or a member's bytes.
+     again), then End. An image, HTML, a stream, or a member's bytes.
    - millBrowseNow: Mill shows the listing, or the member the address names.
      With pull set, the stream ends and Mill calls millFormatPull once; the format
      reads with ReadAt and Size (only when seekable). Without it, Data and End
@@ -168,7 +164,7 @@ typedef struct MillProtocol {
      directory is at its end, from a stream).
      Mill offers to save it, then to browse the saved copy; reason, if set, says
      why (Mill says why when the source can't seek).
-   - millSaveOnly: Mill saves it (Save As); an inline picture shows broken.
+   - millSaveOnly: Mill saves it (Save As); an inline image shows broken.
    End follows every Begin that returned noErr, whatever the answer.
    Format Plug-Ins are loaded for a run and unloaded when it ends.
    What a format writes during Begin is kept, and sent on once Mill has its answer
@@ -182,22 +178,22 @@ typedef struct MillProtocol {
    replaced which.
 
    What a format gives (MillFormat.gives, one or more):
-   - millGivesPicture: when it knows the picture's own size it calls PictureSize,
+   - millGivesPicture: when it knows the image's own size it calls PictureSize,
      and Mill answers with the size to draw at (both WIDTH and HEIGHT given: that;
      one: the other kept in proportion; neither: its own size; reduced to fit
-     Mill's picture memory). It then gives pixels at its own size with
+     Mill's image memory). It then gives pixels at its own size with
      PictureRect, in any order. Pixels say what they are: grays, or red, green,
-     and blue. Give grays for a picture that has only grays, and Mill's picture
-     stage makes them into what the screen shows: on a
-     black-and-white Mac it scales them as grays and dithers the whole when the
-     data ends. Mill keeps the picture only at the size it's drawn.
+     and blue. Give grays for an image that has only grays. On a black-and-white
+     screen Mill scales the pixels as grays and dithers the whole when the data
+     ends. On a color or gray screen it dithers each row to the standard 256
+     colors as it comes. Mill keeps the image only at the size it's drawn.
    - millGivesElements: HTML, written with Write as it goes. Begin may set outType
      to say its character set ("text/html; charset=macintosh"); Mill reads it so,
      where it would otherwise guess (a META tag, else UTF-8 if it is, else
      Latin-1). Mill shows it, but
      the original bytes stay the document (View Source, Save, Back, Reload), the
      HTML's relative addresses go by the original's, and it's never a page the
-     Plug-In made (PlugInPage). Where only a picture will do (IMG, BACKGROUND,
+     Plug-In made (PlugInPage). Where only an image will do (IMG, BACKGROUND,
      image maps), Mill asks for millGivesPicture only.
    - millGivesStream: other bytes, written with Write, whose type is
      MillFormatParams.outType, set by millFormatBegin. Mill passes them to the
@@ -365,8 +361,7 @@ typedef struct MillFontParams {
 
 /* Flags in MillInfo */
 enum {
-    millHasAbout = 1L << 0, /* serves plugin://NAME/about */
-    millHasStage = 1L << 1  /* holds a picture stage (see Picture stages) */
+    millHasAbout = 1L << 0  /* serves plugin://NAME/about */
 };
 
 /* What a Plug-In tells Mill about itself, filled in by millOpen. Mill copies
@@ -529,14 +524,14 @@ typedef struct MillHost {
        so no server can forge it. */
     pascal void (*PlugInPage)(MillReqRef r);
 
-    /* Formats (millGivesPicture): the picture's own size, and whether it's a
+    /* Formats (millGivesPicture): the image's own size, and whether it's a
        photo (its tones are stretched before dithering); the size Mill will draw
        it at comes back in *drawW, *drawH. memFullErr if there's no room. A format
        that can shrink as it decodes (JPEG) calls it again with the size it'll
        give pixels at; the drawn size stays. A format's run may also call Write,
        Status, Progress, and Busy, with its MillFormatRef as the MillReqRef. */
     pascal OSErr (*PictureSize)(MillFormatRef f, short w, short h, short photo, short *drawW, short *drawH);
-    /* Pixels at the picture's own size: rows of w pixels at x, y, of kind
+    /* Pixels at the image's own size: rows of w pixels at x, y, of kind
        millPixelsGray (a byte each, 0 black, 255 white) or millPixelsRGB (three
        bytes each, red, green, and blue). opaque, if not NULL, is 0 where the page
        shows through (give it from the first call on, or never); the pixel there
@@ -645,8 +640,8 @@ typedef struct MillGzOutParams {
 /* Mill's shared listing icons, for every Plug-In's pages:
    <IMG SRC="mill://icon/64" WIDTH=16 HEIGHT=16>. On System 7 and later Mill shows
    the System's own icon where it has one (a folder, a document, an application, a
-   disk), as the Finder does, and otherwise its own. They show even when pictures
-   are off. Mill's own are 'ics#' resources (a 16x16 picture and its mask), IDs 64 to
+   disk), as the Finder does, and otherwise its own. They show even when images
+   are off. Mill's own are 'ics#' resources (a 16x16 image and its mask), IDs 64 to
    79, and plugin://NAME/rsrc?type=ics%23&id=64 gives those. A Plug-In's own
    resources are 128 and up, and one of its own with the same type and ID is found
    first there. */
@@ -666,63 +661,6 @@ enum {
 
 /* What PictureRect's pixels are */
 enum { millPixelsGray = 0, millPixelsRGB = 1 };
-
-/* ---- Picture stages -------------------------------------------------------
-   A picture stage makes pictures from the pixels formats give, and draws them.
-   Mill's own draws in black and white: it keeps a gray for each pixel at the
-   size the picture is drawn, then dithers them into a bitmap. A Plug-In with
-   millHasStage in its MillInfo flags holds a stage of its own, for a color
-   screen. Mill uses it when it draws in color, which it decides once, at launch:
-   Color QuickDraw is there, the main screen shows 256 colors or more, and a
-   Plug-In with a stage is installed. Then Mill keeps that Plug-In open until it
-   quits, and every picture goes through it.
-
-   Mill holds each picture as a MillPicture. Its width and height are the size
-   it's drawn at, and Mill reads only those and whether mask is NULL (NULL: it
-   covers its whole box). The rest is the stage's own.
-
-   Each call is millStage with what set to one of these:
-   - millStageBegin: a picture to be drawn at w x h, from pixels at sw x sh. Set
-     canvas to what you keep while it's made. memFullErr if there's no room;
-     paramErr for a size you won't make.
-   - millStageSource: the pixels will come at sw x sh after all (a JPEG that
-     shrinks as it decodes).
-   - millStageRect: x, y, w, h, kind, pixels, and opaque, as PictureRect gives them.
-   - millStageFinish: the pixels are all in. Make picture from canvas (photo: as
-     PictureSize said). Mill still ends the canvas after.
-   - millStageEnd: free canvas, finished or not.
-   - millStageDraw: draw picture into bounds in the current port. The page under
-     it is already drawn.
-   - millStageFree: free what picture holds.
-   - millStageIcon: make picture from a Mac icon resource of type, len bytes at
-     pixels ('ics4', 'ics8', 'icl4', 'icl8', or 'cicn'). opaque, if not NULL, is
-     the 'ics#' or 'ICN#' of the same icon, whose mask it takes. paramErr for a
-     type it doesn't draw, and Mill uses the black-and-white icon then. */
-enum { millStageBegin = 0, millStageSource = 1, millStageRect = 2, millStageFinish = 3,
-       millStageEnd = 4, millStageDraw = 5, millStageFree = 6, millStageIcon = 7 };
-
-typedef struct MillPicture {
-    short width, height;    /* the size it's drawn at */
-    short rowBytes;         /* the stage's own, from here on */
-    void *bits;
-    void *mask;             /* NULL if it covers its whole box */
-} MillPicture;
-
-typedef struct MillStageParams {
-    short what;             /* millStageBegin... */
-    void *canvas;           /* Begin: out; then in, until End */
-    short w, h;             /* Begin: the size to draw at; Rect: the rows' size */
-    short sw, sh;           /* Begin, Source: the size the pixels come at */
-    short x, y;             /* Rect */
-    short kind;             /* Rect: millPixels... */
-    const unsigned char *pixels;    /* Rect, Icon */
-    const unsigned char *opaque;    /* Rect, Icon */
-    short photo;            /* Finish */
-    MillPicture *picture;   /* Finish: out; Draw, Free: in */
-    Rect bounds;            /* Draw */
-    OSType type;            /* Icon */
-    long len;               /* Icon */
-} MillStageParams;
 
 /* For ToMacRoman, and MillEntry.charset (millMacRoman and millCP437 there only) */
 enum { millGuess = 0, millMacRoman = 1, millLatin1 = 2, millUTF8 = 3, millCP437 = 4 };
@@ -814,7 +752,6 @@ typedef struct MillMethods {
     OSErr (*format)(MillPlugIn *self, short selector, MillFormatParams *f);
     OSErr (*font)(MillPlugIn *self, MillFontParams *f);    /* fonts; else NULL */
     OSErr (*gzOut)(MillPlugIn *self, MillGzOutParams *g);  /* with GzBegin; else NULL */
-    OSErr (*stage)(MillPlugIn *self, MillStageParams *s);  /* with millHasStage; else NULL */
 } MillMethods;
 
 struct MillPlugIn {

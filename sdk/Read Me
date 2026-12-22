@@ -18,8 +18,7 @@ Interface
   Mill 3.0 has interface 5. A Plug-In made for Mill 2.1 (interface 4)
   has to be built again with this kit. PictureRect now says whether its
   pixels are grays or red, green, and blue, and millFontDraw is given
-  the text's colors. MillPlugIn.h also describes picture stages, which
-  draw pictures in color.
+  the text's colors.
 
 Folders
   Interfaces    MillPlugIn.h: the interface, with notes on every call;

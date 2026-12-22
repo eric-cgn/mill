@@ -570,7 +570,6 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->methods.format = 0;
     me->methods.font = fonts_font;
     me->methods.gzOut = 0;
-    me->methods.stage = 0;
     me->base.methods = &me->methods;
     read_index(me, resFile);
     info->name = "web-fonts";
