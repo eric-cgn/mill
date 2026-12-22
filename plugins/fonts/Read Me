@@ -8,8 +8,8 @@ their MIfc. Web Fonts is never a Plug-In file of its own.
 MPlg 128 draws 1-bit letters from 18 point up. MPlg 129, Smooth Fonts, is the
 same code built with TT_SMOOTH. Mill loads it in place of MPlg 128 when it
 draws in color, so a black-and-white Mac never loads it. It draws from 14
-point up, or from the size the Smooth text setting gives, and the bitmaps
-stay below that.
+point up, and the bitmaps stay below that, since smooth letters without
+hints are blurry at smaller sizes.
 
 A letter is drawn the first time a page needs it at a size, and kept: up to
 24K of letters in all, or 64K in Smooth Fonts, in purgeable handles that are

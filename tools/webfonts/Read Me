@@ -17,7 +17,7 @@ Web Fonts
   Mill Serif and Mill Mono are Web Fonts' alone, on every System, with TrueType or without: the
   bitmaps at 9, 10, 12, and 14 point, the outlines from 18 to 72 point, and the nearest of those
   for any other size (16 point is drawn at 14). In color, the outlines have smooth edges and
-  start at 14 point, or at the size the Smooth text setting gives. Times, Courier, or any font chosen by name or
+  start at 14 point. Times, Courier, or any font chosen by name or
   named by a page's FACE is the System's alone. Lines in Mill Serif and Mill Mono are as tall as
   their own bitmaps or outlines make them, the same on every System.
 

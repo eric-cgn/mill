@@ -310,8 +310,7 @@ typedef struct MillEntry {
 
    The file may hold a second Plug-In, 'MPlg' 129, that Mill loads in place of the first
    when it draws in color. Web Fonts' Smooth Fonts is one, and it smooths the letters'
-   edges. Mill asks only 'MPlg' 128 for the families. It has 'MPlg' 129 draw them from the
-   size the Smooth text setting gives (General, on the Settings page) up to maxSize.
+   edges from 14 point up.
 
    Mill picks what draws each run of text, a size and a style at a time. In a font
    file's family (Mill Serif, Mill Mono): the Plug-In from minSize to maxSize, in every

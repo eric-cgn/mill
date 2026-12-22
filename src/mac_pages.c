@@ -662,8 +662,7 @@ static void plugins_page(Out *o)
         out_s(o, ".");
         if (font_plug.res == pack_files[i].ref && font_plug.status == PLUG_READY) {
             char from[40];
-            snprintf(from, sizeof from, font_plug.code_id == 129 ? " Smooth outlines from %d point." : " Outlines from %d point.",
-                     plug_fonts[0].min);
+            snprintf(from, sizeof from, " Outlines from %d point.", plug_fonts[0].min);
             out_s(o, from);
         }
         plugin_links(o, pack_files[i].file, about);
@@ -877,19 +876,6 @@ static void config(Out *o, const Url *u, const char *body, long len)
                                                           : "<OPTION>Automatic<OPTION SELECTED>Off");
     out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen. Off draws them "
              "in black and white. The change takes effect the next time Mill starts."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>Smooth text</B><TD><SELECT NAME=smooth_from>");
-    {
-        static const char *const from[] = { "12", "14", "18", "24" };
-        const char *now = setting("smooth_from", "14");
-        short i;
-        for (i = 0; i < 4; i++) {
-            out_s(o, strcmp(now, from[i]) ? "<OPTION>" : "<OPTION SELECTED>");
-            out_s(o, from[i]);
-        }
-    }
-    out_s(o, "</SELECT> point and larger<BR>On a color or gray screen, Mill smooths Mill Serif and Mill Mono at "
-             "this size and larger. Smaller sizes keep their sharp bitmaps. The change takes effect the next time "
-             "Mill starts."
              "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
     if (accept_cookies()) out_s(o, " CHECKED");
     out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."

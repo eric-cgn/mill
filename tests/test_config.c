@@ -71,7 +71,6 @@ static void start(void)
     put("full_screen_bars", "yes");
     put("load_images", "yes");
     put("color", "Automatic");
-    put("smooth_from", "14");
     put("cookies", "no");
     put("decode_macbinary", "yes");
     put("upload_ext", "no");
@@ -85,7 +84,7 @@ static void start(void)
 
 static const char *const all[] = { "homepage", "image_memory", "history", "keep_alive", "font_prop", "font_fixed",
                                    "user_agent", "upload_as", "file_types", "welcome", "scale_text_only", "full_screen_bars", "load_images",
-                                   "color", "smooth_from", "cookies", "decode_macbinary", "upload_ext", "net_check", "check_host",
+                                   "color", "cookies", "decode_macbinary", "upload_ext", "net_check", "check_host",
                                    "print_headers", "print_backgrounds", "bm0", "bm1" };
 
 static char before[MAX][300];
@@ -152,12 +151,6 @@ int main(void)
     assert(save("section=general&color=Off", note) == 1 && !strcmp(get("color"), "Off"));
     assert(save("section=general&color=Purple", note) == 1 && !strcmp(get("color"), "Off"));
     assert(save("section=general&color=Automatic", note) == 1 && !strcmp(get("color"), "Automatic"));
-
-    /* Smooth text takes only the sizes on the menu */
-    start();
-    assert(save("section=general&smooth_from=18", note) == 1 && !strcmp(get("smooth_from"), "18"));
-    assert(save("section=general&smooth_from=7", note) == 1 && !strcmp(get("smooth_from"), "18"));
-    assert(save("section=general&smooth_from=12", note) == 1 && !strcmp(get("smooth_from"), "12"));
 
     /* Printing: its own two boxes and nothing else, even if the body has others' fields */
     start();

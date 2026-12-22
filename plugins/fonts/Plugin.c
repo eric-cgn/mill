@@ -11,8 +11,9 @@
    Built with TT_SMOOTH, the same code is Smooth Fonts, MPlg 129 in the Web Fonts file, which
    Mill loads in place of MPlg 128 when it draws in color. Its letters come from smooth.c, 4
    bits a pixel, and are drawn in a ramp of colors from the color behind the text to the
-   text's (MillHost.ColorRamp), so their edges blend into what's behind them. Mill says what
-   sizes it draws, from the Smooth text setting. */
+   text's (MillHost.ColorRamp), so their edges blend into what's behind them. It draws from
+   SMOOTH_FROM up, and the bitmaps stay below, since unhinted smooth letters are blurry at
+   smaller sizes. */
 #include <string.h>
 #include <Memory.h>
 #include <Files.h>
@@ -25,7 +26,8 @@
 #define FAMS 4          /* families in the index */
 #define FACES 8         /* outlines open at once (two families of three) */
 #ifdef TT_SMOOTH
-#define STRIKES 8       /* sizes in the cache: text can be smooth from 12 point up */
+#define SMOOTH_FROM 14  /* the smallest size drawn smooth */
+#define STRIKES 8       /* sizes in the cache: text is smooth from 14 point up */
 #define CACHE_MAX 65535L    /* the cache's bytes, all sizes: a letter here takes 4 times the memory */
 #define RAMPS 4         /* pairs of colors whose ramps are kept */
 #else
@@ -536,7 +538,7 @@ static void read_index(Fonts *me, short resFile)
         me->names[me->nfonts][len] = 0;
         mf->name = me->names[me->nfonts];
 #ifdef TT_SMOOTH
-        mf->minSize = 1;                                /* (Mill says where smooth letters start) */
+        mf->minSize = SMOOTH_FROM;
 #else
         mf->minSize = (short)be16(e + 32);
 #endif

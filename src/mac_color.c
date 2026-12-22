@@ -498,14 +498,14 @@ pascal void h_color_ramp(const RGBColor *fore, const RGBColor *back, short count
 
 /* ------------------------------------------------------------ deciding */
 
-/* A font file's smooth letters, its 'MPlg' 129 if it has one (Web Fonts: Smooth Fonts), in
-   place of its 1-bit ones, from the size the setting "smooth_from" gives (General, on the
-   Settings page) up to the largest the font file draws */
+/* The font file's smooth letters, its 'MPlg' 129 if it has one (Web Fonts: Smooth Fonts), in
+   place of its 1-bit ones, from 14 point, where Smooth Fonts starts, up to the largest the
+   font file draws */
 static void smooth_init(void)
 {
-    short was = CurResFile(), from = (short)atoi(setting("smooth_from", "14")), i;
+    short was = CurResFile(), i;
     Handle h;
-    if (font_plug.status != PLUG_READY || from < 1) return;
+    if (font_plug.status != PLUG_READY) return;
     UseResFile(font_plug.res);
     SetResLoad(false);
     h = Get1Resource('MPlg', 129);
@@ -514,7 +514,7 @@ static void smooth_init(void)
     if (!h) return;
     ReleaseResource(h);
     font_plug.code_id = 129;
-    for (i = 0; i < nplug_fonts; i++) plug_fonts[i].min = from;
+    for (i = 0; i < nplug_fonts; i++) plug_fonts[i].min = 14;
 }
 
 /* Color from here on: the color stage, and the font file's smooth letters */
