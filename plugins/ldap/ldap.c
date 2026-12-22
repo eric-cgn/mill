@@ -419,7 +419,7 @@ static OSErr root(Ldap *me)
                             ldap_tag(&me->in, &k);
                             ldap_bytes(&me->in, k, me->dn, sizeof me->dn);
                             if (!n++) strcpy(first, me->dn);
-                            outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", kMillIconFolder, 0);
+                            outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> ", kMillIconFolder, 0);
                             dn_link(me, me->dn, me->dn, 1);
                             outs(me, "<BR>\n");
                         }
@@ -467,7 +467,7 @@ static OSErr search(Ldap *me)
             strcpy(parent, me->u.dn[k] ? me->u.dn + k + 1 : "");
             while (parent[0] == ' ') memmove(parent, parent + 1, strlen(parent));
             if (me->u.dn[0]) {
-                outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", kMillIconParent, 0);
+                outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> ", kMillIconParent, 0);
                 if (parent[0]) dn_link(me, parent, parent, 1);
                 else { outs(me, "<A HREF=\"/\">"); out_text(me, me->host, strlen(me->host)); outs(me, "</A>"); }
                 outs(me, "\n");

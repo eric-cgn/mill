@@ -82,7 +82,7 @@ static void link(Nfs *me, short id, const unsigned char *name, long n, short fol
     s[n] = 0;
     if (H->UrlEncode(s, href, sizeof href - 2) < 0) return;
     if (folder) strcat(href, "/");
-    outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> <A HREF=\"%s\">", id, (long)href);
+    outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> <A HREF=\"%s\">", id, (long)href);
     out_name(me, name, n);
     outs(me, "</A>");
 }
@@ -389,7 +389,7 @@ static OSErr folder(Nfs *me, short root)
         nfs_skip(&me->in, 8);
         if (!shown) {
             page_head(me);
-            outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> <A HREF=\"%s\">Up</A><BR>\n", kMillIconParent, (long)(root ? "/" : ".."));
+            outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> <A HREF=\"%s\">Up</A><BR>\n", kMillIconParent, (long)(root ? "/" : ".."));
             shown = 1;
         }
         full = 0;

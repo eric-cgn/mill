@@ -2976,7 +2976,7 @@ static void listing_page(Response *r, const char *target)
     if (mac[0]) { PUT("/"); PUT(enc); }
     PUT("</H2><P>");
     /* up: the folder that holds this one, or the one that holds the archive */
-    sprintf(small, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> <A HREF=\"", kMillIconParent);
+    sprintf(small, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> <A HREF=\"", kMillIconParent);
     PUT(small);
     if (r->path[0]) {
         size_t n = strlen(r->path);
@@ -3005,7 +3005,7 @@ static void listing_page(Response *r, const char *target)
                    strcmp(t, "application/octet-stream") ? kMillIconBinary : kMillIconDocument;
         }
         html_escape_to(mac, esc, sizeof esc);
-        sprintf(small, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", icon);
+        sprintf(small, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> ", icon);
         PUT(small);
         /* its address: the folder's path, then its name */
         snprintf(mac, sizeof mac, "%s%s%s", r->path, it->name, it->kind == millMemberFolder ? "/" : "");

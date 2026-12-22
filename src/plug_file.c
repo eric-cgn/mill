@@ -89,7 +89,7 @@ static void item(FilePlugIn *me, short icon, const char *url, const char *name)
 {
     long a[1];
     a[0] = icon;
-    H->Printf(me->r, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> <A HREF=\"", a);
+    H->Printf(me->r, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> <A HREF=\"", a);
     out_text(me, url);
     out_s(me, "\">");
     out_text(me, name);
