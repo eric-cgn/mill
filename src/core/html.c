@@ -323,11 +323,16 @@ static int text(Parser *p, const char *s, long len)
     return 0;
 }
 
-/* Give back the text's room it didn't use; shrinking stays in place */
+/* Give back the room the text, the last chunk of nodes, and the chunk of attributes
+   being filled didn't use, once the parse is over. Shrinking stays in place, so nothing
+   moves or is copied. */
 static void fit(Doc *d)
 {
     void *q;
+    long last = (d->nnodes - 1) >> NODE_SHIFT;
     if (d->text && (q = realloc(d->text, d->text_len + 1))) { d->text = q; d->cap_text = d->text_len; }
+    if (d->nnodes & (NODE_CHUNK - 1) && (q = realloc(d->nodes[last], (d->nnodes & (NODE_CHUNK - 1)) * sizeof(Node)))) d->nodes[last] = q;
+    if (d->attr_fill >= 0 && (q = realloc(d->attrs[d->attr_fill], d->attr_used))) d->attrs[d->attr_fill] = q;
 }
 
 static void set_title(Doc *d, const char *s, long len)
