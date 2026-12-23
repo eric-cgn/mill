@@ -105,18 +105,21 @@ static char *copy_string(const char *s)
     return c;
 }
 
-static int grow(void **p, long *cap, long need, long size)
+/* Room for need in a list at *p, which is in m when that's given (lines and runs), else
+   from malloc */
+static int grow_in(PageMem *m, void **p, long *cap, long need, long size)
 {
     long n;
     void *q;
     if (need <= *cap) return 0;
     n = *cap ? *cap : 64;
     while (n < need) n *= 2;
-    if (!(q = realloc(*p, n * size))) return -1;
+    if (!(q = m ? page_mem(m, n * size) : realloc(*p, n * size))) return -1;
     *p = q;
     *cap = n;
     return 0;
 }
+static int grow(void **p, long *cap, long need, long size) { return grow_in(NULL, p, cap, need, size); }
 
 __attribute__((optimize("O2"))) static MStyle style_of(const State *S, const Ctx *c)
 {
@@ -223,7 +226,7 @@ short layout_shift(short size, unsigned char face)
 static Run *add_run(State *S, const Ctx *c)
 {
     Run *r;
-    if (grow((void **)&S->L->runs, &S->L->cap_runs, S->L->nruns + 1, sizeof(Run))) { S->oom = 1; return NULL; }
+    if (grow_in(&S->L->runs_m, (void **)&S->L->runs, &S->L->cap_runs, S->L->nruns + 1, sizeof(Run))) { S->oom = 1; return NULL; }
     r = &S->L->runs[S->L->nruns++];
     memset(r, 0, sizeof *r);
     r->color = c->color;
@@ -375,7 +378,7 @@ __attribute__((optimize("O2"))) static void finish_line(State *S, int force, con
         if (S->align == ALIGN_CENTER) shift = (right - left - used) / 2;
         else if (S->align == ALIGN_RIGHT) shift = right - left - used;
         if (shift > 0) for (i = S->line_first; i < L->nruns; i++) if (L->runs[i].kind != RUN_RULE) L->runs[i].x += shift;
-        if (grow((void **)&L->lines, &L->cap_lines, L->nlines + 1, sizeof(MLine))) { S->oom = 1; return; }
+        if (grow_in(&L->lines_m, (void **)&L->lines, &L->cap_lines, L->nlines + 1, sizeof(MLine))) { S->oom = 1; return; }
         ln = &L->lines[L->nlines++];
         ln->y = S->y;
         ln->ascent = asc;
@@ -836,7 +839,7 @@ static void place_float(State *S, long node, const Ctx *c)
     r->font = total_h;  /* drawn from its line's top */
     r->face = (unsigned char)border;
     r->link = c->link;
-    if (grow((void **)&S->L->lines, &S->L->cap_lines, S->L->nlines + 1, sizeof(MLine))) { S->oom = 1; return; }
+    if (grow_in(&S->L->lines_m, (void **)&S->L->lines, &S->L->cap_lines, S->L->nlines + 1, sizeof(MLine))) { S->oom = 1; return; }
     ln = &S->L->lines[S->L->nlines++];
     ln->y = y + vspace;
     ln->ascent = total_h;
@@ -1590,11 +1593,12 @@ static int by_y(const void *a, const void *b)
 }
 
 /* Give back what the lists grew beyond what they hold; shrinking stays in place */
-static void fit(void **p, long *cap, long n, long size)
+static void fit_in(PageMem *m, void **p, long *cap, long n, long size)
 {
     void *q;
-    if (*p && n > 0 && (q = realloc(*p, n * size))) { *p = q; *cap = n; }
+    if (*p && n > 0 && (q = m ? page_mem(m, n * size) : realloc(*p, n * size))) { *p = q; *cap = n; }
 }
+static void fit(void **p, long *cap, long n, long size) { fit_in(NULL, p, cap, n, size); }
 
 int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
 {
@@ -1633,8 +1637,8 @@ int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
         if (L->lines[i].y + L->lines[i].height > L->height) L->height = L->lines[i].y + L->lines[i].height;
     L->height += ZS(&S, MARGIN);
     if (L->nlines) qsort(L->lines, L->nlines, sizeof(MLine), by_y);
-    fit((void **)&L->lines, &L->cap_lines, L->nlines, sizeof(MLine));
-    fit((void **)&L->runs, &L->cap_runs, L->nruns, sizeof(Run));
+    fit_in(&L->lines_m, (void **)&L->lines, &L->cap_lines, L->nlines, sizeof(MLine));
+    fit_in(&L->runs_m, (void **)&L->runs, &L->cap_runs, L->nruns, sizeof(Run));
     fit((void **)&L->gen, &L->cap_gen, L->gen_len, 1);
     fit((void **)&L->links, &L->cap_links, L->nlinks, sizeof(char *));
     fit((void **)&L->anchors, &L->cap_anchors, L->nanchors, sizeof(Anchor));
@@ -1648,9 +1652,15 @@ void layout_free(Layout *L)
     long i;
     for (i = 0; i < L->nlinks; i++) free(L->links[i]);
     for (i = 0; i < L->nanchors; i++) free(L->anchors[i].name);
-    free(L->lines); free(L->runs); free(L->gen); free(L->links); free(L->anchors); free(L->boxes);
+    page_mem_free(L->lines_m); page_mem_free(L->runs_m); free(L->gen); free(L->links); free(L->anchors); free(L->boxes);
     free(L->col.rgb); free(L->col.seen);
     memset(L, 0, sizeof *L);
+}
+
+void layout_lock(Layout *L, int lock)
+{
+    L->lines = page_mem_lock(L->lines_m, lock);
+    L->runs = page_mem_lock(L->runs_m, lock);
 }
 
 long layout_line_at(const Layout *L, long y)

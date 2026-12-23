@@ -10,7 +10,6 @@ enum { FIELD_TEXT, FIELD_PASSWORD, FIELD_HIDDEN, FIELD_CHECKBOX, FIELD_RADIO, FI
 typedef struct {
     long node;          /* the INPUT, SELECT or TEXTAREA */
     long form;          /* its FORM, or -1 for a control outside any form */
-    const char *name;   /* its NAME (in the Doc), or NULL */
     char type;
     char checked;       /* checkboxes and radio buttons */
     char multiple;      /* SELECT MULTIPLE */
@@ -36,7 +35,9 @@ int forms_changed(const Forms *F, const Doc *d);
 void forms_reset(Forms *F, const Doc *d, long form);
 int forms_set_value(Field *f, const char *value);
 /* A click on a checkbox (toggles) or radio button (chosen, and the others of its name not) */
-void forms_click(Forms *F, long index);
+void forms_click(Forms *F, const Doc *d, long index);
+/* A field's NAME, or NULL. It's read from the Doc each time, as the Doc's memory can move. */
+const char *forms_name(const Doc *d, const Field *f);
 /* What an OPTION shows */
 void forms_option_label(const Doc *d, long option, char *out, int size);
 

@@ -131,7 +131,7 @@ static void test_disabled(void)
     CHECK(html_parse(&d, html, strlen(html)) == 0);
     CHECK(forms_build(&F, &d) == 0 && F.n == 4);
     CHECK(!F.fields[0].disabled && F.fields[1].disabled && F.fields[2].disabled);
-    forms_click(&F, 3);
+    forms_click(&F, &d, 3);
     CHECK(!F.fields[3].checked);
     CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0);
     if (strcmp(sub.data, "a=1")) { printf("FAIL disabled form data: %s\n", sub.data); failures++; }
@@ -160,6 +160,51 @@ static void test_parse(void)
     CHECK(html_parse_charset(&d, "<TITLE>Caf\x8E &eacute;</TITLE>", 29, 1) == 0);
     CHECK(!strcmp(d.title, "Caf\x8E \x8E"));
     html_free(&d);
+}
+
+/* The parse makes its arrays once, at the most the page can need, and fails if the page
+   would need more. Every fixture page, pages made to need the most for their length, and
+   random ones all parse whole, so that never happens. */
+static void test_parse_room(void)
+{
+    static const char *const pages[] = {
+        "tests/fixtures/colors.html", "tests/fixtures/front.html", "tests/fixtures/html32.html", "tests/fixtures/story.html",
+        "tests/fixtures/tables-config.html", "tests/fixtures/tables-forum.html", "tests/fixtures/tables-nested.html",
+        "tests/fixtures/tables-portal.html", "tests/fixtures/weather.html",
+    };
+    static const char *const worst[] = {
+        "<isindex>", "<ISINDEX PROMPT=\"&lt;&gt;\">x", "<a b c d e f g h>", "<a/b/c/d>", "<a b=\"\"c=\"\"d=''e>",
+        "<a b= c= d=>", "<p =a = b>", "<a b=\"x>y\"c>", "<a b=\"unended", "<textarea>no end", "<title>x", "<<<<a<b<",
+        "<!-- <a b=\" --><p c=\"x>y\">", "<a b=&amp;&lt;&#65;>", "<body a b><body c d>", "</a b c>", "<a\tb\nc\rd>", "<isindex a b c d><ISINDEX prompt=\"\">",
+    };
+    static const char alphabet[] = "<<<>>/!?-=\"' \tabpIi&;#x";
+    char page[200];
+    unsigned long seed = 1;
+    long i, k, len;
+    int all = 1;
+    Doc d;
+    for (i = 0; i < (long)(sizeof pages / sizeof pages[0]); i++) {
+        char *src = slurp(pages[i], &len);
+        CHECK(src != NULL);
+        if (!src) continue;
+        CHECK(html_parse(&d, src, len) == 0);
+        html_free(&d);
+        free(src);
+    }
+    for (i = 0; i < (long)(sizeof worst / sizeof worst[0]); i++) {
+        CHECK(html_parse(&d, worst[i], strlen(worst[i])) == 0);
+        html_free(&d);
+    }
+    for (i = 0; i < 20000; i++) {
+        len = 1 + i % (sizeof page - 1);
+        for (k = 0; k < len; k++) {
+            seed = seed * 1103515245UL + 12345UL;
+            page[k] = alphabet[(seed >> 16) % (sizeof alphabet - 1)];
+        }
+        if (html_parse(&d, page, len)) all = 0;
+        html_free(&d);
+    }
+    CHECK(all);
 }
 
 static void test_layout(void)
@@ -1093,8 +1138,8 @@ static void test_forms(void)
     q = r1 = r2 = text = area = sel = go = -1;
     for (i = 0; i < F.n; i++) {
         Field *f = &F.fields[i];
-        if (f->type == FIELD_TEXT && f->name && !strcmp(f->name, "q")) text = i;
-        if (f->type == FIELD_RADIO && f->name && !strcmp(f->name, "r")) { if (r1 < 0) r1 = i; else r2 = i; }
+        if (f->type == FIELD_TEXT && forms_name(&d, f) && !strcmp(forms_name(&d, f), "q")) text = i;
+        if (f->type == FIELD_RADIO && forms_name(&d, f) && !strcmp(forms_name(&d, f), "r")) { if (r1 < 0) r1 = i; else r2 = i; }
         if (f->type == FIELD_TEXTAREA) area = i;
         if (f->type == FIELD_SELECT) sel = i;
         if (f->type == FIELD_SUBMIT) go = i;
@@ -1105,7 +1150,7 @@ static void test_forms(void)
     CHECK(forms_find(&F, F.fields[3].node) == 3);
 
     /* radio buttons switch within their name only */
-    forms_click(&F, r2);
+    forms_click(&F, &d, r2);
     CHECK(!F.fields[r1].checked && F.fields[r2].checked && F.fields[4].checked);
     CHECK(forms_changed(&F, &d));
     forms_set_value(&F.fields[text], "M\x8Ell\xD5s & co\rnext");  /* Mac Roman, a curly quote, a CR */
@@ -1127,7 +1172,7 @@ static void test_forms(void)
     F.fields[sel].selected[1] = 0;
     CHECK(forms_changed(&F, &d));
     forms_reset(&F, &d, F.fields[sel].form);
-    forms_click(&F, 5);   /* the checkbox */
+    forms_click(&F, &d, 5);   /* the checkbox */
     CHECK(forms_changed(&F, &d));
     forms_reset(&F, &d, F.fields[5].form);
     CHECK(!forms_changed(&F, &d));
@@ -2018,8 +2063,8 @@ static void test_form_state(void)
     forms_set_value(&F.fields[1], "secret");
     forms_set_value(&F.fields[9], "Disk:Folder:file");
     forms_set_value(&F.fields[10], "can't");
-    forms_click(&F, 3);
-    forms_click(&F, 5);
+    forms_click(&F, &d, 3);
+    forms_click(&F, &d, 5);
     F.fields[6].selected[0] = 0; F.fields[6].selected[2] = 1;
     F.fields[7].selected[0] = 1;
     forms_set_value(&F.fields[8], "new\rtext");
@@ -2369,6 +2414,7 @@ int main(void)
     test_disabled();
     test_utf8();
     test_parse();
+    test_parse_room();
     test_layout();
     test_faces();
     test_zoom();

@@ -121,7 +121,6 @@ int forms_build(Forms *F, const Doc *d)
         for (p = n->parent; p >= 0; p = d->nodes[p].parent) if (d->nodes[p].tag == TAG_FORM) { f->form = p; break; }
         f->type = n->tag == TAG_SELECT ? FIELD_SELECT : n->tag == TAG_TEXTAREA ? FIELD_TEXTAREA
                                                        : (char)field_type(html_attr(d, n, "type"));
-        f->name = html_attr(d, n, "name");
         f->multiple = n->tag == TAG_SELECT && html_attr(d, n, "multiple") != NULL;
         f->disabled = html_attr(d, n, "disabled") != NULL;
         f->size = (v = html_attr(d, n, "size")) ? (short)atoi(v) : 0;
@@ -203,9 +202,12 @@ int forms_set_value(Field *f, const char *value)
     return 0;
 }
 
-void forms_click(Forms *F, long index)
+const char *forms_name(const Doc *d, const Field *f) { return html_attr(d, &d->nodes[f->node], "name"); }
+
+void forms_click(Forms *F, const Doc *d, long index)
 {
     Field *f = &F->fields[index];
+    const char *name = forms_name(d, f), *o_name;
     long i;
     if (f->disabled) return;
     if (f->type == FIELD_CHECKBOX) { f->checked = !f->checked; return; }
@@ -213,7 +215,7 @@ void forms_click(Forms *F, long index)
     f->checked = 1;
     for (i = 0; i < F->n; i++) {
         Field *o = &F->fields[i];
-        if (i != index && o->type == FIELD_RADIO && o->form == f->form && o->name && f->name && !strcmp(o->name, f->name))
+        if (i != index && o->type == FIELD_RADIO && o->form == f->form && name && (o_name = forms_name(d, o)) && !strcmp(o_name, name))
             o->checked = 0;
     }
 }
@@ -341,7 +343,7 @@ int forms_submit(const Forms *F, const Doc *d, long form, long by, short x, shor
     strcpy(out->boundary, "MillFormBoundary7d3a9e0c");
     for (i = 0; i < F->n; i++) {
         const Field *f = &F->fields[i];
-        const char *name = f->name, *v = html_attr(d, &d->nodes[f->node], "value");
+        const char *name = forms_name(d, f), *v = html_attr(d, &d->nodes[f->node], "value");
         short k;
         if (f->form != form || !name || !*name || f->disabled) continue;
         switch (f->type) {
@@ -440,7 +442,7 @@ char *forms_save(const Forms *F, const Doc *d)
         if (!kept_type(f) || !field_changed(f, d)) continue;
         sprintf(head, "%s%ld:%ld:%d:", b.len ? "&" : "", i, form_number(d, f->form), f->type);
         put_s(&b, head);
-        put_escaped(&b, f->name ? f->name : "");
+        put_escaped(&b, forms_name(d, f) ? forms_name(d, f) : "");
         put_s(&b, "=");
         if (f->type == FIELD_CHECKBOX || f->type == FIELD_RADIO) put_s(&b, f->checked ? "1" : "0");
         else if (f->type == FIELD_SELECT) {
@@ -478,7 +480,7 @@ static void restore_one(Forms *F, const Doc *d, long i, long form, int type, con
     Field *f;
     if (i < 0 || i >= F->n) return;
     f = &F->fields[i];
-    if (!kept_type(f) || f->type != type || form_number(d, f->form) != form || strcmp(f->name ? f->name : "", name)) return;
+    if (!kept_type(f) || f->type != type || form_number(d, f->form) != form || strcmp(forms_name(d, f) ? forms_name(d, f) : "", name)) return;
     if (f->type == FIELD_CHECKBOX || f->type == FIELD_RADIO) {
         if ((value[0] == '0' || value[0] == '1') && !value[1]) f->checked = value[0] == '1';
     } else if (f->type == FIELD_SELECT) {

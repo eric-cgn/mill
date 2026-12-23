@@ -104,11 +104,14 @@ typedef struct {
     PageColors col;
     long height;
     short width, tallest;                   /* tallest line, for finding the lines near a y */
+    PageMem lines_m, runs_m;                /* where lines and runs are kept (html.h) */
 } Layout;
 
 /* Returns 0, -1 when out of memory, or -2 when progress said to stop */
 int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width);
 void layout_free(Layout *L);
+/* As html_lock, for lines and runs */
+void layout_lock(Layout *L, int lock);
 /* How many pixels up a run of this size and face is drawn off the baseline: raised for SUP,
    negative for SUB, else 0 */
 short layout_shift(short size, unsigned char face);

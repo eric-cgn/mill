@@ -2318,6 +2318,22 @@ static Boolean scroll_key(char c, short modifiers)
     return false;
 }
 
+/* While the network is waited on and images are decoded, every window's parsed page and
+   layout lines and runs are unlocked, so the Memory Manager can move them to make room.
+   Nothing may read them then: stop_asked, which handles the events that come meanwhile,
+   locks them first. pages_unlock unlocks them (unlock true) or locks them, and returns
+   whether they were unlocked before. */
+static Boolean pages_unlocked;
+static Boolean pages_unlock(Boolean unlock)
+{
+    Boolean was = pages_unlocked;
+    Browser *x;
+    if (unlock != was)
+        for (x = browsers; x; x = x->next) { html_lock(&x->doc, !unlock); layout_lock(&x->lay, !unlock); }
+    pages_unlocked = unlock;
+    return was;
+}
+
 /* Command-period or Escape (Clear, on the Plus's keypad) stops loading, and so does a
    click on the stop sign, and running out of memory. While a page's images load, the
    page scrolls, and a click that leaves the page (a link, an area of an image map, Back,
@@ -2327,6 +2343,7 @@ static Boolean stop_asked(void)
 {
     EventRecord e;
     GrafPtr old;
+    Boolean was = pages_unlock(false);
     /* other windows uncovered meanwhile are drawn; only this one loads */
     while (GetNextEvent(updateMask, &e)) update_window((WindowPtr)e.message);
     if (!stopped && memory_short()) out_of_memory();
@@ -2366,6 +2383,7 @@ static Boolean stop_asked(void)
         }
     }
     SetPort(old);
+    pages_unlock(was);
     return stopped;
 }
 
@@ -3642,7 +3660,9 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
 static OSErr fetch(char *target, const char *from, const char *content_type, Body *body,
                    Response *resp, Url *u, Head *h, Boolean page)
 {
+    Boolean was = pages_unlock(true);
     OSErr err = fetch_reply(target, from, content_type, body, resp, u, h, page);
+    pages_unlock(was);
     source_close(resp);
     list_free(resp->list);
     resp->list = NULL;
@@ -3729,7 +3749,9 @@ static void load_images(Response *resp, short which)
         p->state = IMAGE_FAILED;
         if (!strncmp(p->url, "mill:", 5)) {
             int got;
+            pages_unlock(true);     /* while it's decoded, as while the others are fetched (fetch) */
             while ((got = local_image(p->url, &p->bm)) == IMAGE_NO_MEMORY && make_room()) {}
+            pages_unlock(false);
             if (got == IMAGE_NO_MEMORY) out_of_memory();
             if (got) continue;
         } else {
@@ -3748,13 +3770,17 @@ static void load_images(Response *resp, short which)
                 if (!stopped) progress("Drawing\311");     /* the rest is decoded and drawn */
                 /* a stopped image isn't kept, so it isn't finished either: that's the
                    dithering, which takes a large image seconds on a Plus */
+                pages_unlock(true);
                 got = format_end(resp->run, stopped ? millCutStop : resp->failed ? millCutBroken :
                                  resp->closed ? millCutClosed : 0, stopped ? NULL : &p->bm, NULL);
+                pages_unlock(false);
                 resp->run = NULL;
                 if (got == 0 && (stopped || (err != noErr && err != userCanceledErr && !resp->raw))) { stage.dispose(&p->bm); got = -1; }
                 if (got == IMAGE_NO_MEMORY) out_of_memory();
             } else if (err == noErr && h.code < 300) {
+                pages_unlock(true);
                 got = decode_image(p, resp, h.body);    /* Mill's own icons (x-rsrc) */
+                pages_unlock(false);
             }
             resp->image = NULL;
             free(resp->buf);
@@ -4965,7 +4991,7 @@ static Boolean click_control(Point p, EventRecord *ev)
     }
     switch (f->type) {
     case FIELD_CHECKBOX: case FIELD_RADIO:
-        if (press(&box)) { forms_click(&br->forms, i); draw_view(); }
+        if (press(&box)) { forms_click(&br->forms, &br->doc, i); draw_view(); }
         break;
     case FIELD_SUBMIT: case FIELD_IMAGE:
         if (press(&box)) submit(f->form, i, p.h - box.left, p.v - box.top);
@@ -6232,11 +6258,11 @@ void memreport_main(void)
         memreport_note(((WindowPeek)x->win)->titleHandle, "Window regions", 1);
         memreport_note(x->win->visRgn, "Window regions", 1);
         memreport_note(x->win->clipRgn, "Window regions", 1);
-        memreport_note(x->doc.nodes, "Page: parsed nodes", 0);
-        memreport_note(x->doc.text, "Page: text", 0);
-        memreport_note(x->doc.attrs, "Page: attributes", 0);
-        memreport_note(x->lay.lines, "Page: layout", 0);
-        memreport_note(x->lay.runs, "Page: layout", 0);
+        memreport_note(x->doc.nodes_m, "Page: parsed nodes", 1);
+        memreport_note(x->doc.text_m, "Page: text", 1);
+        memreport_note(x->doc.attrs_m, "Page: attributes", 1);
+        memreport_note(x->lay.lines_m, "Page: layout", 1);
+        memreport_note(x->lay.runs_m, "Page: layout", 1);
         memreport_note(x->lay.gen, "Page: layout", 0);
         memreport_note(x->lay.links, "Page: layout", 0);
         memreport_note(x->lay.anchors, "Page: layout", 0);
