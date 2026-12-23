@@ -80,15 +80,15 @@ static long add_node(Doc *d, int tag, long parent)
         if (dir_room((void ***)&d->nodes, &d->node_dir, c + 1)) return -1;
         if (!(d->nodes[c] = malloc(NODE_CHUNK * sizeof(Node)))) return -1;
     }
-    n = NODE(d, i);
+    n = NODE_AT(d, i);
     n->tag = tag;
     n->parent = parent;
     n->first = n->last = n->next = -1;
     n->text = n->len = 0;
     n->attrs = -1;
     if (parent >= 0) {
-        Node *p = NODE(d, parent);
-        if (p->last >= 0) NODE(d, p->last)->next = i; else p->first = i;
+        Node *p = NODE_AT(d, parent);
+        if (p->last >= 0) NODE_AT(d, p->last)->next = i; else p->first = i;
         p->last = i;
     }
     d->nnodes++;
@@ -176,7 +176,7 @@ static int open_index(Parser *p, int tag)
 {
     int i;
     for (i = p->depth - 1; i > 0; i--)
-        if (NODE(p->doc, p->stack[i])->tag == tag) return i;
+        if (NODE_AT(p->doc, p->stack[i])->tag == tag) return i;
     return -1;
 }
 
@@ -187,7 +187,7 @@ static void close_within(Parser *p, int tag, int stop1, int stop2)
 {
     int i;
     for (i = p->depth - 1; i > 0; i--) {
-        int t = NODE(p->doc, p->stack[i])->tag;
+        int t = NODE_AT(p->doc, p->stack[i])->tag;
         if (t == tag) { p->depth = i; return; }
         if (t == stop1 || t == stop2) return;
     }
@@ -207,75 +207,70 @@ static int isindex(Parser *p, const char *attrs, long attrs_len)
     long form, node, n;
     if (start_tag(p, TAG_HR, "", 0) || start_tag(p, TAG_FORM, attrs, attrs_len)) return -1;
     form = p->doc->nnodes - 1;
-    v = html_attr(p->doc, NODE(p->doc, form), "prompt");
+    v = html_attr(p->doc, NODE_AT(p->doc, form), "prompt");
     snprintf(prompt, sizeof prompt, "%s", v ? v : dflt);
     n = strlen(prompt);
     if ((node = add_node(p->doc, TAG_TEXT, form)) < 0 || add_text(p->doc, prompt, n)) return -1;
-    NODE(p->doc, node)->text = p->doc->text_len - n;   /* only once the text is there */
-    NODE(p->doc, node)->len = n;
+    NODE_AT(p->doc, node)->text = p->doc->text_len - n;   /* only once the text is there */
+    NODE_AT(p->doc, node)->len = n;
     if (start_tag(p, TAG_INPUT, "name=isindex", 12)) return -1;
     end_tag(p, TAG_FORM);
     return start_tag(p, TAG_HR, "", 0);
 }
 
-/* The next name=value pair of a tag's attributes from *i: the name is [ns, ne) and the
-   value [vs, ve), raw. 0 when there are no more. */
-static int next_pair(const char *attrs, long attrs_len, long *at, long *ns, long *ne, long *vs, long *ve)
+/* A tag's attributes as name=value pairs: names lowercased, values decoded, each followed
+   by a 0, and a 0 after them all, written to out. Without out, it finds how much room they
+   need at most (each value as long as it is raw). How many bytes, or 0 if there are none. */
+static long attr_pairs(const char *attrs, long attrs_len, char *out)
 {
-    long i = *at;
+    long i = 0, n = 0;
     while (i < attrs_len) {
+        long ns, ne, vs, ve, k;
         char q;
         while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\t' || attrs[i] == '\n' || attrs[i] == '\r' || attrs[i] == '/')) i++;
-        *ns = i;
+        ns = i;
         while (i < attrs_len && attrs[i] != '=' && attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r') i++;
-        *ne = i;
-        if (*ne == *ns) { i++; continue; }
+        ne = i;
+        if (ne == ns) { i++; continue; }
         while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\n' || attrs[i] == '\r' || attrs[i] == '\t')) i++;
-        *vs = *ve = i;
+        vs = ve = i;
         if (i < attrs_len && attrs[i] == '=') {
             i++;
             while (i < attrs_len && (attrs[i] == ' ' || attrs[i] == '\n' || attrs[i] == '\r')) i++;
             q = (i < attrs_len && (attrs[i] == '"' || attrs[i] == '\'')) ? attrs[i++] : 0;
-            *vs = i;
+            vs = i;
             while (i < attrs_len && (q ? attrs[i] != q : attrs[i] != ' ' && attrs[i] != '\t' && attrs[i] != '\n' && attrs[i] != '\r')) i++;
-            *ve = i;
+            ve = i;
             if (q && i < attrs_len) i++;
         }
-        *at = i;
-        return 1;
+        if (!out) { n += (ne - ns) + (ve - vs) + 2; continue; }
+        for (k = ns; k < ne; k++) out[n++] = attrs[k] >= 'A' && attrs[k] <= 'Z' ? attrs[k] + 32 : attrs[k];
+        out[n++] = 0;
+        n += decode(attrs + vs, ve - vs, out + n);
+        out[n++] = 0;
     }
-    *at = i;
-    return 0;
+    if (!n) return 0;
+    if (out) out[n] = 0;
+    return n + 1;
 }
 
-/* A tag's attributes, as name=value pairs, onto node: names lowercased, values decoded.
-   A first pass finds the most room they need: each name, each raw value (decoding only
-   shortens it), a 0 after each, and a 0 at the end. Then they're written there. */
+/* A tag's attributes onto node: a first pass finds the most room they need, and they go
+   where attr_room finds it */
 static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
 {
     Doc *d = p->doc;
-    long i = 0, ns, ne, vs, ve, need = 1, at;
-    char *out, *o;
-    while (next_pair(attrs, attrs_len, &i, &ns, &ne, &vs, &ve)) need += (ne - ns) + (ve - vs) + 2;
-    if (need == 1) return 0;
+    long need, at, used;
+    char *out;
+    if (!(need = attr_pairs(attrs, attrs_len, NULL))) return 0;
     if (!(out = attr_room(d, need, &at))) return -1;
-    o = out;
-    i = 0;
-    while (next_pair(attrs, attrs_len, &i, &ns, &ne, &vs, &ve)) {
-        long k;
-        for (k = ns; k < ne; k++) *o++ = attrs[k] >= 'A' && attrs[k] <= 'Z' ? attrs[k] + 32 : attrs[k];
-        *o++ = 0;
-        o += decode(attrs + vs, ve - vs, o);
-        *o++ = 0;
-    }
-    *o++ = 0;
-    if (d->attr_fill >= 0 && out == d->attrs[d->attr_fill] + d->attr_used) d->attr_used += o - out;
-    else if (o - out < need) {
+    if (!(used = attr_pairs(attrs, attrs_len, out))) return 0;     /* none after all: nothing was kept */
+    if (d->attr_fill >= 0 && out == d->attrs[d->attr_fill] + d->attr_used) d->attr_used += used;
+    else if (used < need) {
         /* a chunk of its own: what it didn't use goes back, which never moves it */
-        char *q = realloc(out, o - out);
+        char *q = realloc(out, used);
         if (q) d->attrs[at >> ATTR_SHIFT] = q;
     }
-    NODE(d, node)->attrs = at;
+    NODE_AT(d, node)->attrs = at;
     return 0;
 }
 
@@ -284,7 +279,7 @@ static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
     long node;
     if (tag == TAG_HTML || tag == TAG_HEAD) return 0;  /* structure is implied */
     /* BODY's is too, but its attributes (the page's colors) go on the page's root, once */
-    if (tag == TAG_BODY) return NODE(p->doc, 0)->attrs < 0 && attrs_len > 0 ? put_attrs(p, 0, attrs, attrs_len) : 0;
+    if (tag == TAG_BODY) return NODE_AT(p->doc, 0)->attrs < 0 && attrs_len > 0 ? put_attrs(p, 0, attrs, attrs_len) : 0;
     if (tag == TAG_ISINDEX) return isindex(p, attrs, attrs_len);
     if (ends_p(tag)) close_within(p, TAG_P, TAG_TD, TAG_TH);
     switch (tag) {
@@ -322,8 +317,8 @@ static int text(Parser *p, const char *s, long len)
     if (d->text_len + len > d->cap_text) return -1;
     n = decode(s, len, d->text + d->text_len);
     if ((node = add_node(d, TAG_TEXT, current(p))) < 0) return -1;
-    NODE(d, node)->text = d->text_len;
-    NODE(d, node)->len = n;
+    NODE_AT(d, node)->text = d->text_len;
+    NODE_AT(d, node)->len = n;
     d->text_len += n;
     return 0;
 }
@@ -382,7 +377,7 @@ static int named(const char *name, long n, const char *what)
    for room, what came before it decoded to no more than it counted, so it never asks for
    more than this. tests/test_core.c (test_parse_room) checks it on the fixtures, on pages
    made to need the most, and on random pages. */
-__attribute__((optimize("O2"))) long html_text_bound(const char *src, long len)
+long html_text_bound(const char *src, long len)
 {
     long i = 0, n = 0;
     while (i < len) {
@@ -556,3 +551,5 @@ const char *html_attr(const Doc *doc, const Node *n, const char *name)
     }
     return NULL;
 }
+
+Node *html_node(const Doc *doc, long i) { return NODE_AT(doc, i); }

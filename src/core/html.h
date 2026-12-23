@@ -29,10 +29,12 @@ typedef struct {
    chunks of ATTR_CHUNK bytes, or longer for a node whose attributes need more, and a
    node's attributes are all in one chunk: Node.attrs is the chunk's number times
    ATTR_CHUNK, plus where they start in it, and ATTRS(doc, attrs) finds them. Chunks never
-   move once they're made. */
+   move once they're made. NODE calls html_node, and NODE_AT works the same out in place,
+   which is faster and takes more code: it's for the loops that run the most. */
 #define NODE_SHIFT 7
 #define NODE_CHUNK (1L << NODE_SHIFT)
-#define NODE(doc, i) (&(doc)->nodes[(unsigned long)(i) >> NODE_SHIFT][(i) & (NODE_CHUNK - 1)])
+#define NODE_AT(doc, i) (&(doc)->nodes[(unsigned long)(i) >> NODE_SHIFT][(i) & (NODE_CHUNK - 1)])
+#define NODE(doc, i) html_node(doc, i)
 #define ATTR_SHIFT 11
 #define ATTR_CHUNK (1L << ATTR_SHIFT)
 #define ATTRS(doc, a) ((doc)->attrs[(unsigned long)(a) >> ATTR_SHIFT] + ((a) & (ATTR_CHUNK - 1)))
@@ -61,6 +63,7 @@ long html_text_bound(const char *src, long len);
 
 /* An attribute's value (Mac Roman, decoded), or NULL. Names are matched without case. */
 const char *html_attr(const Doc *doc, const Node *n, const char *name);
+Node *html_node(const Doc *doc, long i);
 int html_tag(const char *name, int len);
 
 #endif

@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -686,7 +687,7 @@ static int is_compact(const Doc *d, const Node *n) { return html_attr(d, n, "com
 static void children(State *S, long node, const Ctx *c)
 {
     long k;
-    for (k = NODE(S->d, node)->first; k >= 0 && !S->oom; k = NODE(S->d, k)->next) walk(S, k, *c);
+    for (k = NODE_AT(S->d, node)->first; k >= 0 && !S->oom; k = NODE_AT(S->d, k)->next) walk(S, k, *c);
 }
 
 /* Lay out a node's children in a box of their own (a table cell, a caption) starting
@@ -923,14 +924,17 @@ typedef struct {
 static long count_cells(const Doc *d, long parent)
 {
     long k, j, n = 0;
-    for (k = NODE(d, parent)->first; k >= 0; k = NODE(d, k)->next) {
-        short t = NODE(d, k)->tag;
-        if (t != TAG_TR) {
-            if (t != TAG_TEXT && t != TAG_TABLE && t != TAG_CAPTION && NODE(d, k)->first >= 0) n += count_cells(d, k);
+    const Node *kn, *jn;
+    for (k = NODE_AT(d, parent)->first; k >= 0; k = kn->next) {
+        kn = NODE_AT(d, k);
+        if (kn->tag != TAG_TR) {
+            if (kn->tag != TAG_TEXT && kn->tag != TAG_TABLE && kn->tag != TAG_CAPTION && kn->first >= 0) n += count_cells(d, k);
             continue;
         }
-        for (j = NODE(d, k)->first; j >= 0; j = NODE(d, j)->next)
-            if (NODE(d, j)->tag == TAG_TD || NODE(d, j)->tag == TAG_TH) n++;
+        for (j = kn->first; j >= 0; j = jn->next) {
+            jn = NODE_AT(d, j);
+            if (jn->tag == TAG_TD || jn->tag == TAG_TH) n++;
+        }
     }
     return n;
 }
@@ -938,20 +942,23 @@ static long count_cells(const Doc *d, long parent)
 static void collect(State *S, Grid *g, long parent)
 {
     const Doc *d = S->d;
+    const Node *kn, *cn;
     long k, j;
-    for (k = NODE(d, parent)->first; k >= 0 && !S->oom; k = NODE(d, k)->next) {
-        short t = NODE(d, k)->tag, col = 0, i;
+    for (k = NODE_AT(d, parent)->first; k >= 0 && !S->oom; k = kn->next) {
+        short t, col = 0, i;
+        kn = NODE_AT(d, k);
+        t = kn->tag;
         if (t == TAG_CAPTION) { if (g->caption < 0) g->caption = k; continue; }
         if (t != TAG_TR) {
             /* rows inside something else, a FORM say */
-            if (t != TAG_TEXT && t != TAG_TABLE && NODE(d, k)->first >= 0) collect(S, g, k);
+            if (t != TAG_TEXT && t != TAG_TABLE && kn->first >= 0) collect(S, g, k);
             continue;
         }
-        for (j = NODE(d, k)->first; j >= 0; j = NODE(d, j)->next) {
-            const Node *cn = NODE(d, j);
+        for (j = kn->first; j >= 0; j = cn->next) {
             const char *v;
             short cs, rs;
             Cell *cl;
+            cn = NODE_AT(d, j);
             if (cn->tag != TAG_TD && cn->tag != TAG_TH) continue;
             while (col < MAX_COLS && g->busy[col] > 0) col++;
             if (col >= MAX_COLS) break;
@@ -1357,7 +1364,7 @@ static void table(State *S, long node, Ctx c)
 __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, Ctx c)
 {
     const Doc *d = S->d;
-    const Node *n = NODE(d, node);
+    const Node *n = NODE_AT(d, node);
     const char *v;
     short save_left = S->left, save_right = S->right;
     char save_align = S->align, save_lstyle = S->lstyle;
@@ -1634,46 +1641,49 @@ static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
 {
     long i, vis = 0, starts = 0, cells = 0, tables = 0, href = 0, name = 0, numbered = 0;
     long col = (long)width * 9 / (zoom > 9 ? zoom : 9) / 2;
-    for (i = 0; i < d->nnodes; i++) {
-        const Node *n = NODE(d, i);
-        switch (n->tag) {
-        case TAG_TEXT: {
-            const char *t = d->text + n->text, *e = t + n->len;
-            for (; t < e; t++) if (*t != ' ' && *t != '\n' && *t != '\r' && *t != '\t') vis++;
-            break;
-        }
-        case TAG_A:
-            if (html_attr(d, n, "href")) href++;
-            if (html_attr(d, n, "name")) name++;
-            break;
-        case TAG_TABLE: tables++; break;
-        case TAG_TD: case TAG_TH: cells++; break;
-        case TAG_LI:
-            starts++;
-            if (n->parent >= 0 && NODE(d, n->parent)->tag == TAG_OL) numbered++;
-            break;
-        case TAG_BR: case TAG_P: case TAG_DT: case TAG_DD: starts++; break;
-        case TAG_IMG: case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA: starts++; break;
+    /* a chunk at a time, as the nodes are in order */
+    for (i = 0; i < d->nnodes; i += NODE_CHUNK) {
+        const Node *n = d->nodes[i >> NODE_SHIFT], *end = n + (d->nnodes - i < NODE_CHUNK ? d->nnodes - i : NODE_CHUNK);
+        for (; n < end; n++) {
+            short t = n->tag;
+            if (t == TAG_TEXT) {
+                const char *p = d->text + n->text, *e = p + n->len;
+                for (; p < e; p++) if (*p != ' ' && *p != '\n' && *p != '\r' && *p != '\t') vis++;
+            } else if (t == TAG_A) {
+                if (html_attr(d, n, "href")) href++;
+                if (html_attr(d, n, "name")) name++;
+            } else if (t == TAG_TABLE) tables++;
+            else if (t == TAG_TD || t == TAG_TH) cells++;
+            else if (t == TAG_LI || t == TAG_BR || t == TAG_P || t == TAG_DT || t == TAG_DD || t == TAG_IMG ||
+                     t == TAG_INPUT || t == TAG_SELECT || t == TAG_TEXTAREA) {
+                starts++;
+                if (t == TAG_LI && n->parent >= 0 && NODE_AT(d, n->parent)->tag == TAG_OL) numbered++;
+            }
         }
     }
     if (col < 40) col = 40;
-    r->lines = vis * 6 / col + starts / 2 + starts % 2 + cells + 8;
-    r->runs = r->lines + r->lines / 4 + href / 2 + 8;
-    r->gen = numbered * 6;
-    r->links = href;
-    r->anchors = name;
-    r->boxes = cells + tables;
-    r->tables = tables;
+    r->n[ROOM_LINES] = vis * 6 / col + starts / 2 + starts % 2 + cells + 8;
+    r->n[ROOM_RUNS] = r->n[ROOM_LINES] + r->n[ROOM_LINES] / 4 + href / 2 + 8;
+    r->n[ROOM_GEN] = numbered * 6;
+    r->n[ROOM_LINKS] = href;
+    r->n[ROOM_ANCHORS] = name;
+    r->n[ROOM_BOXES] = cells + tables;
+    r->n[ROOM_TABLES] = tables;
 }
 
-/* Room in a list for n entries of size bytes, made at the start; 0, or -1 without the memory */
-static int room_for(void **p, long *cap, long n, long size)
-{
-    if (n <= 0) return 0;
-    if (!(*p = malloc(n * size))) return -1;
-    *cap = n;
-    return 0;
-}
+/* The Layout's lists, in LayoutRoom's order: where each one's pointer, count, and room are,
+   and how big its entries are */
+static const struct { unsigned char p, n, cap, size; } LISTS[6] = {
+    { offsetof(Layout, lines), offsetof(Layout, nlines), offsetof(Layout, cap_lines), sizeof(MLine) },
+    { offsetof(Layout, runs), offsetof(Layout, nruns), offsetof(Layout, cap_runs), sizeof(Run) },
+    { offsetof(Layout, gen), offsetof(Layout, gen_len), offsetof(Layout, cap_gen), 1 },
+    { offsetof(Layout, links), offsetof(Layout, nlinks), offsetof(Layout, cap_links), sizeof(char *) },
+    { offsetof(Layout, anchors), offsetof(Layout, nanchors), offsetof(Layout, cap_anchors), sizeof(Anchor) },
+    { offsetof(Layout, boxes), offsetof(Layout, nboxes), offsetof(Layout, cap_boxes), sizeof(Box) },
+};
+#define LIST_P(L, k) ((void **)((char *)(L) + LISTS[k].p))
+#define LIST_N(L, k) ((long *)((char *)(L) + LISTS[k].n))
+#define LIST_CAP(L, k) ((long *)((char *)(L) + LISTS[k].cap))
 
 int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
 {
@@ -1686,26 +1696,23 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     Shared sh;
     Ctx c;
     LayoutRoom r;
-    long i;
+    long i, *want = r.n;
+    int k;
     memset(L, 0, sizeof *L);
     memset(&S, 0, sizeof S);
     memset(&sh, 0, sizeof sh);
     /* Room for each list at the start: what the page's last layout used, and a little more
        (the width may have changed), or else a guess from the page */
-    if (room && (room->lines || room->runs)) {
+    if (room && (room->n[ROOM_LINES] || room->n[ROOM_RUNS])) {
         r = *room;
-        r.lines += r.lines / 16 + 4;
-        r.runs += r.runs / 16 + 4;
-        r.boxes += r.boxes / 16;
-        r.gen += r.gen / 16;
+        for (k = 0; k < 6; k++) if (want[k]) want[k] += want[k] / 16 + 4;
     } else guess_room(d, width, m->zoom, &r);
-    if (room_for((void **)&L->lines, &L->cap_lines, r.lines, sizeof(MLine)) ||
-        room_for((void **)&L->runs, &L->cap_runs, r.runs, sizeof(Run)) ||
-        room_for((void **)&L->gen, &L->cap_gen, r.gen, 1) ||
-        room_for((void **)&L->links, &L->cap_links, r.links, sizeof(char *)) ||
-        room_for((void **)&L->anchors, &L->cap_anchors, r.anchors, sizeof(Anchor)) ||
-        room_for((void **)&L->boxes, &L->cap_boxes, r.boxes, sizeof(Box))) S.oom = 1;
-    sh.step = r.tables > 4 ? r.tables : 4;
+    for (k = 0; k < 6; k++)
+        if (want[k] > 0) {
+            if (!(*LIST_P(L, k) = malloc(want[k] * LISTS[k].size))) S.oom = 1;
+            else *LIST_CAP(L, k) = want[k];
+        }
+    sh.step = r.n[ROOM_TABLES] > 4 ? r.n[ROOM_TABLES] : 4;
     S.L = L; S.d = d; S.m = m; S.sh = &sh;
     S.basefont = 3;
     S.lstyle = 'd';
@@ -1736,19 +1743,11 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
         if (L->lines[i].y + L->lines[i].height > L->height) L->height = L->lines[i].y + L->lines[i].height;
     L->height += ZS(&S, MARGIN);
     if (L->nlines) qsort(L->lines, L->nlines, sizeof(MLine), by_y);
-    L->used.lines = L->nlines;
-    L->used.runs = L->nruns;
-    L->used.gen = L->gen_len;
-    L->used.links = L->nlinks;
-    L->used.anchors = L->nanchors;
-    L->used.boxes = L->nboxes;
-    L->used.tables = sh.n;
-    fit((void **)&L->lines, &L->cap_lines, L->nlines, sizeof(MLine));
-    fit((void **)&L->runs, &L->cap_runs, L->nruns, sizeof(Run));
-    fit((void **)&L->gen, &L->cap_gen, L->gen_len, 1);
-    fit((void **)&L->links, &L->cap_links, L->nlinks, sizeof(char *));
-    fit((void **)&L->anchors, &L->cap_anchors, L->nanchors, sizeof(Anchor));
-    fit((void **)&L->boxes, &L->cap_boxes, L->nboxes, sizeof(Box));
+    for (k = 0; k < 6; k++) {
+        L->used.n[k] = *LIST_N(L, k);
+        fit(LIST_P(L, k), LIST_CAP(L, k), *LIST_N(L, k), LISTS[k].size);
+    }
+    L->used.n[ROOM_TABLES] = sh.n;
     fit((void **)&L->col.rgb, &L->col.cap, L->col.n, sizeof(long));
     return sh.stopped ? -2 : S.oom ? -1 : 0;
 }

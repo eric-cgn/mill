@@ -96,7 +96,8 @@ typedef struct {
 
 /* How many entries of each of the Layout's lists a layout used (and measured tables), so
    the next layout of the same page can start with room for that many */
-typedef struct { long lines, runs, gen, links, anchors, boxes, tables; } LayoutRoom;
+enum { ROOM_LINES, ROOM_RUNS, ROOM_GEN, ROOM_LINKS, ROOM_ANCHORS, ROOM_BOXES, ROOM_TABLES, ROOM_KINDS };
+typedef struct { long n[ROOM_KINDS]; } LayoutRoom;
 
 typedef struct {
     MLine *lines; long nlines, cap_lines;   /* sorted by y; table cells sit side by side */
