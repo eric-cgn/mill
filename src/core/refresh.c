@@ -46,9 +46,9 @@ const char *refresh_meta(const Doc *doc)
     for (i = 0; i < doc->nnodes; i++) {
         const char *eq;
         int k;
-        if (doc->nodes[i].tag != TAG_META || !(eq = html_attr(doc, &doc->nodes[i], "http-equiv"))) continue;
+        if (NODE(doc, i)->tag != TAG_META || !(eq = html_attr(doc, NODE(doc, i), "http-equiv"))) continue;
         for (k = 0; want[k] && lower(eq[k]) == want[k]; k++) {}
-        if (!want[k] && !eq[k]) return html_attr(doc, &doc->nodes[i], "content");
+        if (!want[k] && !eq[k]) return html_attr(doc, NODE(doc, i), "content");
     }
     return NULL;
 }

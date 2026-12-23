@@ -149,10 +149,10 @@ static void test_parse(void)
     CHECK(html_parse(&d, html, strlen(html)) == 0);
     CHECK(!strcmp(d.title, "Caf\x8E News"));
     for (i = 0; i < d.nnodes; i++) {
-        if (d.nodes[i].tag == TAG_P) { ps++; CHECK(d.nodes[d.nodes[i].parent].tag != TAG_P); }
-        if (d.nodes[i].tag == TAG_LI) lis++;
-        if (d.nodes[i].tag == TAG_TEXT && memchr(d.text + d.nodes[i].text, '(', d.nodes[i].len)) scripts_text++;
-        if (d.nodes[i].tag == TAG_A) CHECK(!strcmp(html_attr(&d, &d.nodes[i], "href"), "/a.html") && !strcmp(html_attr(&d, &d.nodes[i], "name"), "top"));
+        if (NODE(&d, i)->tag == TAG_P) { ps++; CHECK(NODE(&d, NODE(&d, i)->parent)->tag != TAG_P); }
+        if (NODE(&d, i)->tag == TAG_LI) lis++;
+        if (NODE(&d, i)->tag == TAG_TEXT && memchr(d.text + NODE(&d, i)->text, '(', NODE(&d, i)->len)) scripts_text++;
+        if (NODE(&d, i)->tag == TAG_A) CHECK(!strcmp(html_attr(&d, NODE(&d, i), "href"), "/a.html") && !strcmp(html_attr(&d, NODE(&d, i), "name"), "top"));
     }
     CHECK(ps == 2 && lis == 2 && scripts_text == 0);
     html_free(&d);
@@ -242,6 +242,46 @@ static void test_parse_room(void)
         if (!parse_room_ok(page, len)) all = 0;
     }
     CHECK(all);
+}
+
+/* Nodes and attributes go in chunks: many of them, attributes that fill a chunk to its
+   end, and attributes too long for one, all read back as they were written */
+static void test_parse_chunks(void)
+{
+    long n = 3000, i, len = 0, big = ATTR_CHUNK * 3;
+    char *page = malloc(n * 40 + big + 100), v[16];
+    Doc d;
+    long tags = 0, ok = 1;
+    CHECK(page != NULL);
+    if (!page) return;
+    for (i = 0; i < n; i++) {
+        if (i == n / 2) {
+            /* one tag whose value is longer than a chunk */
+            len += sprintf(page + len, "<a href=\"");
+            memset(page + len, 'x', big);
+            len += big;
+            len += sprintf(page + len, "\" name=big>t");
+        }
+        len += sprintf(page + len, "<a href=\"%ld\" NAME='n%ld'>t", i, i % 7);
+    }
+    CHECK(html_parse(&d, page, len) == 0);
+    CHECK(d.nnodes > 2 * n && d.attr_chunks > 1);
+    for (i = 0; i < d.nnodes; i++) {
+        const char *h, *nm;
+        if (NODE(&d, i)->tag != TAG_A) continue;
+        h = html_attr(&d, NODE(&d, i), "href");
+        nm = html_attr(&d, NODE(&d, i), "name");
+        if (!h || !nm) { ok = 0; continue; }
+        if (!strcmp(nm, "big")) { if ((long)strlen(h) != big || h[0] != 'x') ok = 0; continue; }
+        sprintf(v, "%ld", tags);
+        if (strcmp(h, v)) ok = 0;
+        sprintf(v, "n%ld", tags % 7);
+        if (strcmp(nm, v)) ok = 0;
+        tags++;
+    }
+    CHECK(ok && tags == n);
+    html_free(&d);
+    free(page);
 }
 
 static void test_layout(void)
@@ -873,10 +913,10 @@ static void test_html32(void)
     CHECK(html_parse(&d, h, strlen(h)) == 0);
     {
         const char *txt = NULL;
-        for (i = 0; i < d.nnodes; i++) if (d.nodes[i].tag == TAG_TEXT) { txt = d.text + d.nodes[i].text; break; }
+        for (i = 0; i < d.nnodes; i++) if (NODE(&d, i)->tag == TAG_TEXT) { txt = d.text + NODE(&d, i)->text; break; }
         CHECK(txt && !strncmp(txt, "&<>\"", 4) && (unsigned char)txt[4] == 0xCA && (unsigned char)txt[5] == 0xA9 &&
               (unsigned char)txt[6] == 0xA8 && (unsigned char)txt[7] == 0x8E && (unsigned char)txt[8] == 0xA7 &&
-              (unsigned char)txt[9] == 0xD8 && d.nodes[i].len == 11);
+              (unsigned char)txt[9] == 0xD8 && NODE(&d, i)->len == 11);
     }
     html_free(&d);
 }
@@ -1370,10 +1410,10 @@ static void test_cookies(void)
 static const char *map_at(const Doc *d, short x, short y)
 {
     long i, map, area;
-    for (i = 0; i < d->nnodes && d->nodes[i].tag != TAG_IMG; i++) {}
+    for (i = 0; i < d->nnodes && NODE(d, i)->tag != TAG_IMG; i++) {}
     if (i == d->nnodes || (map = imagemap_for(d, i)) < 0) return "(no map)";
     area = imagemap_hit(d, map, x, y);
-    return area < 0 ? "" : html_attr(d, &d->nodes[area], "href");
+    return area < 0 ? "" : html_attr(d, NODE(d, area), "href");
 }
 
 /* image_fit gives the size the page asks for, or its own, and never makes an image smaller */
@@ -1424,8 +1464,8 @@ static void test_isindex(void)
     const char *html = "<TITLE>Search</TITLE><ISINDEX PROMPT=\"Find:\">";
     CHECK(html_parse(&d, html, strlen(html)) == 0);
     for (i = 0; i < d.nnodes; i++) {
-        if (d.nodes[i].tag == TAG_HR) hrs++;
-        if (d.nodes[i].tag == TAG_TEXT && d.nodes[i].len == 5 && !memcmp(d.text + d.nodes[i].text, "Find:", 5)) prompt = 1;
+        if (NODE(&d, i)->tag == TAG_HR) hrs++;
+        if (NODE(&d, i)->tag == TAG_TEXT && NODE(&d, i)->len == 5 && !memcmp(d.text + NODE(&d, i)->text, "Find:", 5)) prompt = 1;
     }
     CHECK(hrs == 2 && prompt);
     CHECK(forms_build(&F, &d) == 0 && F.n == 1);
@@ -1986,8 +2026,9 @@ static int doc_whole(const Doc *d)
 {
     long i;
     for (i = 0; i < d->nnodes; i++) {
-        const Node *n = &d->nodes[i];
-        if (n->parent >= d->nnodes || n->first >= d->nnodes || n->next >= d->nnodes || n->attrs >= d->attrs_len) return 0;
+        const Node *n = NODE(d, i);
+        if (n->parent >= d->nnodes || n->first >= d->nnodes || n->next >= d->nnodes ||
+            (n->attrs >= 0 && (n->attrs >> ATTR_SHIFT) >= d->attr_chunks)) return 0;
         if (n->tag == TAG_TEXT && (n->text < 0 || n->len < 0 || n->text + n->len > d->text_len)) return 0;
     }
     return 1;
@@ -2452,6 +2493,7 @@ int main(void)
     test_utf8();
     test_parse();
     test_parse_room();
+    test_parse_chunks();
     test_layout();
     test_faces();
     test_zoom();

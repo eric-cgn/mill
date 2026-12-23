@@ -320,7 +320,7 @@ __attribute__((optimize("O2"))) static void clear_floats(State *S, char side)
 /* An image's HSPACE or VSPACE, in pixels: 0 if it's missing or out of range */
 static short space_attr(const State *S, long node, const char *name)
 {
-    const char *v = html_attr(S->d, &S->d->nodes[node], name);
+    const char *v = html_attr(S->d, NODE(S->d, node), name);
     short n = v ? (short)atol(v) : 0;
     return n < 0 || n > 64 ? 0 : ZS(S, n);
 }
@@ -675,7 +675,7 @@ static int is_compact(const Doc *d, const Node *n) { return html_attr(d, n, "com
 static void children(State *S, long node, const Ctx *c)
 {
     long k;
-    for (k = S->d->nodes[node].first; k >= 0 && !S->oom; k = S->d->nodes[k].next) walk(S, k, *c);
+    for (k = NODE(S->d, node)->first; k >= 0 && !S->oom; k = NODE(S->d, k)->next) walk(S, k, *c);
 }
 
 /* Lay out a node's children in a box of their own (a table cell, a caption) starting
@@ -724,7 +724,7 @@ static short measure(State *S, long node, const Ctx *c, int mode)
 static void image_box(State *S, long node, const Ctx *c, short *total_w, short *total_h, short *border)
 {
     const Doc *d = S->d;
-    const Node *n = &d->nodes[node];
+    const Node *n = NODE(d, node);
     const char *alt = html_attr(d, n, "alt"), *v;
     short w = -1, h = -1, nw = 0, nh = 0, a, de, l;
     int known = S->m->image_size && S->m->image_size(S->m->ctx, node, &nw, &nh);
@@ -768,7 +768,7 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
 static void image(State *S, long node, const Ctx *c)
 {
     const Doc *d = S->d;
-    const char *v = html_attr(d, &d->nodes[node], "align");
+    const char *v = html_attr(d, NODE(d, node), "align");
     short border, hspace = space_attr(S, node, "hspace"), vspace = space_attr(S, node, "vspace"), asc, a, de, l, total_w, total_h, outer_h;
     MStyle s = style_of(S, c);
     long sp;
@@ -817,7 +817,7 @@ static void image(State *S, long node, const Ctx *c)
 static void place_float(State *S, long node, const Ctx *c)
 {
     const Doc *d = S->d;
-    const char *v = html_attr(d, &d->nodes[node], "align");
+    const char *v = html_attr(d, NODE(d, node), "align");
     int right = v && (v[0] | 32) == 'r', i, k;
     short border, total_w, total_h, x, hspace = space_attr(S, node, "hspace"), vspace = space_attr(S, node, "vspace");
     long y;
@@ -863,7 +863,7 @@ static void place_float(State *S, long node, const Ctx *c)
 static void control(State *S, long node, const Ctx *c)
 {
     const Doc *d = S->d;
-    const Node *n = &d->nodes[node];
+    const Node *n = NODE(d, node);
     const char *type = html_attr(d, n, "type");
     short w, h, asc;
     long sp;
@@ -912,16 +912,16 @@ static void collect(State *S, Grid *g, long parent)
 {
     const Doc *d = S->d;
     long k, j;
-    for (k = d->nodes[parent].first; k >= 0 && !S->oom; k = d->nodes[k].next) {
-        short t = d->nodes[k].tag, col = 0, i;
+    for (k = NODE(d, parent)->first; k >= 0 && !S->oom; k = NODE(d, k)->next) {
+        short t = NODE(d, k)->tag, col = 0, i;
         if (t == TAG_CAPTION) { if (g->caption < 0) g->caption = k; continue; }
         if (t != TAG_TR) {
             /* rows inside something else, a FORM say */
-            if (t != TAG_TEXT && t != TAG_TABLE && d->nodes[k].first >= 0) collect(S, g, k);
+            if (t != TAG_TEXT && t != TAG_TABLE && NODE(d, k)->first >= 0) collect(S, g, k);
             continue;
         }
-        for (j = d->nodes[k].first; j >= 0; j = d->nodes[j].next) {
-            const Node *cn = &d->nodes[j];
+        for (j = NODE(d, k)->first; j >= 0; j = NODE(d, j)->next) {
+            const Node *cn = NODE(d, j);
             const char *v;
             short cs, rs;
             Cell *cl;
@@ -1008,8 +1008,8 @@ static Ctx cell_ctx(const Node *cn, Ctx c)
 /* A cell's attribute, or its row's */
 static const char *cell_attr(const Doc *d, const Cell *cl, const char *name)
 {
-    const char *v = html_attr(d, &d->nodes[cl->node], name);
-    return v ? v : html_attr(d, &d->nodes[cl->tr], name);
+    const char *v = html_attr(d, NODE(d, cl->node), name);
+    return v ? v : html_attr(d, NODE(d, cl->tr), name);
 }
 
 static void table_attrs(const State *S, const Doc *d, const Node *n, short *border, short *pad, short *spacing)
@@ -1055,7 +1055,7 @@ static int build_grid(State *S, long node, const Ctx *c, Grid *g, short pad, sho
     if (keep && !known && g->ncells) *keep = malloc(g->ncells * 2 * sizeof(short));
     for (i = 0; i < g->ncells && !S->oom; i++) {
         Cell *cl = &g->cells[i];
-        const Node *cn = &d->nodes[cl->node];
+        const Node *cn = NODE(d, cl->node);
         Ctx cc = cell_ctx(cn, *c);
         const char *v;
         if (cl->row + cl->rspan > g->nrows) cl->rspan = g->nrows - cl->row;
@@ -1155,7 +1155,7 @@ static void table(State *S, long node, Ctx c)
 {
     Layout *L = S->L;
     const Doc *d = S->d;
-    const Node *n = &d->nodes[node];
+    const Node *n = NODE(d, node);
     Grid *g;
     short border, pad, spacing, avail = S->right - S->left, overhead, k, r, wpx = -1, target, tx;
     long smin, smax, i, ty, *rh, *ry;
@@ -1224,7 +1224,7 @@ static void table(State *S, long node, Ctx c)
     apply_gap(S);
     /* CAPTION ALIGN=BOTTOM goes below the table */
     {
-        const char *ca = g->caption >= 0 ? html_attr(d, &d->nodes[g->caption], "align") : NULL;
+        const char *ca = g->caption >= 0 ? html_attr(d, NODE(d, g->caption), "align") : NULL;
         caption_below = ca && (ca[0] | 32) == 'b';
     }
     if (g->caption >= 0 && !caption_below) S->y = flow_in(S, g->caption, &c, tx, tx + target, ALIGN_CENTER, S->y);
@@ -1232,7 +1232,7 @@ static void table(State *S, long node, Ctx c)
     /* each cell once, at the top of a box of its own; moved into place below */
     /* a cell's BGCOLOR is its own, its row's, or its table's; without one, it shows what's under it */
     {
-        const char *tv = html_attr(d, &d->nodes[node], "bgcolor");
+        const char *tv = html_attr(d, NODE(d, node), "bgcolor");
         int td = dark_color(tv);
         unsigned char tc = color_index(S, tv);
         for (i = 0; i < g->ncells; i++) {
@@ -1247,7 +1247,7 @@ static void table(State *S, long node, Ctx c)
     }
     for (i = 0; i < g->ncells && !S->oom; i++) {
         Cell *cl = &g->cells[i];
-        const Node *cn = &d->nodes[cl->node];
+        const Node *cn = NODE(d, cl->node);
         Ctx cc = cell_ctx(cn, c);
         cc.dark = cl->dark;
         if (cl->color) cc.back = cl->color;
@@ -1329,7 +1329,7 @@ static void table(State *S, long node, Ctx c)
 __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, Ctx c)
 {
     const Doc *d = S->d;
-    const Node *n = &d->nodes[node];
+    const Node *n = NODE(d, node);
     const char *v;
     short save_left = S->left, save_right = S->right;
     char save_align = S->align, save_lstyle = S->lstyle;
@@ -1476,8 +1476,8 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
     case TAG_UL: case TAG_OL: case TAG_DIR: case TAG_MENU: case TAG_DL: {
         int nested = 0, compact = is_compact(d, n);
         long p;
-        for (p = n->parent; p >= 0; p = d->nodes[p].parent)
-            if (d->nodes[p].tag == TAG_UL || d->nodes[p].tag == TAG_OL || d->nodes[p].tag == TAG_DL) nested = 1;
+        for (p = n->parent; p >= 0; p = NODE(d, p)->parent)
+            if (NODE(d, p)->tag == TAG_UL || NODE(d, p)->tag == TAG_OL || NODE(d, p)->tag == TAG_DL) nested = 1;
         block = 1;
         block_break(S, nested || compact ? 0 : gap_for(S, &c), &c);
         if (n->tag != TAG_DL) {
@@ -1489,11 +1489,11 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
         if (n->tag == TAG_OL) {
             long k, num = (v = html_attr(d, n, "start")) ? atol(v) : 1;
             S->lstyle = ol_style(html_attr(d, n, "type"), '1');
-            for (k = n->first; k >= 0 && !S->oom; k = d->nodes[k].next) {
-                if (d->nodes[k].tag == TAG_LI) {
+            for (k = n->first; k >= 0 && !S->oom; k = NODE(d, k)->next) {
+                if (NODE(d, k)->tag == TAG_LI) {
                     /* TYPE and VALUE on an item hold for it and the items after it */
-                    S->lstyle = ol_style(html_attr(d, &d->nodes[k], "type"), S->lstyle);
-                    if ((v = html_attr(d, &d->nodes[k], "value")) && *v) num = atol(v);
+                    S->lstyle = ol_style(html_attr(d, NODE(d, k), "type"), S->lstyle);
+                    if ((v = html_attr(d, NODE(d, k), "value")) && *v) num = atol(v);
                     S->marker_len = number_text(S->marker, num++, S->lstyle);
                     S->marker_shape = 0;
                     block_break(S, 0, &c);
@@ -1520,11 +1520,11 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
         break;
     case TAG_DD: {
         /* DL COMPACT: the definition starts beside a term that's shorter than the indent */
-        const Node *dl = n->parent >= 0 ? &d->nodes[n->parent] : NULL;
+        const Node *dl = n->parent >= 0 ? NODE(d, n->parent) : NULL;
         long prev = dl ? dl->first : -1;
         short ind = ZS(S, INDENT);
-        while (prev >= 0 && d->nodes[prev].next != node) prev = d->nodes[prev].next;
-        if (dl && dl->tag == TAG_DL && is_compact(d, dl) && prev >= 0 && d->nodes[prev].tag == TAG_DT &&
+        while (prev >= 0 && NODE(d, prev)->next != node) prev = NODE(d, prev)->next;
+        if (dl && dl->tag == TAG_DL && is_compact(d, dl) && prev >= 0 && NODE(d, prev)->tag == TAG_DT &&
             S->L->nruns > S->line_first && S->x + ZS(S, 4) <= S->left + ind) {
             S->left += ind;
             S->x = S->left;
@@ -1570,8 +1570,8 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
                    n->tag == TAG_CAPTION) ? 0 : gap_for(S, &c);
         if (n->tag == TAG_UL || n->tag == TAG_DIR || n->tag == TAG_MENU || n->tag == TAG_DL) {
             long p; int nested = is_compact(d, n);
-            for (p = n->parent; p >= 0; p = d->nodes[p].parent)
-                if (d->nodes[p].tag == TAG_UL || d->nodes[p].tag == TAG_OL || d->nodes[p].tag == TAG_DL) nested = 1;
+            for (p = n->parent; p >= 0; p = NODE(d, p)->parent)
+                if (NODE(d, p)->tag == TAG_UL || NODE(d, p)->tag == TAG_OL || NODE(d, p)->tag == TAG_DL) nested = 1;
             if (nested) g = 0;
         }
         block_break(S, g, &c);
@@ -1618,10 +1618,10 @@ int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
     c.size_index = 3;
     L->width = width;
     /* BODY's colors, on the page's root (html.c) */
-    L->col.text = color_index(&S, html_attr(d, &d->nodes[0], "text"));
-    L->col.bg = color_index(&S, html_attr(d, &d->nodes[0], "bgcolor"));
-    L->col.link = color_index(&S, html_attr(d, &d->nodes[0], "link"));
-    L->col.vlink = color_index(&S, html_attr(d, &d->nodes[0], "vlink"));
+    L->col.text = color_index(&S, html_attr(d, NODE(d, 0), "text"));
+    L->col.bg = color_index(&S, html_attr(d, NODE(d, 0), "bgcolor"));
+    L->col.link = color_index(&S, html_attr(d, NODE(d, 0), "link"));
+    L->col.vlink = color_index(&S, html_attr(d, NODE(d, 0), "vlink"));
     sh.words = calloc(WORDS, sizeof(Word));
     walk(&S, 0, c);
     finish_line(&S, 0, &c);

@@ -992,7 +992,7 @@ static Boolean images_collect(void)
     br->image_of = calloc(br->doc.nnodes, sizeof(short));
     if (!br->image_of) return false;
     for (i = 0; i < br->doc.nnodes; i++) {
-        const Node *n = &br->doc.nodes[i];
+        const Node *n = NODE(&br->doc, i);
         const char *src;
         char url[300];
         short k, aw, ah;
@@ -1081,10 +1081,10 @@ static Field *field_of(long node)
 
 static const char *button_label(const Field *f)
 {
-    const char *v = html_attr(&br->doc, &br->doc.nodes[f->node], "value");
+    const char *v = html_attr(&br->doc, NODE(&br->doc, f->node), "value");
     if (v && *v) return v;
     if (f->type == FIELD_RESET) return "Reset";
-    if (f->type == FIELD_IMAGE && (v = html_attr(&br->doc, &br->doc.nodes[f->node], "alt")) && *v) return v;
+    if (f->type == FIELD_IMAGE && (v = html_attr(&br->doc, NODE(&br->doc, f->node), "alt")) && *v) return v;
     return "Submit";
 }
 
@@ -1438,7 +1438,7 @@ static void draw_image(const Run *r, short top)
     if (p && p->state == IMAGE_SHOWN && !p->unplaced) stage.draw(&p->bm, &in);
     else {
         /* not here (yet): a gray frame, the image icon, and the ALT text if they fit */
-        const char *alt = html_attr(&br->doc, &br->doc.nodes[r->text], "alt");
+        const char *alt = html_attr(&br->doc, NODE(&br->doc, r->text), "alt");
         short text_x = in.left + 3;
         PenPat(&qd.gray);
         FrameRect(&in);
@@ -4644,9 +4644,9 @@ static int map_target(Point p, const Run *r, char *out, int size)
     if (dist_zoom() > 9) { x = (short)((long)x * 9 / dist_zoom()); y = (short)((long)y * 9 / dist_zoom()); }   /* back to the image's own pixels */
     if ((map = imagemap_for(&br->doc, r->text)) >= 0) {
         if ((area = imagemap_hit(&br->doc, map, x, y)) < 0) return -1;
-        return url_resolve(br->page_url, html_attr(&br->doc, &br->doc.nodes[area], "href"), out, size) ? -1 : 1;
+        return url_resolve(br->page_url, html_attr(&br->doc, NODE(&br->doc, area), "href"), out, size) ? -1 : 1;
     }
-    if (r->link && html_attr(&br->doc, &br->doc.nodes[r->text], "ismap")) {
+    if (r->link && html_attr(&br->doc, NODE(&br->doc, r->text), "ismap")) {
         long n;
         if (url_resolve(br->page_url, br->lay.links[r->link - 1], out, size)) return -1;
         n = strcspn(out, "?#");
@@ -6322,8 +6322,10 @@ void memreport_main(void)
         memreport_note(x->win->visRgn, "Window regions", 1);
         memreport_note(x->win->clipRgn, "Window regions", 1);
         memreport_note(x->doc.nodes, "Page: parsed nodes", 0);
+        for (i = 0; i < (x->doc.nnodes + NODE_CHUNK - 1) >> NODE_SHIFT; i++) memreport_note(x->doc.nodes[i], "Page: parsed nodes", 0);
         memreport_note(x->doc.text, "Page: text", 0);
         memreport_note(x->doc.attrs, "Page: attributes", 0);
+        for (i = 0; i < x->doc.attr_chunks; i++) memreport_note(x->doc.attrs[i], "Page: attributes", 0);
         memreport_note(x->lay.lines, "Page: layout", 0);
         memreport_note(x->lay.runs, "Page: layout", 0);
         memreport_note(x->lay.gen, "Page: layout", 0);

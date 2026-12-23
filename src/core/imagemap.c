@@ -13,7 +13,7 @@ static int eq_ci(const char *a, const char *b)
 
 long imagemap_for(const Doc *d, long img)
 {
-    const char *use = html_attr(d, &d->nodes[img], "usemap"), *hash;
+    const char *use = html_attr(d, NODE(d, img), "usemap"), *hash;
     long i;
     if (!use) return -1;
     hash = strchr(use, '#');
@@ -21,7 +21,7 @@ long imagemap_for(const Doc *d, long img)
     if (!*use) return -1;
     for (i = 0; i < d->nnodes; i++) {
         const char *name;
-        if (d->nodes[i].tag == TAG_MAP && (name = html_attr(d, &d->nodes[i], "name")) && eq_ci(name, use)) return i;
+        if (NODE(d, i)->tag == TAG_MAP && (name = html_attr(d, NODE(d, i), "name")) && eq_ci(name, use)) return i;
     }
     return -1;
 }
@@ -51,7 +51,7 @@ static int in_poly(const long *v, int n, long x, long y)
 
 static long area_hit(const Doc *d, long node, short x, short y, long *def)
 {
-    const Node *n = &d->nodes[node];
+    const Node *n = NODE(d, node);
     const char *shape = html_attr(d, n, "shape");
     long v[200];
     int k = coords(html_attr(d, n, "coords"), v, 200), hit = 0;
@@ -71,9 +71,9 @@ static long area_hit(const Doc *d, long node, short x, short y, long *def)
 static long walk(const Doc *d, long node, short x, short y, long *def)
 {
     long c, hit;
-    for (c = d->nodes[node].first; c >= 0; c = d->nodes[c].next) {
-        if (d->nodes[c].tag == TAG_AREA && (hit = area_hit(d, c, x, y, def)) >= 0) return hit;
-        if (d->nodes[c].first >= 0 && (hit = walk(d, c, x, y, def)) >= 0) return hit;
+    for (c = NODE(d, node)->first; c >= 0; c = NODE(d, c)->next) {
+        if (NODE(d, c)->tag == TAG_AREA && (hit = area_hit(d, c, x, y, def)) >= 0) return hit;
+        if (NODE(d, c)->first >= 0 && (hit = walk(d, c, x, y, def)) >= 0) return hit;
     }
     return -1;
 }
@@ -82,6 +82,6 @@ long imagemap_hit(const Doc *d, long map, short x, short y)
 {
     long def = -1, hit = walk(d, map, x, y, &def);
     if (hit < 0) hit = def;
-    if (hit < 0 || html_attr(d, &d->nodes[hit], "nohref") || !html_attr(d, &d->nodes[hit], "href")) return -1;
+    if (hit < 0 || html_attr(d, NODE(d, hit), "nohref") || !html_attr(d, NODE(d, hit), "href")) return -1;
     return hit;
 }
