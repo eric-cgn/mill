@@ -183,7 +183,8 @@ static void test_parse_room(void)
     static const char *const pages[] = {
         "tests/fixtures/colors.html", "tests/fixtures/front.html", "tests/fixtures/html32.html", "tests/fixtures/story.html",
         "tests/fixtures/tables-config.html", "tests/fixtures/tables-forum.html", "tests/fixtures/tables-nested.html",
-        "tests/fixtures/tables-portal.html", "tests/fixtures/weather.html",
+        "tests/fixtures/tables-portal.html", "tests/fixtures/weather.html", "tests/fixtures/torture-nodes.html",
+        "tests/fixtures/torture-attrs.html", "tests/fixtures/torture-edges.html",
     };
     static const char *const worst[] = {
         "<isindex>", "<ISINDEX PROMPT=\"&lt;&gt;\">x", "<a b c d e f g h>", "<a/b/c/d>", "<a b=\"\"c=\"\"d=''e>",
@@ -282,6 +283,23 @@ static void test_parse_chunks(void)
     CHECK(ok && tags == n);
     html_free(&d);
     free(page);
+    /* pages whose nodes end just before, on, and just after the end of a chunk */
+    {
+        static const long counts[] = { 1, 2, 127, 128, 129, 255, 256, 257, 383, 384, 385, 1023, 1024, 1025 };
+        char *p = malloc(1025 * 5);
+        for (i = 0; p && i < (long)(sizeof counts / sizeof counts[0]); i++) {
+            long k, len = 0;
+            /* the root, then a text and a BR for each pair */
+            for (k = 1; k < counts[i]; k++) len += sprintf(p + len, k % 2 ? "x" : "<BR>");
+            CHECK(html_parse(&d, p, len) == 0 && d.nnodes == counts[i]);
+            for (k = 1, ok = 1; k < d.nnodes; k++)
+                if (NODE(&d, k)->tag != (k % 2 ? TAG_TEXT : TAG_BR) || NODE(&d, k)->parent != 0 ||
+                    (k + 1 < d.nnodes && NODE(&d, k)->next != k + 1)) ok = 0;
+            CHECK(ok && (d.nnodes < 2 || NODE(&d, 0)->last == d.nnodes - 1));
+            html_free(&d);
+        }
+        free(p);
+    }
 }
 
 static void test_layout(void)

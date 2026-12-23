@@ -17,7 +17,8 @@ static const char *PAGES[] = {
     "tests/fixtures/front.html", "tests/fixtures/story.html", "tests/fixtures/weather.html",
     "tests/fixtures/html32.html", "tests/fixtures/tables-nested.html", "tests/fixtures/tables-portal.html",
     "tests/fixtures/tables-config.html", "tests/fixtures/tables-forum.html", "src/license.html",
-    "src/changes.html", "tests/fixtures/colors.html",
+    "src/changes.html", "tests/fixtures/colors.html", "tests/fixtures/torture-nodes.html",
+    "tests/fixtures/torture-attrs.html", "tests/fixtures/torture-edges.html",
 };
 #define NPAGES (int)(sizeof PAGES / sizeof PAGES[0])
 
