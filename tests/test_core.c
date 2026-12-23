@@ -162,9 +162,8 @@ static void test_parse(void)
     html_free(&d);
 }
 
-/* The parse makes its arrays once, at the most the page can need, and fails if the page
-   would need more. Every fixture page, pages made to need the most for their length, and
-   random ones all parse whole, so that never happens. */
+/* Every fixture page, pages made to need the most for their length, and random pages
+   parse whole. */
 static void test_parse_room(void)
 {
     static const char *const pages[] = {
@@ -175,7 +174,7 @@ static void test_parse_room(void)
     static const char *const worst[] = {
         "<isindex>", "<ISINDEX PROMPT=\"&lt;&gt;\">x", "<a b c d e f g h>", "<a/b/c/d>", "<a b=\"\"c=\"\"d=''e>",
         "<a b= c= d=>", "<p =a = b>", "<a b=\"x>y\"c>", "<a b=\"unended", "<textarea>no end", "<title>x", "<<<<a<b<",
-        "<!-- <a b=\" --><p c=\"x>y\">", "<a b=&amp;&lt;&#65;>", "<body a b><body c d>", "</a b c>", "<a\tb\nc\rd>", "<isindex a b c d><ISINDEX prompt=\"\">", "<a 'b >'>", "<isindex><isindex><textarea>x</textarea><textarea>", "<a <b <c <d>", "<a\"<b\"<c>",
+        "<!-- <a b=\" --><p c=\"x>y\">", "<a b=&amp;&lt;&#65;>", "<body a b><body c d>", "</a b c>", "<a\tb\nc\rd>", "<isindex a b c d><ISINDEX prompt=\"\">",
     };
     static const char alphabet[] = "<<<>>/!?-=\"' \tabpIi&;#x";
     char page[200];

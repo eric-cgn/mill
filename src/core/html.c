@@ -5,10 +5,6 @@
 #include "charset.h"
 #include "html.h"
 
-#ifdef macintosh
-#include <Multiverse.h>
-#endif
-
 static const char *const TAG_NAMES[TAG_COUNT] = {
     "", "",
     "HTML", "HEAD", "TITLE", "BODY", "META", "SCRIPT", "STYLE",
@@ -58,55 +54,27 @@ static int ends_p(int t)
     return 0;
 }
 
-/* ------------------------------------------------------------ the page's memory */
+/* ------------------------------------------------------------ growing buffers */
 
-#ifdef macintosh
-void *page_mem(PageMem *m, long size)
+static int grow(void **p, long *cap, long need, long size)
 {
-    OSErr err;
-    if (!*m) return (*m = (PageMem)NewHandle(size)) ? page_mem_lock(*m, 1) : NULL;
-    HUnlock((Handle)*m);
-    SetHandleSize((Handle)*m, size);
-    err = MemError();
-    return page_mem_lock(*m, 1) && !err ? **m : NULL;
-}
-void page_mem_free(PageMem m) { if (m) DisposeHandle((Handle)m); }
-void *page_mem_lock(PageMem m, int lock)
-{
-    if (!m) return NULL;
-    if (!lock) { HUnlock((Handle)m); return NULL; }
-    HLock((Handle)m);
-    return *m;
-}
-#else
-void *page_mem(PageMem *m, long size)
-{
-    char *q;
-    if (!*m && !(*m = calloc(1, sizeof **m))) return NULL;
-    if (!(q = realloc(**m, size))) {
-        if (!**m) { free(*m); *m = NULL; }
-        return NULL;
-    }
-    return **m = q;
-}
-void page_mem_free(PageMem m) { if (m) { free(*m); free(m); } }
-void *page_mem_lock(PageMem m, int lock) { return m && lock ? *m : NULL; }
-#endif
-
-void html_lock(Doc *doc, int lock)
-{
-    doc->nodes = page_mem_lock(doc->nodes_m, lock);
-    doc->text = page_mem_lock(doc->text_m, lock);
-    doc->attrs = page_mem_lock(doc->attrs_m, lock);
+    long n;
+    void *q;
+    if (need <= *cap) return 0;
+    n = *cap ? *cap : 64;
+    while (n < need) n *= 2;
+    q = realloc(*p, n * size);
+    if (!q) return -1;
+    *p = q;
+    *cap = n;
+    return 0;
 }
 
-/* The arrays are made at full size before the parse (see html_parse_charset), so nothing
-   in them moves while it runs */
 static long add_node(Doc *d, int tag, long parent)
 {
     Node *n;
     long i = d->nnodes;
-    if (i + 1 > d->cap_nodes) return -1;
+    if (grow((void **)&d->nodes, &d->cap_nodes, i + 1, sizeof(Node))) return -1;
     n = &d->nodes[i];
     n->tag = tag;
     n->parent = parent;
@@ -124,7 +92,7 @@ static long add_node(Doc *d, int tag, long parent)
 
 static int add_text(Doc *d, const char *s, long len)
 {
-    if (d->text_len + len > d->cap_text) return -1;
+    if (grow((void **)&d->text, &d->cap_text, d->text_len + len, 1)) return -1;
     memcpy(d->text + d->text_len, s, len);
     d->text_len += len;
     return 0;
@@ -132,7 +100,7 @@ static int add_text(Doc *d, const char *s, long len)
 
 static int add_attr_bytes(Doc *d, const char *s, long len)
 {
-    if (d->attrs_len + len > d->cap_attrs) return -1;
+    if (grow((void **)&d->attrs, &d->cap_attrs, d->attrs_len + len, 1)) return -1;
     memcpy(d->attrs + d->attrs_len, s, len);
     d->attrs_len += len;
     return 0;
@@ -262,7 +230,7 @@ static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
                 if (add_attr_bytes(p->doc, &c, 1)) return -1;
             }
             if (add_attr_bytes(p->doc, "", 1)) return -1;
-            if (p->doc->attrs_len + (ve - vs) + 1 > p->doc->cap_attrs) return -1;
+            if (grow((void **)&p->doc->attrs, &p->doc->cap_attrs, p->doc->attrs_len + (ve - vs) + 1, 1)) return -1;
             dn = decode(attrs + vs, ve - vs, p->doc->attrs + p->doc->attrs_len);
             p->doc->attrs_len += dn;
             if (add_attr_bytes(p->doc, "", 1)) return -1;
@@ -316,7 +284,7 @@ static int text(Parser *p, const char *s, long len)
     long node, n;
     if (len <= 0) return 0;
     /* decoded straight onto the end of the page's text, as it never gets longer */
-    if (d->text_len + len > d->cap_text) return -1;
+    if (grow((void **)&d->text, &d->cap_text, d->text_len + len, 1)) return -1;
     n = decode(s, len, d->text + d->text_len);
     if ((node = add_node(d, TAG_TEXT, current(p))) < 0) return -1;
     d->nodes[node].text = d->text_len;
@@ -329,9 +297,9 @@ static int text(Parser *p, const char *s, long len)
 static void fit(Doc *d)
 {
     void *q;
-    if (d->nnodes && (q = page_mem(&d->nodes_m, d->nnodes * sizeof(Node)))) { d->nodes = q; d->cap_nodes = d->nnodes; }
-    if (d->text && (q = page_mem(&d->text_m, d->text_len + 1))) { d->text = q; d->cap_text = d->text_len + 1; }
-    if (d->attrs && (q = page_mem(&d->attrs_m, d->attrs_len + 1))) { d->attrs = q; d->cap_attrs = d->attrs_len + 1; }
+    if (d->nodes && (q = realloc(d->nodes, d->nnodes * sizeof(Node)))) { d->nodes = q; d->cap_nodes = d->nnodes; }
+    if (d->text && (q = realloc(d->text, d->text_len + 1))) { d->text = q; d->cap_text = d->text_len + 1; }
+    if (d->attrs && (q = realloc(d->attrs, d->attrs_len + 1))) { d->attrs = q; d->cap_attrs = d->attrs_len + 1; }
 }
 
 static void set_title(Doc *d, const char *s, long len)
@@ -365,10 +333,22 @@ int html_parse(Doc *doc, const char *src, long len)
     return html_parse_charset(doc, src, len, 0);
 }
 
-/* Read the page into the Doc */
-__attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long len)
+__attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src, long len, int charset)
 {
+    Parser p;
     long i = 0, text_start = 0;
+    memset(doc, 0, sizeof *doc);
+    memset(&p, 0, sizeof p);
+    p.doc = doc;
+    page_charset = charset == CHARSET_GUESS ? charset_sniff(src, len) : charset;
+    doc->charset = page_charset;
+    if (add_node(doc, TAG_HTML, -1) < 0) return -1;
+    p.stack[0] = 0;
+    p.depth = 1;
+    /* the text is at most as long as the page: room for it at once, rather than room
+       twice over while it doubles (it's trimmed to fit after) */
+    if ((doc->text = malloc(len + 1))) doc->cap_text = len + 1;
+
     while (i < len) {
         long j, name_start;
         int closing, tag;
@@ -380,7 +360,7 @@ __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long
             int letter = (c1 | 32) >= 'a' && (c1 | 32) <= 'z';
             if (!letter && c1 != '/' && c1 != '!' && c1 != '?') { i++; continue; }
         }
-        if (text(p, src + text_start, i - text_start)) return -1;
+        if (text(&p, src + text_start, i - text_start)) goto oom;
         if (src[i + 1] == '!' && i + 3 < len && src[i + 2] == '-' && src[i + 3] == '-') {
             j = i + 4;
             while (j + 2 < len && !(src[j] == '-' && src[j + 1] == '-' && src[j + 2] == '>')) j++;
@@ -407,9 +387,9 @@ __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long
                 j++;
             }
             if (!closing && tag != TAG_UNKNOWN) {
-                if (start_tag(p, tag, src + attrs, j - attrs)) return -1;
+                if (start_tag(&p, tag, src + attrs, j - attrs)) goto oom;
             } else if (closing && tag != TAG_UNKNOWN) {
-                end_tag(p, tag);
+                end_tag(&p, tag);
             }
         }
         i = text_start = j < len ? j + 1 : len;
@@ -418,100 +398,32 @@ __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long
         if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA)) {
             long end = find_ci(src, i, len, tag == TAG_SCRIPT ? "</SCRIPT" : tag == TAG_STYLE ? "</STYLE" :
                                tag == TAG_TITLE ? "</TITLE" : "</TEXTAREA");
-            if (tag == TAG_TITLE) set_title(p->doc, src + i, end - i);
+            if (tag == TAG_TITLE) set_title(doc, src + i, end - i);
             if (tag == TAG_TEXTAREA) {
                 long from = i;
                 if (from < end && src[from] == '\r') from++;
                 if (from < end && src[from] == '\n') from++;
-                if (text(p, src + from, end - from)) return -1;
+                if (text(&p, src + from, end - from)) goto oom;
             }
-            end_tag(p, tag);
+            end_tag(&p, tag);
             j = end;
             while (j < len && src[j] != '>') j++;
             i = text_start = j < len ? j + 1 : len;
         }
     }
-    return text(p, src + text_start, len - text_start);
-}
-
-/* At most how many nodes, and bytes of text and attributes, the parse can make of the
-   page, found in one pass over its bytes.
-   The nodes are the root and a text run at the end. Each '<' that starts a tag, comment,
-   or declaration adds a text run before it, and the tag's own node if a letter follows.
-   A TEXTAREA's text takes the place of the run before its end tag. ISINDEX makes four
-   nodes more than other tags.
-   The page's text decodes to no more bytes than it's written in, and each ISINDEX adds a
-   prompt of at most 255 bytes.
-   put_attrs writes each attribute's name and value, which decode to no more bytes than
-   they're written in, then 2 bytes. After a tag's last attribute it writes one more byte.
-   Besides its name and value, each attribute has a space, '/' or '=' of its own in the
-   tag. That's the space or '=' after its name, and the space or '/' before a tag's first
-   attribute pays for the last one if it has neither. A tag's '<' and the first letter of
-   its name lie outside every tag's attributes, and they pay for the tag's last byte. So
-   the bytes come to at most the page's length plus one for each attribute. An attribute's
-   name starts with a byte other than a space, '/' or '=', right after a space, '/', '=' or
-   quote, and this counts every such byte. ISINDEX's field adds name=isindex in 14 bytes. */
-__attribute__((optimize("O2"))) static void bounds(const char *s, long len, long *nodes, long *text, long *attrs)
-{
-    /* what each byte is here: 1 a space, '/' or '=', 2 a quote, 3 '<', else 0 */
-    static unsigned char kinds[256];
-    const unsigned char *p = (const unsigned char *)s, *end = p + len;
-    long n = 2, t = len + 1, a = len + 1;
-    int after = 0;  /* the byte before was a space, '/', '=' or quote */
-    if (!kinds['<']) {
-        kinds[' '] = kinds['\t'] = kinds['\n'] = kinds['\r'] = kinds['/'] = kinds['='] = 1;
-        kinds['"'] = kinds['\''] = 2;
-        kinds['<'] = 3;
-    }
-    while (p < end) {
-        int k = kinds[*p++];
-        if (k == 1) { after = 1; continue; }
-        a += after;
-        after = k == 2;
-        if (k == 3 && p < end) {
-            long i = p - 1 - (const unsigned char *)s;
-            int c1 = *p, letter = (c1 | 32) >= 'a' && (c1 | 32) <= 'z';
-            if (letter || c1 == '/' || c1 == '!' || c1 == '?') n += 1 + letter;
-            if (letter && len - i > 7 && find_ci(s, i + 1, i + 8, "ISINDEX") == i + 1) { n += 4; t += 255; a += 14; }
-        }
-        if (!after) while (p < end && !kinds[*p]) p++;   /* most bytes, which change nothing here */
-    }
-    *nodes = n;
-    *text = t;
-    *attrs = a;
-}
-
-int html_parse_charset(Doc *doc, const char *src, long len, int charset)
-{
-    Parser p;
-    long nodes, text, attrs;
-    int err;
-    memset(doc, 0, sizeof *doc);
-    memset(&p, 0, sizeof p);
-    p.doc = doc;
-    page_charset = charset == CHARSET_GUESS ? charset_sniff(src, len) : charset;
-    doc->charset = page_charset;
-    /* each array made once, as large as the page can need; fit trims them after */
-    bounds(src, len, &nodes, &text, &attrs);
-    if (!(doc->nodes = page_mem(&doc->nodes_m, nodes * sizeof(Node))) ||
-        !(doc->text = page_mem(&doc->text_m, text)) ||
-        !(doc->attrs = page_mem(&doc->attrs_m, attrs))) return -1;
-    doc->cap_nodes = nodes;
-    doc->cap_text = text;
-    doc->cap_attrs = attrs;
-    if (add_node(doc, TAG_HTML, -1) < 0) return -1;
-    p.stack[0] = 0;
-    p.depth = 1;
-    err = scan(&p, src, len);
-    fit(doc);   /* if the page needed more after all, what was read so far is a whole page in itself */
-    return err;
+    if (text(&p, src + text_start, len - text_start)) goto oom;
+    fit(doc);
+    return 0;
+oom:
+    fit(doc);   /* what was read so far is a whole page in itself */
+    return -1;
 }
 
 void html_free(Doc *doc)
 {
-    page_mem_free(doc->nodes_m);
-    page_mem_free(doc->text_m);
-    page_mem_free(doc->attrs_m);
+    free(doc->nodes);
+    free(doc->text);
+    free(doc->attrs);
     memset(doc, 0, sizeof *doc);
 }
 
