@@ -40,8 +40,6 @@ enum { BM_ADD = 1, BM_FIRST = 3, BM_EDIT = BM_FIRST + BOOKMARKS + 1 };  /* the s
 #define BAR 14          /* toolbar height: the address's highlight, and a pixel each side */
 #define STATUS_SECS 5   /* a message shows this long once Mill is idle */
 #define SCROLL 16
-#define MAX_PAGE (192L * 1024)
-#define MIN_PAGE (24L * 1024)   /* when memory's short, pages are cut shorter, down to this */
 #define PAGE_STEP (16L * 1024)  /* a page's buffer starts this big and grows by this much */
 #define HISTORY MILL_HISTORY_MAX    /* history_size() says how many are kept */
 #define FILE_MSG "Web pages can\325t open this Mac\325s files or Mill\325s own pages. Type the address to go there."
@@ -2106,14 +2104,14 @@ static void type_in_field(char c, EventRecord *ev)
 
 typedef struct {
     /* A page's buffer (response_buffer) is the handle hold, which grows as the reply comes,
-       up to limit. buf is *hold, good only while hold is locked: response_hold locks it and
-       response_release unlocks it. The handle is unlocked while Mill waits on the network,
-       so the Memory Manager can move it to make room, and to grow it. An image's buffer
-       is plain memory from malloc (hold NULL), which never grows. */
+       as far as memory allows. buf is *hold, good only while hold is locked: response_hold
+       locks it and response_release unlocks it. The handle is unlocked while Mill waits on
+       the network, so the Memory Manager can move it to make room, and to grow it. An
+       image's buffer is plain memory from malloc (hold NULL), which never grows. */
     char *buf;
     Handle hold;
     long size;          /* how much buf holds now */
-    long limit;         /* how much it can grow to: MAX_PAGE, or size for plain memory */
+    Boolean full;       /* memory ran short: it grows no further */
     long len;           /* bytes received; only the first size are kept in buf */
     long total;         /* the whole response's size when the server says, else 0 */
     Boolean headed;     /* its headers have been looked at */
@@ -2174,12 +2172,13 @@ static void response_init(Response *r)
 {
     char *buf = r->buf;
     Handle hold = r->hold;
-    long size = r->size, limit = r->limit;
+    long size = r->size;
+    Boolean full = r->full;
     memset(r, 0, sizeof *r);
     r->buf = buf;
     r->hold = hold;
     r->size = size;
-    r->limit = limit;
+    r->full = full;
 }
 
 static void response_hold(Response *r)
@@ -2200,7 +2199,8 @@ static void response_dispose(Response *r)
     else free(r->buf);
     r->hold = NULL;
     r->buf = NULL;
-    r->size = r->limit = 0;
+    r->size = 0;
+    r->full = false;
 }
 
 static Boolean leaving;      /* a new page is loading, and the one shown can go */
@@ -2267,45 +2267,47 @@ static Boolean memory_short(void)
 }
 
 /* A page's buffer to read into. It starts at PAGE_STEP and grows as the reply comes
-   (response_room), up to MAX_PAGE. False if there isn't even room to start, after making
-   room. */
+   (response_room), as far as memory allows. False if there isn't even room to start, after
+   making room. */
 static Boolean response_buffer(Response *r)
 {
     while (!(r->hold = NewHandle(PAGE_STEP)) && make_room()) {}
     r->size = r->hold ? PAGE_STEP : 0;
-    r->limit = r->hold ? MAX_PAGE : 0;
+    r->full = false;
     r->buf = NULL;
     return r->hold != NULL;     /* fetch locks it once the reply comes */
 }
 
-/* Room in a page's buffer for need bytes, as far as its limit. It grows by PAGE_STEP, or
-   at once to the whole reply when the server said how long that is. When memory is short,
-   even after making room, it grows by just what's needed, and then no further, so the
-   page is cut there, as it would be at the limit. Whether there's room now. The buffer
-   stays locked or not, as it was. */
+/* Room in a page's buffer for need bytes. It grows by PAGE_STEP, or at once to the whole
+   reply when the server said how long that is and there seems to be room for it. When
+   memory is short, even after making room, it grows by just what's needed, and then no
+   further, so the page is cut there. Whether there's room now. The buffer stays locked or
+   not, as it was. */
 static Boolean response_room(Response *r, long need)
 {
     long want;
     SignedByte state;
-    OSErr err;
+    OSErr err = memFullErr;
     if (need <= r->size) return true;
-    if (!r->hold || need > r->limit) return false;
-    want = r->size + PAGE_STEP;
-    if (r->total > want) want = r->total;
-    if (want < need) want = need;
-    if (want > r->limit) want = r->limit;
+    if (!r->hold || r->full) return false;
+    want = r->size + PAGE_STEP > need ? r->size + PAGE_STEP : need;
     state = HGetState(r->hold);
     HUnlock(r->hold);
-    for (;;) {
+    if (r->total > want && r->total - r->size < MaxBlock()) {
+        SetHandleSize(r->hold, r->total);
+        if ((err = MemError()) == noErr) want = r->total;
+    }
+    while (err != noErr) {
         SetHandleSize(r->hold, want);
         if ((err = MemError()) == noErr) break;
         if (make_room()) continue;
         if (want == need) break;
-        want = r->limit = need;
+        want = need;
+        r->full = true;
     }
     HSetState(r->hold, state);
     r->buf = *r->hold;
-    if (err != noErr) { r->limit = r->size; return false; }
+    if (err != noErr) { r->full = true; return false; }
     r->size = want;
     return true;
 }
@@ -2568,7 +2570,7 @@ static Boolean start_save(Response *r)
 /* Into the buffer: false once it's full (only the start is kept) */
 static Boolean keep(Response *r, const char *data, long len)
 {
-    if (r->len + len > r->size) response_room(r, r->len + len < r->limit ? r->len + len : r->limit);
+    if (r->len + len > r->size) response_room(r, r->len + len);
     if (r->len + len > r->size) {
         memcpy(r->buf + r->len, data, r->size - r->len);
         r->len = r->size;
@@ -4423,7 +4425,8 @@ static void load_image(short which)
     if (!br->have_page || br->loading) return;
     resp.buf = NULL;    /* load_images makes its own */
     resp.hold = NULL;
-    resp.size = resp.limit = 0;
+    resp.size = 0;
+    resp.full = false;
     response_init(&resp);
     blur();
     set_loading(true);
@@ -5961,7 +5964,7 @@ static void leave_full(void)
 
 /* Room for a window and a page being read into it, and some to spare, so a window can
    still be closed when memory runs short */
-#define WINDOW_ROOM (MAX_PAGE + 48L * 1024)
+#define WINDOW_ROOM (240L * 1024)
 
 /* A new window, empty, behind behind ((WindowPtr)-1 for in front), and worked on from
    here; NULL, after saying so, if there isn't the memory for it */
