@@ -181,8 +181,6 @@ typedef struct {
     Doc *doc;
     long stack[64];
     int depth;
-    char count;                 /* only counting what the parse would make, in these: */
-    long nodes, text, attrs;    /* at most so many nodes, and bytes of text and attributes */
 } Parser;
 
 static long current(Parser *p) { return p->stack[p->depth - 1]; }
@@ -257,7 +255,6 @@ static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
             ve = i;
             if (q && i < attrs_len) i++;
         }
-        if (p->count) { p->attrs += (ne - ns) + (ve - vs) + 2; any = 1; continue; }   /* decoding never makes a value longer */
         {
             long k, dn;
             for (k = ns; k < ne; k++) {
@@ -272,8 +269,7 @@ static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
             any = 1;
         }
     }
-    if (any && p->count) p->attrs++;
-    else if (any) {
+    if (any) {
         if (add_attr_bytes(p->doc, "", 1)) return -1;
         p->doc->nodes[node].attrs = start;
     }
@@ -283,15 +279,6 @@ static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
 static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
 {
     long node;
-    if (p->count) {
-        /* a node, or ISINDEX's five, its prompt, and its field's name */
-        int is = tag == TAG_ISINDEX;
-        p->nodes += is ? 5 : 1;
-        p->text += is ? 255 : 0;
-        if (attrs_len > 0) put_attrs(p, 0, attrs, attrs_len);
-        if (is) put_attrs(p, 0, "name=isindex", 12);
-        return 0;
-    }
     if (tag == TAG_HTML || tag == TAG_HEAD) return 0;  /* structure is implied */
     /* BODY's is too, but its attributes (the page's colors) go on the page's root, once */
     if (tag == TAG_BODY) return p->doc->nodes[0].attrs < 0 && attrs_len > 0 ? put_attrs(p, 0, attrs, attrs_len) : 0;
@@ -315,7 +302,7 @@ static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
 static void end_tag(Parser *p, int tag)
 {
     int i;
-    if (p->count || tag == TAG_HTML || tag == TAG_HEAD || tag == TAG_BODY || is_void(tag)) return;
+    if (tag == TAG_HTML || tag == TAG_HEAD || tag == TAG_BODY || is_void(tag)) return;
     if (tag == TAG_TD || tag == TAG_TH || tag == TAG_TR || tag == TAG_LI) {
         close_within(p, tag, TAG_TABLE, tag == TAG_LI ? TAG_UL : -1);
         return;
@@ -328,7 +315,6 @@ static int text(Parser *p, const char *s, long len)
     Doc *d = p->doc;
     long node, n;
     if (len <= 0) return 0;
-    if (p->count) { p->nodes++; p->text += len; return 0; }
     /* decoded straight onto the end of the page's text, as it never gets longer */
     if (d->text_len + len > d->cap_text) return -1;
     n = decode(s, len, d->text + d->text_len);
@@ -379,21 +365,7 @@ int html_parse(Doc *doc, const char *src, long len)
     return html_parse_charset(doc, src, len, 0);
 }
 
-/* The tags the parse reads specially, else TAG_P: enough to count by, and much quicker
-   than html_tag */
-static int special_tag(const char *s, int len)
-{
-    static const short tags[] = { TAG_SCRIPT, TAG_STYLE, TAG_TITLE, TAG_TEXTAREA, TAG_ISINDEX };
-    int k, i;
-    for (k = 0; k < 5; k++) {
-        const char *n = TAG_NAMES[tags[k]];
-        for (i = 0; i < len && n[i] && upper(s[i]) == n[i]; i++) {}
-        if (i == len && !n[i]) return tags[k];
-    }
-    return TAG_P;
-}
-
-/* Read the page: into the Doc, or, counting, only to count what that would make */
+/* Read the page into the Doc */
 __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long len)
 {
     long i = 0, text_start = 0;
@@ -425,7 +397,7 @@ __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long
         name_start = i + 1 + closing;
         j = name_start;
         while (j < len && src[j] != '>' && src[j] != ' ' && src[j] != '\t' && src[j] != '\n' && src[j] != '\r' && src[j] != '/') j++;
-        tag = (p->count ? special_tag : html_tag)(src + name_start, (int)(j - name_start));
+        tag = html_tag(src + name_start, (int)(j - name_start));
         {
             long attrs = j;
             char q = 0;
@@ -446,7 +418,7 @@ __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long
         if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA)) {
             long end = find_ci(src, i, len, tag == TAG_SCRIPT ? "</SCRIPT" : tag == TAG_STYLE ? "</STYLE" :
                                tag == TAG_TITLE ? "</TITLE" : "</TEXTAREA");
-            if (tag == TAG_TITLE && !p->count) set_title(p->doc, src + i, end - i);
+            if (tag == TAG_TITLE) set_title(p->doc, src + i, end - i);
             if (tag == TAG_TEXTAREA) {
                 long from = i;
                 if (from < end && src[from] == '\r') from++;
@@ -462,26 +434,63 @@ __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long
     return text(p, src + text_start, len - text_start);
 }
 
+/* At most how many nodes, and bytes of text and attributes, the parse can make of the
+   page, found in one pass over its bytes.
+   The nodes are the root and a text run at the end. Each '<' that starts a tag, comment,
+   or declaration adds a text run before it, and the tag's own node if a letter follows.
+   A TEXTAREA's text takes the place of the run before its end tag. ISINDEX makes four
+   nodes more than other tags.
+   The page's text decodes to no more bytes than it's written in, and each ISINDEX adds a
+   prompt of at most 255 bytes.
+   put_attrs writes each attribute's name and value, which decode to no more bytes than
+   they're written in, then 2 bytes. After a tag's last attribute it writes one more byte.
+   Besides its name and value, each attribute has a space, '/' or '=' of its own in the
+   tag. That's the space or '=' after its name, and the space or '/' before a tag's first
+   attribute pays for the last one if it has neither. A tag's '<' and the first letter of
+   its name lie outside every tag's attributes, and they pay for the tag's last byte. So
+   the bytes come to at most the page's length plus one for each attribute. An attribute's
+   name starts with a byte other than a space, '/' or '=', right after a space, '/', '=' or
+   quote, and this counts every such byte. ISINDEX's field adds name=isindex in 14 bytes. */
+static void bounds(const char *s, long len, long *nodes, long *text, long *attrs)
+{
+    long i;
+    *nodes = 2;
+    *text = *attrs = len + 1;
+    for (i = 0; i < len; i++) {
+        char c = s[i], c1 = i + 1 < len ? s[i + 1] : 0;
+        if (c == '<') {
+            int letter = (c1 | 32) >= 'a' && (c1 | 32) <= 'z';
+            if (letter || c1 == '/' || c1 == '!' || c1 == '?') *nodes += 1 + letter;
+            if (letter && len - i > 7 && find_ci(s, i + 1, i + 8, "ISINDEX") == i + 1) {
+                *nodes += 4;
+                *text += 255;
+                *attrs += 14;
+            }
+        } else if (i && c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '/' && c != '=') {
+            char b = s[i - 1];
+            if (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/' || b == '=' || b == '"' || b == '\'') ++*attrs;
+        }
+    }
+}
+
 int html_parse_charset(Doc *doc, const char *src, long len, int charset)
 {
     Parser p;
+    long nodes, text, attrs;
     int err;
     memset(doc, 0, sizeof *doc);
     memset(&p, 0, sizeof p);
     p.doc = doc;
     page_charset = charset == CHARSET_GUESS ? charset_sniff(src, len) : charset;
     doc->charset = page_charset;
-    /* Count first, then make each array once, as large as the page can need, with a node
-       more for the root and a byte more for the ends. fit trims them after. */
-    p.count = 1;
-    scan(&p, src, len);
-    if (!(doc->nodes = page_mem(&doc->nodes_m, (p.nodes + 1) * sizeof(Node))) ||
-        !(doc->text = page_mem(&doc->text_m, p.text + 1)) ||
-        !(doc->attrs = page_mem(&doc->attrs_m, p.attrs + 1))) return -1;
-    doc->cap_nodes = p.nodes + 1;
-    doc->cap_text = p.text + 1;
-    doc->cap_attrs = p.attrs + 1;
-    p.count = 0;
+    /* each array made once, as large as the page can need; fit trims them after */
+    bounds(src, len, &nodes, &text, &attrs);
+    if (!(doc->nodes = page_mem(&doc->nodes_m, nodes * sizeof(Node))) ||
+        !(doc->text = page_mem(&doc->text_m, text)) ||
+        !(doc->attrs = page_mem(&doc->attrs_m, attrs))) return -1;
+    doc->cap_nodes = nodes;
+    doc->cap_text = text;
+    doc->cap_attrs = attrs;
     if (add_node(doc, TAG_HTML, -1) < 0) return -1;
     p.stack[0] = 0;
     p.depth = 1;
