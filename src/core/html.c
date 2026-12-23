@@ -451,26 +451,34 @@ __attribute__((optimize("O2"))) static int scan(Parser *p, const char *src, long
    the bytes come to at most the page's length plus one for each attribute. An attribute's
    name starts with a byte other than a space, '/' or '=', right after a space, '/', '=' or
    quote, and this counts every such byte. ISINDEX's field adds name=isindex in 14 bytes. */
-static void bounds(const char *s, long len, long *nodes, long *text, long *attrs)
+__attribute__((optimize("O2"))) static void bounds(const char *s, long len, long *nodes, long *text, long *attrs)
 {
-    long i;
-    *nodes = 2;
-    *text = *attrs = len + 1;
-    for (i = 0; i < len; i++) {
-        char c = s[i], c1 = i + 1 < len ? s[i + 1] : 0;
-        if (c == '<') {
-            int letter = (c1 | 32) >= 'a' && (c1 | 32) <= 'z';
-            if (letter || c1 == '/' || c1 == '!' || c1 == '?') *nodes += 1 + letter;
-            if (letter && len - i > 7 && find_ci(s, i + 1, i + 8, "ISINDEX") == i + 1) {
-                *nodes += 4;
-                *text += 255;
-                *attrs += 14;
-            }
-        } else if (i && c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '/' && c != '=') {
-            char b = s[i - 1];
-            if (b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '/' || b == '=' || b == '"' || b == '\'') ++*attrs;
-        }
+    /* what each byte is here: 1 a space, '/' or '=', 2 a quote, 3 '<', else 0 */
+    static unsigned char kinds[256];
+    const unsigned char *p = (const unsigned char *)s, *end = p + len;
+    long n = 2, t = len + 1, a = len + 1;
+    int after = 0;  /* the byte before was a space, '/', '=' or quote */
+    if (!kinds['<']) {
+        kinds[' '] = kinds['\t'] = kinds['\n'] = kinds['\r'] = kinds['/'] = kinds['='] = 1;
+        kinds['"'] = kinds['\''] = 2;
+        kinds['<'] = 3;
     }
+    while (p < end) {
+        int k = kinds[*p++];
+        if (k == 1) { after = 1; continue; }
+        a += after;
+        after = k == 2;
+        if (k == 3 && p < end) {
+            long i = p - 1 - (const unsigned char *)s;
+            int c1 = *p, letter = (c1 | 32) >= 'a' && (c1 | 32) <= 'z';
+            if (letter || c1 == '/' || c1 == '!' || c1 == '?') n += 1 + letter;
+            if (letter && len - i > 7 && find_ci(s, i + 1, i + 8, "ISINDEX") == i + 1) { n += 4; t += 255; a += 14; }
+        }
+        if (!after) while (p < end && !kinds[*p]) p++;   /* most bytes, which change nothing here */
+    }
+    *nodes = n;
+    *text = t;
+    *attrs = a;
 }
 
 int html_parse_charset(Doc *doc, const char *src, long len, int charset)
