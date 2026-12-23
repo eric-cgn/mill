@@ -42,6 +42,7 @@ enum { BM_ADD = 1, BM_FIRST = 3, BM_EDIT = BM_FIRST + BOOKMARKS + 1 };  /* the s
 #define SCROLL 16
 #define MAX_PAGE (192L * 1024)
 #define MIN_PAGE (24L * 1024)   /* when memory's short, pages are cut shorter, down to this */
+#define PAGE_STEP (16L * 1024)  /* a page's buffer starts this big and grows by this much */
 #define HISTORY MILL_HISTORY_MAX    /* history_size() says how many are kept */
 #define FILE_MSG "Web pages can\325t open this Mac\325s files or Mill\325s own pages. Type the address to go there."
 #define FORM_MSG "Forms can only send to the same kind of address as their page."
@@ -2102,8 +2103,15 @@ static void type_in_field(char c, EventRecord *ev)
 /* ------------------------------------------------------------ loading */
 
 typedef struct {
+    /* A page's buffer (response_buffer) is the handle hold, which grows as the reply comes,
+       up to limit. buf is *hold, good only while hold is locked: response_hold locks it and
+       response_release unlocks it. The handle is unlocked while Mill waits on the network,
+       so the Memory Manager can move it to make room, and to grow it. An image's buffer
+       is plain memory from malloc (hold NULL), which never grows. */
     char *buf;
-    long size;          /* how much buf holds: MAX_PAGE, unless memory was short */
+    Handle hold;
+    long size;          /* how much buf holds now */
+    long limit;         /* how much it can grow to: MAX_PAGE, or size for plain memory */
     long len;           /* bytes received; only the first size are kept in buf */
     long total;         /* the whole response's size when the server says, else 0 */
     Boolean headed;     /* its headers have been looked at */
@@ -2163,10 +2171,34 @@ typedef struct {
 static void response_init(Response *r)
 {
     char *buf = r->buf;
-    long size = r->size;
+    Handle hold = r->hold;
+    long size = r->size, limit = r->limit;
     memset(r, 0, sizeof *r);
     r->buf = buf;
+    r->hold = hold;
     r->size = size;
+    r->limit = limit;
+}
+
+static void response_hold(Response *r)
+{
+    if (!r->hold) return;
+    HLock(r->hold);
+    r->buf = *r->hold;
+}
+
+static void response_release(Response *r)
+{
+    if (r->hold) HUnlock(r->hold);
+}
+
+static void response_dispose(Response *r)
+{
+    if (r->hold) DisposeHandle(r->hold);
+    else free(r->buf);
+    r->hold = NULL;
+    r->buf = NULL;
+    r->size = r->limit = 0;
 }
 
 static Boolean leaving;      /* a new page is loading, and the one shown can go */
@@ -2232,19 +2264,48 @@ static Boolean memory_short(void)
     return false;
 }
 
-/* A buffer to read into: MAX_PAGE, or when memory is short (even after making room)
-   half that and so on down to MIN_PAGE, so a page still loads, cut shorter. False if
-   there isn't even that. */
+/* A page's buffer to read into. It starts at PAGE_STEP and grows as the reply comes
+   (response_room), up to MAX_PAGE. False if there isn't even room to start, after making
+   room. */
 static Boolean response_buffer(Response *r)
 {
-    long size = MAX_PAGE;
-    while (!(r->buf = malloc(size))) {
+    while (!(r->hold = NewHandle(PAGE_STEP)) && make_room()) {}
+    r->size = r->hold ? PAGE_STEP : 0;
+    r->limit = r->hold ? MAX_PAGE : 0;
+    r->buf = NULL;
+    return r->hold != NULL;     /* fetch locks it once the reply comes */
+}
+
+/* Room in a page's buffer for need bytes, as far as its limit. It grows by PAGE_STEP, or
+   at once to the whole reply when the server said how long that is. When memory is short,
+   even after making room, it grows by just what's needed, and then no further, so the
+   page is cut there, as it would be at the limit. Whether there's room now. The buffer
+   stays locked or not, as it was. */
+static Boolean response_room(Response *r, long need)
+{
+    long want;
+    SignedByte state;
+    OSErr err;
+    if (need <= r->size) return true;
+    if (!r->hold || need > r->limit) return false;
+    want = r->size + PAGE_STEP;
+    if (r->total > want) want = r->total;
+    if (want < need) want = need;
+    if (want > r->limit) want = r->limit;
+    state = HGetState(r->hold);
+    HUnlock(r->hold);
+    for (;;) {
+        SetHandleSize(r->hold, want);
+        if ((err = MemError()) == noErr) break;
         if (make_room()) continue;
-        if (size <= MIN_PAGE) break;
-        size /= 2;
+        if (want == need) break;
+        want = r->limit = need;
     }
-    r->size = r->buf ? size : 0;
-    return r->buf != NULL;
+    HSetState(r->hold, state);
+    r->buf = *r->hold;
+    if (err != noErr) { r->limit = r->size; return false; }
+    r->size = want;
+    return true;
 }
 
 static char activity[40];   /* what's loading, ahead of the network's progress */
@@ -2505,6 +2566,7 @@ static Boolean start_save(Response *r)
 /* Into the buffer: false once it's full (only the start is kept) */
 static Boolean keep(Response *r, const char *data, long len)
 {
+    if (r->len + len > r->size) response_room(r, r->len + len < r->limit ? r->len + len : r->limit);
     if (r->len + len > r->size) {
         memcpy(r->buf + r->len, data, r->size - r->len);
         r->len = r->size;
@@ -2969,6 +3031,13 @@ static void member_icon_type(const ListItem *it, const char *mac, char *out, lon
     type_for_name(mac, out, size);
 }
 
+/* s onto the listing at *o, if there's room */
+static void listing_put(Response *r, long *o, const char *s)
+{
+    long n = strlen(s);
+    if (response_room(r, *o + n + 1)) { memcpy(r->buf + *o, s, n); *o += n; }
+}
+
 /* The listing as a page, in the buffer after the reply's headers: Mill's own icons, the
    names as links to their "#/" addresses, sizes, and dates */
 static void listing_page(Response *r, const char *target)
@@ -2979,7 +3048,7 @@ static void listing_page(Response *r, const char *target)
     short i;
     size_t dn = strcspn(target, "#");
     Str255 date;
-#define PUT(s) do { const char *s_ = (s); long n_ = strlen(s_); if (o + n_ < r->size) { memcpy(r->buf + o, s_, n_); o += n_; } } while (0)
+#define PUT(s) listing_put(r, &o, (s))
     snprintf(doc, sizeof doc, "%.*s", (int)dn, target);
     if (!l && !(l = r->list = calloc(1, sizeof *l))) return;
     html_escape_to(doc, docesc, sizeof docesc);
@@ -3107,7 +3176,7 @@ static Boolean start_reply(Response *r)
 /* While the format hasn't answered: the reply's bytes, for saving it whole */
 static void keep_raw(Response *r, const char *data, long len)
 {
-    if (r->raw_lost || r->len + len > r->size) { r->raw_lost = true; return; }
+    if (r->raw_lost || !response_room(r, r->len + len)) { r->raw_lost = true; return; }
     memcpy(r->buf + r->len, data, len);
     r->len += len;
 }
@@ -3126,11 +3195,9 @@ static void show_progress(Response *r)
     progress(msg);
 }
 
-static Boolean collect(const char *data, long len, void *ref)
+static Boolean collect_held(Response *r, const char *data, long len)
 {
-    Response *r = ref;
     Boolean shown = r->headed;
-    if (stop_asked()) return false;
     r->raw += len;
     if (shown) show_progress(r);    /* before the bytes are decoded or written */
     if (r->saving) {
@@ -3156,6 +3223,21 @@ static Boolean collect(const char *data, long len, void *ref)
     }
     /* done at the length it gave, even if the server (or a proxy) keeps the connection open */
     return !(r->total > 0 && r->raw >= r->total);
+}
+
+/* The reply's bytes as they come. A page's buffer is locked while they're kept, and
+   unlocked again after, while Mill waits for more. */
+static Boolean collect(const char *data, long len, void *ref)
+{
+    Response *r = ref;
+    SignedByte state = 0;
+    Boolean more;
+    if (stop_asked()) return false;
+    if (r->hold) state = HGetState(r->hold);
+    response_hold(r);
+    more = collect_held(r, data, len);
+    if (r->hold) HSetState(r->hold, state);
+    return more;
 }
 
 /* The reply has ended: the format answers now if it hadn't, then Mill reads by parts if
@@ -3487,6 +3569,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
         resp->sink.entry = reply_entry;
         resp->sink.save_member = reply_save_member;
         resp->sink.save = reply_save;
+        response_release(resp);     /* while the reply comes (collect) */
         if (u->scheme != SCHEME_MILL) {
             char referer[300];
             Boolean refer = from && url_referer(from, target, referer, sizeof referer);
@@ -3557,6 +3640,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
                         memset(((PluginAsked *)a)->pass, 0, sizeof a->pass);
                         /* cancelled: a kept login that didn't work isn't offered again */
                         if (a->forget && (k = auth_find(&keyring, a->key)) != NULL) auth_forget(&keyring, k);
+                        response_hold(resp);
                         split_response(resp->buf, resp->len, h);
                         if (h->body >= resp->len) err = FETCH_SILENT;    /* no page, or just its head */
                         else err = noErr;
@@ -3581,6 +3665,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
             }
             if (--making_page == 0) UnloadSeg((void *)local_request);  /* mill: pages take memory only while one's made */
         }
+        response_hold(resp);
         if (err == noErr || err == userCanceledErr) finish_reply(resp);
         if (resp->run && !resp->image) {
             /* a page a format read: the rest of what it gives */
@@ -3613,7 +3698,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
             charset_name_to_mac(resp->path, CHARSET_GUESS, mac, sizeof mac);
             html_escape_to(mac, esc, sizeof esc);
             snprintf(line, sizeof line, "<TITLE>Not found</TITLE><H2>Not found</H2><P>There\325s nothing at <TT>%.300s</TT>.", esc);
-            if (o + (long)strlen(line) < resp->size) { strcpy(resp->buf + o, line); resp->len = o + strlen(line); }
+            if (response_room(resp, o + (long)strlen(line) + 1)) { strcpy(resp->buf + o, line); resp->len = o + strlen(line); }
             h->kind = BODY_HTML;
             h->charset = CHARSET_MAC;
         }
@@ -3638,11 +3723,12 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
     }
 }
 
-/* One fetch, then the file a pull read (file:) closed */
+/* One fetch, then the file a pull read (file:) closed. A page's buffer is locked after. */
 static OSErr fetch(char *target, const char *from, const char *content_type, Body *body,
                    Response *resp, Url *u, Head *h, Boolean page)
 {
     OSErr err = fetch_reply(target, from, content_type, body, resp, u, h, page);
+    response_hold(resp);
     source_close(resp);
     list_free(resp->list);
     resp->list = NULL;
@@ -3916,6 +4002,7 @@ static void error_page(Response *r, Head *h, const char *title, const char *text
     char esc[400];
     long n;
     html_escape_to(text, esc, sizeof esc);
+    response_room(r, 1024);     /* the most it can be */
     n = snprintf(r->buf, r->size, "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n"
                  "<TITLE>%s</TITLE><H2>%s</H2><P>%s", title, title, esc);
     r->len = n < r->size ? n : r->size - 1;
@@ -4012,7 +4099,6 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
         return false;
     }
     response_init(&resp);
-    page_k = resp.size / 1024;
     resp.may_save = !source;
     resp.as_text = source;
     set_loading(true);
@@ -4080,14 +4166,17 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
         refresh_secs = -1;
 
     set_status("Formatting\311");
-    {
-        /* the end of the buffer the page didn't use is room for the page itself */
-        char *fits = realloc(resp.buf, resp.len + 1);  /* shrinks where it is */
-        if (fits) resp.buf = fits;
-    }
+    page_k = resp.size / 1024;      /* if it was cut, it's the first this much */
+    /* the end of the buffer the page didn't use is room for the page itself */
+    if (resp.len + 1 < resp.size) { SetHandleSize(resp.hold, resp.len + 1); resp.size = resp.len + 1; }
     if (br->have_page) { layout_free(&br->lay); images_free(); forms_free(&br->forms); html_free(&br->doc); br->have_page = false; }
     free(br->form_base);
     br->form_base = NULL;
+    /* The buffer moves up out of the way, then stays put while the page is read from it,
+       so the page's own memory goes as low in the heap as it can. */
+    HUnlock(resp.hold);
+    MoveHHi(resp.hold);
+    response_hold(&resp);
     leaving = false;    /* what's loading now is this page */
     page_number++;
     if (!failed && (source || h.kind != BODY_HTML)) {
@@ -4117,8 +4206,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
         }
     }
     /* the source is in the page now; images get buffers of their own */
-    free(resp.buf);
-    resp.buf = NULL;
+    response_dispose(&resp);
     if (parsed) out_of_memory();
     /* out of memory partway, the page is what was read so far */
     br->have_page = br->doc.nnodes > 0;
@@ -4182,7 +4270,7 @@ done:
        kept one to another) */
     plugin_page_shown(br, br->page_url + (strncmp(br->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? 0 : strlen(VIEW_SOURCE)));
     leaving = false;
-    free(resp.buf);
+    response_dispose(&resp);
     set_loading(false);
     InitCursor();
     InvalRect(&br->win->portRect);
@@ -4332,7 +4420,8 @@ static void load_image(short which)
     Response resp;
     if (!br->have_page || br->loading) return;
     resp.buf = NULL;    /* load_images makes its own */
-    resp.size = 0;
+    resp.hold = NULL;
+    resp.size = resp.limit = 0;
     response_init(&resp);
     blur();
     set_loading(true);
@@ -4422,7 +4511,7 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
     else if (stopped) set_status("Stopped.");
     else if (err == noErr && h.code >= 300) set_status("The server didn\325t send it.");
     else set_status("Mill couldn\325t get it.");
-    free(resp.buf);
+    response_dispose(&resp);
     set_loading(false);
     InitCursor();
     if (ran_out) out_of_memory_alert("it couldn\325t save that.");
