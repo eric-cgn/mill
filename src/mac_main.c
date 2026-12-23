@@ -874,20 +874,33 @@ static Kept *kept_find(const char *url, short aw, short ah)
     return NULL;
 }
 
+/* Let go of the kept image no window is showing that was shown longest ago, unless its
+   memory is busy (not NULL: the block the Memory Manager is making room for); the bytes
+   that freed, or 0 if there's none. It allocates nothing and moves nothing, so the
+   grow-zone procedure (mem_init, mac_sys.c) calls it too. */
+static long kept_drop_oldest(Handle busy)
+{
+    short i, oldest = -1;
+    long size;
+    for (i = 0; i < nkept; i++)
+        if (!kept[i].users && (!busy || ((Handle)kept[i].bm.bits_h != busy && (Handle)kept[i].bm.mask_h != busy)) &&
+            (oldest < 0 || kept[i].used < kept[oldest].used))
+            oldest = i;
+    if (oldest < 0) return 0;
+    size = IMAGE_BYTES(&kept[oldest].bm);
+    kept_bytes -= size;
+    free(kept[oldest].url);
+    stage.dispose(&kept[oldest].bm);
+    kept[oldest] = kept[--nkept];
+    return size;
+}
+
 /* Make room for need bytes under limit by letting go of images no window is showing,
    least recently shown first; returns whether there's room */
 static Boolean kept_trim(long need, long limit)
 {
-    while (kept_bytes + need > limit) {
-        short i, oldest = -1;
-        for (i = 0; i < nkept; i++)
-            if (!kept[i].users && (oldest < 0 || kept[i].used < kept[oldest].used)) oldest = i;
-        if (oldest < 0) return false;
-        kept_bytes -= IMAGE_BYTES(&kept[oldest].bm);
-        free(kept[oldest].url);
-        stage.dispose(&kept[oldest].bm);
-        kept[oldest] = kept[--nkept];
-    }
+    while (kept_bytes + need > limit)
+        if (!kept_drop_oldest(NULL)) return false;
     return true;
 }
 
@@ -904,12 +917,16 @@ static Boolean kept_add(const char *url, short aw, short ah, const Image *bm)
 {
     long limit = image_memory_k() * 1024L, size = IMAGE_BYTES(bm);
     Kept *k;
+    char *name;
     if (size > limit || !kept_trim(size, limit)) return false;
-    if (!(k = realloc(kept, (nkept + 1) * sizeof(Kept)))) return false;
+    /* the grow-zone procedure can let go of kept images while these two allocate, so the
+       new one takes its place in the list only after them */
+    if (!(name = malloc(strlen(url) + 1))) return false;
+    if (!(k = realloc(kept, (nkept + 1) * sizeof(Kept)))) { free(name); return false; }
     kept = k;
     k = &kept[nkept];
-    if (!(k->url = malloc(strlen(url) + 1))) return false;
-    strcpy(k->url, url);
+    strcpy(name, url);
+    k->url = name;
     k->aw = aw;
     k->ah = ah;
     k->bm = *bm;
@@ -5862,6 +5879,7 @@ static Browser *new_browser(WindowPtr behind)
     Browser *x, *y;
     Rect r, t;
     short n = 0;
+    while (MaxBlock() < WINDOW_ROOM && make_room()) {}
     if (MaxBlock() < WINDOW_ROOM || !(x = calloc(1, sizeof *x))) {
         InitCursor();
         StopAlert(ALERT_MEMORY, NULL);
@@ -6119,7 +6137,7 @@ int mill_run(WindowPtr splash)
     Boolean welcome;
 
     sys_init();  /* System 6 or 7: which calls to use */
-    mem_init();
+    mem_init(kept_drop_oldest);
     local_fetch = fetch_for_page;
     InitCursor();
     setup_menus();

@@ -69,9 +69,12 @@ Boolean sys_next_event(EventRecord *ev, long sleep);
 
 /* A reserve of memory, the Mac's "rainy day" block: when the heap is full, the Memory
    Manager is given it (through a grow-zone function), so the Toolbox can still draw,
-   put up an alert, and keep Mill working. mem_short takes it back if there's room, and
+   put up an alert, and keep Mill working. Before the reserve, the grow-zone function
+   calls release_one, again each time it frees something, until it returns 0: it lets go
+   of one thing Mill can do without (a cached image) and returns the bytes that freed. It
+   must not allocate, or free busy. mem_short takes the reserve back if there's room, and
    says whether it's still gone: memory has run out. */
-void mem_init(void);
+void mem_init(long (*release_one)(Handle busy));
 Boolean mem_short(void);
 /* For mill://about: what's free in Mill's heap, counting what can be purged, and the heap's whole size */
 void mem_report(long *free, long *total);
