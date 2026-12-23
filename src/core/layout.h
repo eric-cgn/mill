@@ -94,6 +94,10 @@ typedef struct {
     unsigned char *seen;    /* for each link, nonzero if it's been visited: the platform's to fill in */
 } PageColors;
 
+/* How many entries of each of the Layout's lists a layout used (and measured tables), so
+   the next layout of the same page can start with room for that many */
+typedef struct { long lines, runs, gen, links, anchors, boxes, tables; } LayoutRoom;
+
 typedef struct {
     MLine *lines; long nlines, cap_lines;   /* sorted by y; table cells sit side by side */
     Run *runs; long nruns, cap_runs;
@@ -104,10 +108,14 @@ typedef struct {
     PageColors col;
     long height;
     short width, tallest;                   /* tallest line, for finding the lines near a y */
+    LayoutRoom used;
 } Layout;
 
 /* Returns 0, -1 when out of memory, or -2 when progress said to stop */
 int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width);
+/* The same, with room in each list at the start for what room says (a past layout's used,
+   for the same page), or with NULL, for what the page seems to need */
+int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, const LayoutRoom *room);
 void layout_free(Layout *L);
 /* How many pixels up a run of this size and face is drawn off the baseline: raised for SUP,
    negative for SUB, else 0 */

@@ -1778,17 +1778,19 @@ static int relayout(void)
 {
     long i;
     int err;
+    LayoutRoom room;
     if (!br->have_page) return 0;
+    room = br->lay.used;    /* the page's last layout, if it had one, says how much room to start with */
     layout_free(&br->lay);
     set_status("Laying out\311");
     br->have_page = false;   /* nothing draws the layout while it's being made */
     layout_stops = br->loading && !stopped;
     qd_m.progress = laying_out;
-    err = layout_doc(&br->lay, &br->doc, &qd_m, br->view_r.right - br->view_r.left);
+    err = layout_doc_room(&br->lay, &br->doc, &qd_m, br->view_r.right - br->view_r.left, &room);
     while (err == -1 && make_room()) {
         /* room made: try again */
         layout_free(&br->lay);
-        err = layout_doc(&br->lay, &br->doc, &qd_m, br->view_r.right - br->view_r.left);
+        err = layout_doc_room(&br->lay, &br->doc, &qd_m, br->view_r.right - br->view_r.left, &room);
     }
     qd_m.progress = NULL;
     br->have_page = true;
@@ -5306,7 +5308,7 @@ static void print_page(void)
     SetPort(br->win);
     qd_m.progress = print_laying_out;
     qd_m.zoom = 0;          /* a sheet is at normal size */
-    err = layout_doc(&play, &br->doc, &qd_m, paper.right - paper.left);
+    err = layout_doc_room(&play, &br->doc, &qd_m, paper.right - paper.left, &br->lay.used);
     qd_m.zoom = zoom_step ? LADDER[zoom_step] : 0;
     qd_m.progress = NULL;
     if (!err && !(starts = paginate(&play, paper.bottom - paper.top - 2 * edge, &npages))) err = -1;

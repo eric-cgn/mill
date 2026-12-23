@@ -52,7 +52,7 @@ typedef struct { MStyle s; short space, asc, desc, lead; char has_space, has_lin
 typedef struct { long text; short len, width; MStyle s; } Word;
 
 typedef struct {
-    Measured *tables; long n, cap;
+    Measured *tables; long n, cap, step;
     int shown;              /* the progress last reported */
     int stopped;            /* progress said to stop */
     Styled styles[STYLES], *last; int nstyles, next_style;
@@ -105,13 +105,24 @@ static char *copy_string(const char *s)
     return c;
 }
 
-static int grow(void **p, long *cap, long need, long size)
+/* The lists start with room for what the layout is likely to need (layout_doc_room). When
+   one runs short, it grows by a fixed step, never by doubling. */
+#define STEP_LINES 64
+#define STEP_RUNS 64
+#define STEP_GEN 256
+#define STEP_LINKS 32
+#define STEP_ANCHORS 16
+#define STEP_BOXES 32
+#define STEP_CELLS 16
+#define STEP_COLORS 16
+
+static int grow(void **p, long *cap, long need, long size, long step)
 {
     long n;
     void *q;
     if (need <= *cap) return 0;
-    n = *cap ? *cap : 64;
-    while (n < need) n *= 2;
+    n = *cap + step;
+    if (n < need) n = need;
     if (!(q = realloc(*p, n * size))) return -1;
     *p = q;
     *cap = n;
@@ -223,7 +234,7 @@ short layout_shift(short size, unsigned char face)
 static Run *add_run(State *S, const Ctx *c)
 {
     Run *r;
-    if (grow((void **)&S->L->runs, &S->L->cap_runs, S->L->nruns + 1, sizeof(Run))) { S->oom = 1; return NULL; }
+    if (grow((void **)&S->L->runs, &S->L->cap_runs, S->L->nruns + 1, sizeof(Run), STEP_RUNS)) { S->oom = 1; return NULL; }
     r = &S->L->runs[S->L->nruns++];
     memset(r, 0, sizeof *r);
     r->color = c->color;
@@ -234,7 +245,7 @@ static Run *add_run(State *S, const Ctx *c)
 static long add_gen(State *S, const char *s, long len)
 {
     long at = S->L->gen_len;
-    if (grow((void **)&S->L->gen, &S->L->cap_gen, at + len, 1)) { S->oom = 1; return 0; }
+    if (grow((void **)&S->L->gen, &S->L->cap_gen, at + len, 1, STEP_GEN)) { S->oom = 1; return 0; }
     memcpy(S->L->gen + at, s, len);
     S->L->gen_len += len;
     return at;
@@ -243,7 +254,7 @@ static long add_gen(State *S, const char *s, long len)
 static void add_box(State *S, long y, short x, short w, short h, short thick, unsigned char color)
 {
     Box *b;
-    if (grow((void **)&S->L->boxes, &S->L->cap_boxes, S->L->nboxes + 1, sizeof(Box))) { S->oom = 1; return; }
+    if (grow((void **)&S->L->boxes, &S->L->cap_boxes, S->L->nboxes + 1, sizeof(Box), STEP_BOXES)) { S->oom = 1; return; }
     b = &S->L->boxes[S->L->nboxes++];
     b->y = y; b->x = x; b->w = w; b->h = h; b->thick = (signed char)thick; b->color = color;
 }
@@ -375,7 +386,7 @@ __attribute__((optimize("O2"))) static void finish_line(State *S, int force, con
         if (S->align == ALIGN_CENTER) shift = (right - left - used) / 2;
         else if (S->align == ALIGN_RIGHT) shift = right - left - used;
         if (shift > 0) for (i = S->line_first; i < L->nruns; i++) if (L->runs[i].kind != RUN_RULE) L->runs[i].x += shift;
-        if (grow((void **)&L->lines, &L->cap_lines, L->nlines + 1, sizeof(MLine))) { S->oom = 1; return; }
+        if (grow((void **)&L->lines, &L->cap_lines, L->nlines + 1, sizeof(MLine), STEP_LINES)) { S->oom = 1; return; }
         ln = &L->lines[L->nlines++];
         ln->y = S->y;
         ln->ascent = asc;
@@ -836,7 +847,7 @@ static void place_float(State *S, long node, const Ctx *c)
     r->font = total_h;  /* drawn from its line's top */
     r->face = (unsigned char)border;
     r->link = c->link;
-    if (grow((void **)&S->L->lines, &S->L->cap_lines, S->L->nlines + 1, sizeof(MLine))) { S->oom = 1; return; }
+    if (grow((void **)&S->L->lines, &S->L->cap_lines, S->L->nlines + 1, sizeof(MLine), STEP_LINES)) { S->oom = 1; return; }
     ln = &S->L->lines[S->L->nlines++];
     ln->y = y + vspace;
     ln->ascent = total_h;
@@ -908,6 +919,22 @@ typedef struct {
     char fixed[MAX_COLS];
 } Grid;
 
+/* The most cells collect can find in a table: its TD and TH, in rows where collect looks */
+static long count_cells(const Doc *d, long parent)
+{
+    long k, j, n = 0;
+    for (k = NODE(d, parent)->first; k >= 0; k = NODE(d, k)->next) {
+        short t = NODE(d, k)->tag;
+        if (t != TAG_TR) {
+            if (t != TAG_TEXT && t != TAG_TABLE && t != TAG_CAPTION && NODE(d, k)->first >= 0) n += count_cells(d, k);
+            continue;
+        }
+        for (j = NODE(d, k)->first; j >= 0; j = NODE(d, j)->next)
+            if (NODE(d, j)->tag == TAG_TD || NODE(d, j)->tag == TAG_TH) n++;
+    }
+    return n;
+}
+
 static void collect(State *S, Grid *g, long parent)
 {
     const Doc *d = S->d;
@@ -934,7 +961,7 @@ static void collect(State *S, Grid *g, long parent)
             if (rs < 1) rs = 1;
             if (rs > 256) rs = 256;
             if (col + cs > MAX_COLS) cs = MAX_COLS - col;
-            if (grow((void **)&g->cells, &g->cap, g->ncells + 1, sizeof(Cell))) { S->oom = 1; return; }
+            if (grow((void **)&g->cells, &g->cap, g->ncells + 1, sizeof(Cell), STEP_CELLS)) { S->oom = 1; return; }
             cl = &g->cells[g->ncells++];
             memset(cl, 0, sizeof *cl);
             cl->node = j;
@@ -993,7 +1020,7 @@ static unsigned char color_index(State *S, const char *v)
     long rgb = layout_color(v), i;
     if (rgb < 0) return 0;
     for (i = 1; i < pc->n; i++) if (pc->rgb[i] == rgb) return (unsigned char)i;
-    if (pc->n >= 256 || grow((void **)&pc->rgb, &pc->cap, pc->n ? pc->n + 1 : 2, sizeof(long))) return 0;
+    if (pc->n >= 256 || grow((void **)&pc->rgb, &pc->cap, pc->n ? pc->n + 1 : 2, sizeof(long), STEP_COLORS)) return 0;
     if (!pc->n) pc->n = 1;
     pc->rgb[pc->n] = rgb;
     return (unsigned char)pc->n++;
@@ -1050,6 +1077,7 @@ static int build_grid(State *S, long node, const Ctx *c, Grid *g, short pad, sho
     short k;
     memset(g, 0, sizeof *g);
     g->caption = -1;
+    if ((g->cap = count_cells(d, node)) > 0 && !(g->cells = malloc(g->cap * sizeof(Cell)))) g->cap = 0;
     collect(S, g, node);
     known = mm && mm->cells && mm->ncells == g->ncells ? mm->cells : NULL;
     if (keep && !known && g->ncells) *keep = malloc(g->ncells * 2 * sizeof(short));
@@ -1184,7 +1212,7 @@ static void table(State *S, long node, Ctx c)
             if (wpx > 0 && !wpct && wpx > m.min) m.max = wpx;
             free(g->cells);
             free(g);
-            if (grow((void **)&S->sh->tables, &S->sh->cap, S->sh->n + 1, sizeof(Measured))) { free(m.cells); S->oom = 1; return; }
+            if (grow((void **)&S->sh->tables, &S->sh->cap, S->sh->n + 1, sizeof(Measured), S->sh->step)) { free(m.cells); S->oom = 1; return; }
             S->sh->tables[S->sh->n++] = m;
             mm = &S->sh->tables[S->sh->n - 1];
         }
@@ -1389,7 +1417,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
         if (S->measure) break;  /* measuring: nothing to record */
         if ((v = html_attr(d, n, "name"))) {
             Layout *L = S->L;
-            if (grow((void **)&L->anchors, &L->cap_anchors, L->nanchors + 1, sizeof(Anchor)) ||
+            if (grow((void **)&L->anchors, &L->cap_anchors, L->nanchors + 1, sizeof(Anchor), STEP_ANCHORS) ||
                 !(L->anchors[L->nanchors].name = copy_string(v))) {
                 S->oom = 1;
                 return;
@@ -1399,7 +1427,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
         }
         if ((v = html_attr(d, n, "href"))) {
             Layout *L = S->L;
-            if (grow((void **)&L->links, &L->cap_links, L->nlinks + 1, sizeof(char *)) ||
+            if (grow((void **)&L->links, &L->cap_links, L->nlinks + 1, sizeof(char *), STEP_LINKS) ||
                 !(L->links[L->nlinks] = copy_string(v))) {
                 S->oom = 1;
                 return;
@@ -1596,15 +1624,88 @@ static void fit(void **p, long *cap, long n, long size)
     if (*p && n > 0 && (q = realloc(*p, n * size))) { *p = q; *cap = n; }
 }
 
+/* How much of each list a page is likely to need, from one look at its nodes, for its
+   first layout. Lines come from the text that isn't spaces, as if it were set in a
+   column half the width, and from what starts a line of its own. Each line likely has a
+   run or more, and links make more. Each table and cell may have a frame and a fill. Links
+   and anchors are A's HREFs and NAMEs. Generated text is an OL item's number. Measuring
+   tables keeps one entry for each TABLE. */
+static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
+{
+    long i, vis = 0, starts = 0, cells = 0, tables = 0, href = 0, name = 0, numbered = 0;
+    long col = (long)width * 9 / (zoom > 9 ? zoom : 9) / 2;
+    for (i = 0; i < d->nnodes; i++) {
+        const Node *n = NODE(d, i);
+        switch (n->tag) {
+        case TAG_TEXT: {
+            const char *t = d->text + n->text, *e = t + n->len;
+            for (; t < e; t++) if (*t != ' ' && *t != '\n' && *t != '\r' && *t != '\t') vis++;
+            break;
+        }
+        case TAG_A:
+            if (html_attr(d, n, "href")) href++;
+            if (html_attr(d, n, "name")) name++;
+            break;
+        case TAG_TABLE: tables++; break;
+        case TAG_TD: case TAG_TH: cells++; break;
+        case TAG_LI:
+            starts++;
+            if (n->parent >= 0 && NODE(d, n->parent)->tag == TAG_OL) numbered++;
+            break;
+        case TAG_BR: case TAG_P: case TAG_DT: case TAG_DD: starts++; break;
+        case TAG_IMG: case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA: starts++; break;
+        }
+    }
+    if (col < 40) col = 40;
+    r->lines = vis * 6 / col + starts / 2 + starts % 2 + cells + 8;
+    r->runs = r->lines + r->lines / 4 + href / 2 + 8;
+    r->gen = numbered * 6;
+    r->links = href;
+    r->anchors = name;
+    r->boxes = cells + tables;
+    r->tables = tables;
+}
+
+/* Room in a list for n entries of size bytes, made at the start; 0, or -1 without the memory */
+static int room_for(void **p, long *cap, long n, long size)
+{
+    if (n <= 0) return 0;
+    if (!(*p = malloc(n * size))) return -1;
+    *cap = n;
+    return 0;
+}
+
 int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
+{
+    return layout_doc_room(L, d, m, width, NULL);
+}
+
+int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, const LayoutRoom *room)
 {
     State S;
     Shared sh;
     Ctx c;
+    LayoutRoom r;
     long i;
     memset(L, 0, sizeof *L);
     memset(&S, 0, sizeof S);
     memset(&sh, 0, sizeof sh);
+    /* Room for each list at the start: what the page's last layout used, and a little more
+       (the width may have changed), or else a guess from the page */
+    if (room && (room->lines || room->runs)) {
+        r = *room;
+        r.lines += r.lines / 16 + 4;
+        r.runs += r.runs / 16 + 4;
+        r.boxes += r.boxes / 16;
+        r.gen += r.gen / 16;
+    } else guess_room(d, width, m->zoom, &r);
+    if (room_for((void **)&L->lines, &L->cap_lines, r.lines, sizeof(MLine)) ||
+        room_for((void **)&L->runs, &L->cap_runs, r.runs, sizeof(Run)) ||
+        room_for((void **)&L->gen, &L->cap_gen, r.gen, 1) ||
+        room_for((void **)&L->links, &L->cap_links, r.links, sizeof(char *)) ||
+        room_for((void **)&L->anchors, &L->cap_anchors, r.anchors, sizeof(Anchor)) ||
+        room_for((void **)&L->boxes, &L->cap_boxes, r.boxes, sizeof(Box))) S.oom = 1;
+    sh.step = r.tables > 4 ? r.tables : 4;
     S.L = L; S.d = d; S.m = m; S.sh = &sh;
     S.basefont = 3;
     S.lstyle = 'd';
@@ -1623,8 +1724,10 @@ int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
     L->col.link = color_index(&S, html_attr(d, NODE(d, 0), "link"));
     L->col.vlink = color_index(&S, html_attr(d, NODE(d, 0), "vlink"));
     sh.words = calloc(WORDS, sizeof(Word));
-    walk(&S, 0, c);
-    finish_line(&S, 0, &c);
+    if (!S.oom) {
+        walk(&S, 0, c);
+        finish_line(&S, 0, &c);
+    }
     for (i = 0; i < sh.n; i++) free(sh.tables[i].cells);
     free(sh.tables);
     free(sh.words);
@@ -1633,6 +1736,13 @@ int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width)
         if (L->lines[i].y + L->lines[i].height > L->height) L->height = L->lines[i].y + L->lines[i].height;
     L->height += ZS(&S, MARGIN);
     if (L->nlines) qsort(L->lines, L->nlines, sizeof(MLine), by_y);
+    L->used.lines = L->nlines;
+    L->used.runs = L->nruns;
+    L->used.gen = L->gen_len;
+    L->used.links = L->nlinks;
+    L->used.anchors = L->nanchors;
+    L->used.boxes = L->nboxes;
+    L->used.tables = sh.n;
     fit((void **)&L->lines, &L->cap_lines, L->nlines, sizeof(MLine));
     fit((void **)&L->runs, &L->cap_runs, L->nruns, sizeof(Run));
     fit((void **)&L->gen, &L->cap_gen, L->gen_len, 1);
