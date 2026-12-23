@@ -20,8 +20,9 @@ long imagemap_for(const Doc *d, long img)
     use = hash ? hash + 1 : use;
     if (!*use) return -1;
     for (i = 0; i < d->nnodes; i++) {
+        const Node *n = NODE_AT(d, i);
         const char *name;
-        if (NODE(d, i)->tag == TAG_MAP && (name = html_attr(d, NODE(d, i), "name")) && eq_ci(name, use)) return i;
+        if (n->tag == TAG_MAP && (name = html_attr(d, n, "name")) && eq_ci(name, use)) return i;
     }
     return -1;
 }

@@ -992,7 +992,7 @@ static Boolean images_collect(void)
     br->image_of = calloc(br->doc.nnodes, sizeof(short));
     if (!br->image_of) return false;
     for (i = 0; i < br->doc.nnodes; i++) {
-        const Node *n = NODE(&br->doc, i);
+        const Node *n = NODE_AT(&br->doc, i);
         const char *src;
         char url[300];
         short k, aw, ah;

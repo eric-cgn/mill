@@ -167,6 +167,7 @@ __attribute__((optimize("O2"))) static long decode(const char *src, long len, ch
 typedef struct {
     Doc *doc;
     long stack[64];
+    short tags[64];     /* each open node's tag, so closing tags needn't look up the nodes */
     int depth;
 } Parser;
 
@@ -176,7 +177,7 @@ static int open_index(Parser *p, int tag)
 {
     int i;
     for (i = p->depth - 1; i > 0; i--)
-        if (NODE_AT(p->doc, p->stack[i])->tag == tag) return i;
+        if (p->tags[i] == tag) return i;
     return -1;
 }
 
@@ -187,7 +188,7 @@ static void close_within(Parser *p, int tag, int stop1, int stop2)
 {
     int i;
     for (i = p->depth - 1; i > 0; i--) {
-        int t = NODE_AT(p->doc, p->stack[i])->tag;
+        int t = p->tags[i];
         if (t == tag) { p->depth = i; return; }
         if (t == stop1 || t == stop2) return;
     }
@@ -254,14 +255,21 @@ static long attr_pairs(const char *attrs, long attrs_len, char *out)
     return n + 1;
 }
 
-/* A tag's attributes onto node: a first pass finds the most room they need, and they go
-   where attr_room finds it */
+/* A tag's attributes onto node. They never take more than twice their raw length and one
+   more. Each pair takes a byte of name or more and the byte before it: a tag's attributes
+   start with the space, tab, line break, or slash that ended its name, and the next pair
+   starts after such a byte or after the quote that ended a value. It gives its name, its
+   value (decoding only shortens it), and two 0s, which is no more than twice what it took,
+   and a 0 ends them all. (ISINDEX's own "name=isindex" has no byte before it, but it's
+   longer than two.) When the chunk being filled has that much room, they go straight
+   there. Else a first pass finds just how much room they need, and they go where
+   attr_room finds it. */
 static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
 {
     Doc *d = p->doc;
-    long need, at, used;
+    long need = 2 * attrs_len + 1, at, used;
     char *out;
-    if (!(need = attr_pairs(attrs, attrs_len, NULL))) return 0;
+    if ((d->attr_fill < 0 || need > ATTR_CHUNK - d->attr_used) && !(need = attr_pairs(attrs, attrs_len, NULL))) return 0;
     if (!(out = attr_room(d, need, &at))) return -1;
     if (!(used = attr_pairs(attrs, attrs_len, out))) return 0;     /* none after all: nothing was kept */
     if (d->attr_fill >= 0 && out == d->attrs[d->attr_fill] + d->attr_used) d->attr_used += used;
@@ -293,7 +301,7 @@ static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
     }
     if ((node = add_node(p->doc, tag, current(p))) < 0) return -1;
     if (attrs_len > 0 && put_attrs(p, node, attrs, attrs_len)) return -1;
-    if (!is_void(tag) && p->depth < 64) p->stack[p->depth++] = node;
+    if (!is_void(tag) && p->depth < 64) { p->tags[p->depth] = tag; p->stack[p->depth++] = node; }
     return 0;
 }
 
@@ -351,14 +359,16 @@ static void set_title(Doc *d, const char *s, long len)
     d->title[o] = 0;
 }
 
+/* Where what (upper case, starting with '<') starts in s[from..len), without case, or len */
 static long find_ci(const char *s, long from, long len, const char *what)
 {
-    long i, k, wl = strlen(what);
-    for (i = from; i + wl <= len; i++) {
-        for (k = 0; k < wl && upper(s[i + k]) == what[k]; k++) {}
-        if (k == wl) return i;
+    const char *p = s + from, *last = s + len - strlen(what), *w, *q;
+    for (;; p++) {
+        while (p <= last && *p != '<') p++;
+        if (p > last) return len;
+        for (q = p + 1, w = what + 1; *w && upper(*q) == *w; q++, w++) {}
+        if (!*w) return p - s;
     }
-    return len;
 }
 
 /* Whether name[0..n) is what, an upper-case tag name, without case */
@@ -384,56 +394,56 @@ static int named(const char *name, long n, const char *what)
    made to need the most, and on random pages. */
 long html_text_bound(const char *src, long len)
 {
-    long i = 0, n = 0;
-    while (i < len) {
-        const char *lt = memchr(src + i, '<', len - i);
-        long j, name_start;
+    /* the bytes inside a tag that matter: its end, and quotes */
+    static const unsigned char in_tag[256] = { ['>'] = 1, ['"'] = 1, ['\''] = 1 };
+    const unsigned char *p = (const unsigned char *)src, *e = p + len, *t, *name;
+    long n = 0;
+    while (p < e) {
         int closing;
-        char c1, q = 0;
-        if (!lt) { n += len - i; break; }
-        n += (lt - src) - i;
-        i = lt - src;
-        if (i + 1 >= len) { n++; break; }
-        c1 = src[i + 1];
-        if (!((c1 | 32) >= 'a' && (c1 | 32) <= 'z') && c1 != '/' && c1 != '!' && c1 != '?') { n++; i++; continue; }
-        if (c1 == '!' && i + 3 < len && src[i + 2] == '-' && src[i + 3] == '-') {
-            j = i + 4;
-            while (j + 2 < len && !(src[j] == '-' && src[j + 1] == '-' && src[j + 2] == '>')) j++;
-            i = (j + 2 < len) ? j + 3 : len;
+        unsigned char c1;
+        long name_len;
+        const char *end_with = NULL;
+        int area = 0;
+        for (t = p; t < e && *t != '<'; t++) {}
+        n += t - p;
+        if ((p = t) >= e) break;
+        if (p + 1 >= e) { n++; break; }
+        c1 = p[1];
+        if (!((c1 | 32) >= 'a' && (c1 | 32) <= 'z') && c1 != '/' && c1 != '!' && c1 != '?') { n++; p++; continue; }
+        if (c1 == '!' && p + 3 < e && p[2] == '-' && p[3] == '-') {
+            for (t = p + 4; t + 2 < e && !(t[0] == '-' && t[1] == '-' && t[2] == '>'); t++) {}
+            p = t + 2 < e ? t + 3 : e;
             continue;
         }
         if (c1 == '!' || c1 == '?') {
-            j = i + 2;
-            while (j < len && src[j] != '>') j++;
-            i = j < len ? j + 1 : len;
+            for (t = p + 2; t < e && *t != '>'; t++) {}
+            p = t < e ? t + 1 : e;
             continue;
         }
         closing = c1 == '/';
-        name_start = i + 1 + closing;
-        j = name_start;
-        while (j < len && src[j] != '>' && src[j] != ' ' && src[j] != '\t' && src[j] != '\n' && src[j] != '\r' && src[j] != '/') j++;
-        {
-            long name_len = j - name_start;
-            const char *name = src + name_start, *end_with = NULL;
-            int area = 0;
-            while (j < len && (q || src[j] != '>')) {
-                if (!q && (src[j] == '"' || src[j] == '\'')) q = src[j];
-                else if (q && src[j] == q) q = 0;
-                j++;
-            }
-            i = j < len ? j + 1 : len;
-            if (closing || name_len < 5 || name_len > 8) continue;
-            if (named(name, name_len, "ISINDEX")) { n += 255; continue; }
-            if (named(name, name_len, "SCRIPT")) end_with = "</SCRIPT";
-            else if (named(name, name_len, "STYLE")) end_with = "</STYLE";
-            else if (named(name, name_len, "TITLE")) end_with = "</TITLE";
-            else if (named(name, name_len, "TEXTAREA")) { end_with = "</TEXTAREA"; area = 1; }
-            if (!end_with) continue;
-            j = find_ci(src, i, len, end_with);
-            if (area) n += j - i;
-            while (j < len && src[j] != '>') j++;
-            i = j < len ? j + 1 : len;
+        name = t = p + 1 + closing;
+        while (t < e && *t != '>' && *t != ' ' && *t != '\t' && *t != '\n' && *t != '\r' && *t != '/') t++;
+        name_len = t - name;
+        /* to the '>' that isn't in quotes: a quoted stretch is skipped whole */
+        for (;;) {
+            unsigned char q;
+            while (t < e && !in_tag[*t]) t++;
+            if (t >= e || *t == '>') break;
+            for (q = *t++; t < e && *t != q; t++) {}
+            if (t < e) t++;
         }
+        p = t < e ? t + 1 : e;
+        if (closing || name_len < 5 || name_len > 8) continue;
+        if (named((const char *)name, name_len, "ISINDEX")) { n += 255; continue; }
+        if (named((const char *)name, name_len, "SCRIPT")) end_with = "</SCRIPT";
+        else if (named((const char *)name, name_len, "STYLE")) end_with = "</STYLE";
+        else if (named((const char *)name, name_len, "TITLE")) end_with = "</TITLE";
+        else if (named((const char *)name, name_len, "TEXTAREA")) { end_with = "</TEXTAREA"; area = 1; }
+        if (!end_with) continue;
+        t = (const unsigned char *)src + find_ci(src, (const char *)p - src, len, end_with);
+        if (area) n += t - p;   /* a TEXTAREA's is text */
+        while (t < e && *t != '>') t++;
+        p = t < e ? t + 1 : e;
     }
     return n;
 }
@@ -455,6 +465,7 @@ __attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src
     doc->charset = page_charset;
     if (add_node(doc, TAG_HTML, -1) < 0) return -1;
     p.stack[0] = 0;
+    p.tags[0] = TAG_HTML;
     p.depth = 1;
     /* room for the most text the page can make, at once (it's trimmed to fit after) */
     {

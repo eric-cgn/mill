@@ -108,7 +108,7 @@ int forms_build(Forms *F, const Doc *d)
     long i, p, k;
     memset(F, 0, sizeof *F);
     for (i = 0; i < d->nnodes; i++) {
-        const Node *n = NODE(d, i);
+        const Node *n = NODE_AT(d, i);
         Field *f;
         const char *v;
         if (n->tag != TAG_INPUT && n->tag != TAG_SELECT && n->tag != TAG_TEXTAREA) continue;

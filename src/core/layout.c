@@ -1632,14 +1632,14 @@ static void fit(void **p, long *cap, long n, long size)
 }
 
 /* How much of each list a page is likely to need, from one look at its nodes, for its
-   first layout. Lines come from the text that isn't spaces, as if it were set in a
-   column half the width, and from what starts a line of its own. Each line likely has a
-   run or more, and links make more. Each table and cell may have a frame and a fill. Links
-   and anchors are A's HREFs and NAMEs. Generated text is an OL item's number. Measuring
-   tables keeps one entry for each TABLE. */
+   first layout. Lines come from the text without the white space around it, as if it were
+   set in a column half the width, and from what starts a line of its own. Each line
+   likely has a run or more, and links and styles (B to NOBR) make more. Each table and
+   cell may have a frame and a fill. Links and anchors are A's HREFs and NAMEs. Generated
+   text is an OL item's number. Measuring tables keeps one entry for each TABLE. */
 static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
 {
-    long i, vis = 0, starts = 0, cells = 0, tables = 0, href = 0, name = 0, numbered = 0;
+    long i, vis = 0, styles = 0, starts = 0, cells = 0, tables = 0, href = 0, name = 0, numbered = 0;
     long col = (long)width * 9 / (zoom > 9 ? zoom : 9) / 2;
     /* a chunk at a time, as the nodes are in order */
     for (i = 0; i < d->nnodes; i += NODE_CHUNK) {
@@ -1647,12 +1647,17 @@ static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
         for (; n < end; n++) {
             short t = n->tag;
             if (t == TAG_TEXT) {
-                const char *p = d->text + n->text, *e = p + n->len;
-                for (; p < e; p++) if (*p != ' ' && *p != '\n' && *p != '\r' && *p != '\t') vis++;
+                /* its length less the white space at its ends: none, for the white space
+                   between tags, which is most of the text of some pages */
+                const unsigned char *p = (const unsigned char *)d->text + n->text, *e = p + n->len;
+                while (p < e && *p <= ' ') p++;
+                while (e > p && e[-1] <= ' ') e--;
+                vis += e - p;
             } else if (t == TAG_A) {
                 if (html_attr(d, n, "href")) href++;
                 if (html_attr(d, n, "name")) name++;
-            } else if (t == TAG_TABLE) tables++;
+            } else if (t >= TAG_B && t <= TAG_NOBR) styles++;
+            else if (t == TAG_TABLE) tables++;
             else if (t == TAG_TD || t == TAG_TH) cells++;
             else if (t == TAG_LI || t == TAG_BR || t == TAG_P || t == TAG_DT || t == TAG_DD || t == TAG_IMG ||
                      t == TAG_INPUT || t == TAG_SELECT || t == TAG_TEXTAREA) {
@@ -1663,7 +1668,7 @@ static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
     }
     if (col < 40) col = 40;
     r->n[ROOM_LINES] = vis * 6 / col + starts / 2 + starts % 2 + cells + 8;
-    r->n[ROOM_RUNS] = r->n[ROOM_LINES] + r->n[ROOM_LINES] / 4 + href / 2 + 8;
+    r->n[ROOM_RUNS] = r->n[ROOM_LINES] + r->n[ROOM_LINES] / 4 + (href + styles) / 2 + 8;
     r->n[ROOM_GEN] = numbered * 6;
     r->n[ROOM_LINKS] = href;
     r->n[ROOM_ANCHORS] = name;
