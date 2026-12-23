@@ -162,8 +162,22 @@ static void test_parse(void)
     html_free(&d);
 }
 
-/* Every fixture page, pages made to need the most for their length, and random pages
-   parse whole. */
+/* The parse makes room for the page's text once, at html_text_bound, and stops if the
+   text would need more. Every fixture page, pages made to need the most for their length,
+   and random pages, in each charset, parse whole and make no more text than that. */
+static int parse_room_ok(const char *src, long len)
+{
+    static const int charsets[] = { CHARSET_GUESS, CHARSET_MAC, CHARSET_LATIN1, CHARSET_UTF8 };
+    long bound = html_text_bound(src, len);
+    int c, ok = 1;
+    Doc d;
+    for (c = 0; c < 4; c++) {
+        if (html_parse_charset(&d, src, len, charsets[c]) || d.text_len > bound) ok = 0;
+        html_free(&d);
+    }
+    return ok;
+}
+
 static void test_parse_room(void)
 {
     static const char *const pages[] = {
@@ -175,33 +189,57 @@ static void test_parse_room(void)
         "<isindex>", "<ISINDEX PROMPT=\"&lt;&gt;\">x", "<a b c d e f g h>", "<a/b/c/d>", "<a b=\"\"c=\"\"d=''e>",
         "<a b= c= d=>", "<p =a = b>", "<a b=\"x>y\"c>", "<a b=\"unended", "<textarea>no end", "<title>x", "<<<<a<b<",
         "<!-- <a b=\" --><p c=\"x>y\">", "<a b=&amp;&lt;&#65;>", "<body a b><body c d>", "</a b c>", "<a\tb\nc\rd>", "<isindex a b c d><ISINDEX prompt=\"\">",
+        "plain text and nothing else", "<", "a<", "a < b > c", "<1>2<", "<script>a<b \"</script>hello world",
+        "<style>a<b '</style>more text here", "<title>a<b \"</title>the text after", "<textarea>x<y \"</textarea>more",
+        "<textarea>\r\nall of this</textarea>", "<TEXTAREA>a</TEXTAREA b=\">\">c", "</script>text<script x='>'>s</SCRIPT>t",
+        "<isindex prompt=\"" "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+        "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+        "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\">",
+        "<isindex><isindex><isindex><isindex><isindex><isindex>", "<scripts>x</scripts>y", "<!--x--y-->z<!-->w", "<!x>y<?z>w",
+        "&amp;&lt;&gt;&eacute;\xC3\xA9\xE2\x80\x99", "<a href='x'\"y\">z", "<title>no end", "<script>no end",
+    };
+    static const char *const pieces[] = {
+        "<", ">", "/", "!", "?", "-", "--", "=", "\"", "'", " ", "\t", "\r\n", "a", "b", "p", "x", "&", ";", "&amp;", "&lt",
+        "#", "\xC3\xA9", "\xE2\x80", "<script>", "</script>", "<style>", "</STYLE>", "<title>", "</title>", "<textarea>",
+        "</textarea>", "<isindex>", "<ISINDEX prompt=", "<!--", "-->", "<a ", "<p>", "</a>", "<input ", "<br>",
     };
     static const char alphabet[] = "<<<>>/!?-=\"' \tabpIi&;#x";
-    char page[200];
+    char page[400];
     unsigned long seed = 1;
     long i, k, len;
     int all = 1;
-    Doc d;
     for (i = 0; i < (long)(sizeof pages / sizeof pages[0]); i++) {
         char *src = slurp(pages[i], &len);
         CHECK(src != NULL);
         if (!src) continue;
-        CHECK(html_parse(&d, src, len) == 0);
-        html_free(&d);
+        CHECK(parse_room_ok(src, len));
         free(src);
     }
-    for (i = 0; i < (long)(sizeof worst / sizeof worst[0]); i++) {
-        CHECK(html_parse(&d, worst[i], strlen(worst[i])) == 0);
-        html_free(&d);
-    }
+    for (i = 0; i < (long)(sizeof worst / sizeof worst[0]); i++)
+        if (!parse_room_ok(worst[i], strlen(worst[i]))) { printf("FAIL parse room: %s\n", worst[i]); failures++; }
     for (i = 0; i < 20000; i++) {
-        len = 1 + i % (sizeof page - 1);
+        len = 1 + i % 199;
         for (k = 0; k < len; k++) {
             seed = seed * 1103515245UL + 12345UL;
             page[k] = alphabet[(seed >> 16) % (sizeof alphabet - 1)];
         }
-        if (html_parse(&d, page, len)) all = 0;
-        html_free(&d);
+        if (!parse_room_ok(page, len)) all = 0;
+    }
+    /* pages made of pieces of tags, so the raw text tags and ISINDEX come up too */
+    for (i = 0; i < 20000; i++) {
+        long want = 1 + i % 60;
+        len = 0;
+        for (k = 0; k < want; k++) {
+            const char *pc;
+            long n;
+            seed = seed * 1103515245UL + 12345UL;
+            pc = pieces[(seed >> 16) % (sizeof pieces / sizeof pieces[0])];
+            n = strlen(pc);
+            if (len + n > (long)sizeof page) break;
+            memcpy(page + len, pc, n);
+            len += n;
+        }
+        if (!parse_room_ok(page, len)) all = 0;
     }
     CHECK(all);
 }

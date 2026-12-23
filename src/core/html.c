@@ -90,9 +90,11 @@ static long add_node(Doc *d, int tag, long parent)
     return i;
 }
 
+/* The text has room made for it once, before the parse (html_text_bound), so it never
+   grows. Running out would mean the bound is wrong, and the page stops there. */
 static int add_text(Doc *d, const char *s, long len)
 {
-    if (grow((void **)&d->text, &d->cap_text, d->text_len + len, 1)) return -1;
+    if (d->text_len + len > d->cap_text) return -1;
     memcpy(d->text + d->text_len, s, len);
     d->text_len += len;
     return 0;
@@ -284,7 +286,7 @@ static int text(Parser *p, const char *s, long len)
     long node, n;
     if (len <= 0) return 0;
     /* decoded straight onto the end of the page's text, as it never gets longer */
-    if (grow((void **)&d->text, &d->cap_text, d->text_len + len, 1)) return -1;
+    if (d->text_len + len > d->cap_text) return -1;
     n = decode(s, len, d->text + d->text_len);
     if ((node = add_node(d, TAG_TEXT, current(p))) < 0) return -1;
     d->nodes[node].text = d->text_len;
@@ -328,6 +330,83 @@ static long find_ci(const char *s, long from, long len, const char *what)
     return len;
 }
 
+/* Whether name[0..n) is what, an upper-case tag name, without case */
+static int named(const char *name, long n, const char *what)
+{
+    long k;
+    for (k = 0; k < n && what[k] && upper(name[k]) == what[k]; k++) {}
+    return k == n && !what[k];
+}
+
+/* The most text a page can make, which is the room the parse makes for it at the start.
+   This loop splits the page into tags and text just as html_parse_charset does: the same
+   test for where a tag starts, the same ends for comments and for <! and <?, the same
+   quotes inside a tag, and the same raw text after SCRIPT, STYLE, TITLE, and TEXTAREA. It
+   counts every byte of text between tags and all of a TEXTAREA's, and 255 for each
+   ISINDEX. The parse adds text in two places only. text() takes a stretch of the page
+   between tags, or a TEXTAREA's (less at most a line break), and decodes it into at most
+   as many bytes: an entity of two or more bytes becomes one, a UTF-8 sequence becomes one
+   or none, and any other byte stays one. isindex() adds its prompt, which snprintf holds
+   to 255 bytes. Comments and SCRIPT, STYLE, and TITLE make no text. Each time text() asks
+   for room, what came before it decoded to no more than it counted, so it never asks for
+   more than this. tests/test_core.c (test_parse_room) checks it on the fixtures, on pages
+   made to need the most, and on random pages. */
+__attribute__((optimize("O2"))) long html_text_bound(const char *src, long len)
+{
+    long i = 0, n = 0;
+    while (i < len) {
+        const char *lt = memchr(src + i, '<', len - i);
+        long j, name_start;
+        int closing;
+        char c1, q = 0;
+        if (!lt) { n += len - i; break; }
+        n += (lt - src) - i;
+        i = lt - src;
+        if (i + 1 >= len) { n++; break; }
+        c1 = src[i + 1];
+        if (!((c1 | 32) >= 'a' && (c1 | 32) <= 'z') && c1 != '/' && c1 != '!' && c1 != '?') { n++; i++; continue; }
+        if (c1 == '!' && i + 3 < len && src[i + 2] == '-' && src[i + 3] == '-') {
+            j = i + 4;
+            while (j + 2 < len && !(src[j] == '-' && src[j + 1] == '-' && src[j + 2] == '>')) j++;
+            i = (j + 2 < len) ? j + 3 : len;
+            continue;
+        }
+        if (c1 == '!' || c1 == '?') {
+            j = i + 2;
+            while (j < len && src[j] != '>') j++;
+            i = j < len ? j + 1 : len;
+            continue;
+        }
+        closing = c1 == '/';
+        name_start = i + 1 + closing;
+        j = name_start;
+        while (j < len && src[j] != '>' && src[j] != ' ' && src[j] != '\t' && src[j] != '\n' && src[j] != '\r' && src[j] != '/') j++;
+        {
+            long name_len = j - name_start;
+            const char *name = src + name_start, *end_with = NULL;
+            int area = 0;
+            while (j < len && (q || src[j] != '>')) {
+                if (!q && (src[j] == '"' || src[j] == '\'')) q = src[j];
+                else if (q && src[j] == q) q = 0;
+                j++;
+            }
+            i = j < len ? j + 1 : len;
+            if (closing || name_len < 5 || name_len > 8) continue;
+            if (named(name, name_len, "ISINDEX")) { n += 255; continue; }
+            if (named(name, name_len, "SCRIPT")) end_with = "</SCRIPT";
+            else if (named(name, name_len, "STYLE")) end_with = "</STYLE";
+            else if (named(name, name_len, "TITLE")) end_with = "</TITLE";
+            else if (named(name, name_len, "TEXTAREA")) { end_with = "</TEXTAREA"; area = 1; }
+            if (!end_with) continue;
+            j = find_ci(src, i, len, end_with);
+            if (area) n += j - i;
+            while (j < len && src[j] != '>') j++;
+            i = j < len ? j + 1 : len;
+        }
+    }
+    return n;
+}
+
 int html_parse(Doc *doc, const char *src, long len)
 {
     return html_parse_charset(doc, src, len, 0);
@@ -345,9 +424,12 @@ __attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src
     if (add_node(doc, TAG_HTML, -1) < 0) return -1;
     p.stack[0] = 0;
     p.depth = 1;
-    /* the text is at most as long as the page: room for it at once, rather than room
-       twice over while it doubles (it's trimmed to fit after) */
-    if ((doc->text = malloc(len + 1))) doc->cap_text = len + 1;
+    /* room for the most text the page can make, at once (it's trimmed to fit after) */
+    {
+        long most = html_text_bound(src, len);
+        if (!(doc->text = malloc(most + 1))) return -1;
+        doc->cap_text = most;
+    }
 
     while (i < len) {
         long j, name_start;

@@ -43,6 +43,8 @@ int html_parse(Doc *doc, const char *src, long len);
    CHARSET_GUESS go by the page's META tag, else whether it's valid UTF-8 */
 int html_parse_charset(Doc *doc, const char *src, long len, int charset);
 void html_free(Doc *doc);
+/* The most bytes of text html_parse can make from a page, which it makes room for at the start */
+long html_text_bound(const char *src, long len);
 
 /* An attribute's value (Mac Roman, decoded), or NULL. Names are matched without case. */
 const char *html_attr(const Doc *doc, const Node *n, const char *name);
