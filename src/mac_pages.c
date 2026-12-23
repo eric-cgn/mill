@@ -197,7 +197,6 @@ static void about(Out *o, int check)
         "<LI>URL schemes: http://, https:// (through a proxy), file://, mill://, and more with Plug-Ins"
         "<LI>Character sets: UTF-8, ISO 8859-1, and Mac Roman"
         "<LI>Formats: GIF (static) and JPEG (baseline); more with Plug-Ins"
-        "<LI>Pages up to 192K for rendering, but larger for downloads"
         "<LI>Cookies: kept until you quit Mill</UL>"
         "<H3>Built-in pages</H3><UL>"
         "<LI><A HREF=\"mill://about\">mill://about</A>, this page"
