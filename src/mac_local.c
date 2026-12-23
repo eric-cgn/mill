@@ -332,13 +332,13 @@ int local_image(const char *url, Image *bm)
     bm->w = head_words[0];
     bm->h = head_words[1];
     bm->row_bytes = head_words[2];
-    bm->mask = NULL;
+    bm->mask_h = NULL;
     size = (long)bm->row_bytes * bm->h;
-    bm->bits = malloc(size);
-    if (bm->bits) memcpy(bm->bits, *h + 6, size);
+    bm->bits_h = image_mem(size);
+    if (bm->bits_h) memcpy(*bm->bits_h, *h + 6, size);
     HUnlock(h);
     ReleaseResource(h);
-    return bm->bits ? stage.bitmap(bm) : IMAGE_NO_MEMORY;
+    return bm->bits_h ? stage.bitmap(bm) : IMAGE_NO_MEMORY;
 }
 
 #ifdef MILL_MEMREPORT

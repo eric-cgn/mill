@@ -1553,7 +1553,7 @@ static void draw_page(short only)
     Rect area = br->view_r, under;
     Boolean part = page_limited;
     if (page_limited) SectRect(&br->view_r, &page_limit, &area);
-    if (only >= 0 && br->have_page && br->images[only].bm.mask) {
+    if (only >= 0 && br->have_page && br->images[only].bm.mask_h) {
         /* an image the page shows through: the page under it is drawn again first,
            over what stood in for it while it loaded */
         if (!image_area(only, &under) || !SectRect(&area, &under, &area)) return;
@@ -6236,8 +6236,8 @@ void memreport_main(void)
         for (i = 0; i < x->nimages; i++) {
             memreport_note(x->images[i].url, "Page: image list", 0);
             if (x->images[i].owned) {
-                memreport_note(x->images[i].bm.bits, "Page: images (not cached)", 0);
-                memreport_note(x->images[i].bm.mask, "Page: images (not cached)", 0);
+                memreport_note(x->images[i].bm.bits_h, "Page: images (not cached)", 1);
+                memreport_note(x->images[i].bm.mask_h, "Page: images (not cached)", 1);
             }
         }
         for (i = 0; i < x->hist_len; i++) memreport_note(x->history[i], "Window history", 0);
@@ -6246,8 +6246,8 @@ void memreport_main(void)
     memreport_note(kept, "Image cache", 0);
     for (i = 0; i < nkept; i++) {
         memreport_note(kept[i].url, "Image cache", 0);
-        memreport_note(kept[i].bm.bits, "Image cache", 0);
-        memreport_note(kept[i].bm.mask, "Image cache", 0);
+        memreport_note(kept[i].bm.bits_h, "Image cache", 1);
+        memreport_note(kept[i].bm.mask_h, "Image cache", 1);
     }
     memreport_note(&browsers, "Mill's globals", 0);
 }

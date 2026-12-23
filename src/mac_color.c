@@ -192,8 +192,8 @@ static void canvas_end(void *cv)
 {
     Canvas *c = cv;
     if (!c) return;
-    free(c->img.bits);
-    free(c->img.mask);
+    image_mem_free(c->img.bits_h);
+    image_mem_free(c->img.mask_h);
     free(c->xs);
     free(c->ys);
     free(c);
@@ -210,7 +210,7 @@ static int begin(void **cv, short w, short h, short sw, short sh)
     c->img.h = h;
     /* rows a multiple of 4 bytes, which CopyBits moves fastest; index 0 is white */
     c->img.row_bytes = (short)((w + 3) & ~3);
-    if (!(c->img.bits = calloc((long)c->img.row_bytes * h, 1))) { canvas_end(c); return IMAGE_NO_MEMORY; }
+    if (!(c->img.bits_h = image_mem((long)c->img.row_bytes * h))) { canvas_end(c); return IMAGE_NO_MEMORY; }
     if ((err = source_size(c, sw, sh)) != 0) { canvas_end(c); return err; }
     *cv = c;
     return 0;
@@ -222,8 +222,12 @@ static void put(void *cv, short x, short y, short w, short h, short kind, const 
     Canvas *c = cv;
     short step = kind == PIX_RGB ? 3 : 1, rb = c->img.row_bytes, mrb = IMAGE_ROW(c->img.w);
     short i, j;
+    unsigned char *bits, *mask;
     /* the first pixels say whether there's a mask: it starts covering nothing */
-    if (opaque && !c->img.mask && !(c->img.mask = calloc((long)mrb * c->img.h, 1))) opaque = NULL;
+    if (opaque && !c->img.mask_h && !(c->img.mask_h = image_mem((long)mrb * c->img.h))) opaque = NULL;
+    /* where they are now: nothing below moves them */
+    bits = *c->img.bits_h;
+    mask = c->img.mask_h ? *c->img.mask_h : NULL;
     for (j = 0; j < h; j++) {
         long sy = (long)y + j, k = (long)j * w;
         short y0, y1;
@@ -239,14 +243,14 @@ static void put(void *cv, short x, short y, short w, short h, short kind, const 
             g = step == 3 ? dark[p[1]] : r;
             b = step == 3 ? dark[p[2]] : r;
             for (ty = y0; ty < y1; ty++) {
-                unsigned char *out = c->img.bits + (long)ty * rb;
+                unsigned char *out = bits + (long)ty * rb;
                 const unsigned char *t = BAYER[ty & 3];
                 for (tx = x0; tx < x1; tx++) {
                     short d = t[tx & 3];
                     out[tx] = (unsigned char)CUBE((r + d) >> 4, (g + d) >> 4, (b + d) >> 4);
                 }
-                if (c->img.mask) {
-                    unsigned char *m = c->img.mask + (long)ty * mrb;
+                if (mask) {
+                    unsigned char *m = mask + (long)ty * mrb;
                     for (tx = x0; tx < x1; tx++) m[tx >> 3] |= 0x80 >> (tx & 7);
                 }
             }
@@ -258,15 +262,15 @@ static void put(void *cv, short x, short y, short w, short h, short kind, const 
 static int finish(void *cv, int photo, Image *out)
 {
     Canvas *c = cv;
-    unsigned char *m = c->img.mask;
+    unsigned char *m = c->img.mask_h ? *c->img.mask_h : NULL;
     short x, y, mrb = IMAGE_ROW(c->img.w);
     Boolean all = true;
     for (y = 0; m && all && y < c->img.h; y++)
         for (x = 0; all && x < c->img.w; x++) all = (m[(long)y * mrb + (x >> 3)] & (0x80 >> (x & 7))) != 0;
-    if (m && all) { free(m); c->img.mask = NULL; }
+    if (m && all) { image_mem_free(c->img.mask_h); c->img.mask_h = NULL; }
     *out = c->img;
     out->photo = (char)photo;
-    c->img.bits = c->img.mask = NULL;
+    c->img.bits_h = c->img.mask_h = NULL;
     return 0;
 }
 
@@ -288,7 +292,8 @@ static void gray_draw(const Image *b, const Rect *in)
     if (!(row = malloc(2L * w))) return;
     if (canvas_new(&c, w, b->h, w, b->h) == 0) {
         for (y = 0; y < b->h; y++) {
-            const unsigned char *px = b->bits + (long)y * b->row_bytes, *m = b->mask ? b->mask + (long)y * mrb : NULL;
+            /* where they are now: canvas_rect can move memory, but only after the row is read */
+            const unsigned char *px = *b->bits_h + (long)y * b->row_bytes, *m = b->mask_h ? *b->mask_h + (long)y * mrb : NULL;
             for (x = 0; x < w; x++) {
                 row[x] = gray[px[x]];
                 row[w + x] = !m || (m[x >> 3] & (0x80 >> (x & 7)));
@@ -310,8 +315,11 @@ static void draw(const Image *b, const Rect *in)
     BitMap mask;
     RGBColor fore, back;
     if ((qd.thePort->portBits.rowBytes & 0xC000) != 0xC000) { gray_draw(b, in); return; }
+    /* locked only while QuickDraw reads them, so the Memory Manager can move them after */
+    HLock((Handle)b->bits_h);
+    if (b->mask_h) HLock((Handle)b->mask_h);
     memset(&pm, 0, sizeof pm);
-    pm.baseAddr = (Ptr)b->bits;
+    pm.baseAddr = (Ptr)*b->bits_h;
     pm.rowBytes = (short)(b->row_bytes | 0x8000);
     SetRect(&pm.bounds, 0, 0, b->w, b->h);
     pm.hRes = pm.vRes = 72L << 16;
@@ -324,9 +332,9 @@ static void draw(const Image *b, const Rect *in)
     GetBackColor(&back);
     ForeColor(blackColor);
     BackColor(whiteColor);
-    if (!b->mask) CopyBits((BitMap *)&pm, &qd.thePort->portBits, &pm.bounds, in, srcCopy, NULL);
+    if (!b->mask_h) CopyBits((BitMap *)&pm, &qd.thePort->portBits, &pm.bounds, in, srcCopy, NULL);
     else if (!qd.thePort->grafProcs) {
-        mask.baseAddr = (Ptr)b->mask;
+        mask.baseAddr = (Ptr)*b->mask_h;
         mask.rowBytes = IMAGE_ROW(b->w);
         mask.bounds = pm.bounds;
         CopyMask((BitMap *)&pm, &mask, &qd.thePort->portBits, &pm.bounds, &pm.bounds, in);
@@ -337,7 +345,7 @@ static void draw(const Image *b, const Rect *in)
         short x, y, x0, w = b->w, h = b->h, rb = IMAGE_ROW(b->w), dw = in->right - in->left, dh = in->bottom - in->top;
 #define COVERED(m, x) ((m)[(x) >> 3] & (0x80 >> ((x) & 7)))
         for (y = 0; y < h; y++) {
-            const unsigned char *m = b->mask + (long)y * rb, *next = y + 1 < h ? m + rb : NULL;
+            const unsigned char *m = *b->mask_h + (long)y * rb, *next = y + 1 < h ? m + rb : NULL;
             for (x = 0; x < w;) {
                 Rect from, to;
                 Boolean down;
@@ -352,15 +360,17 @@ static void draw(const Image *b, const Rect *in)
         }
 #undef COVERED
     }
+    if (b->mask_h) HUnlock((Handle)b->mask_h);
+    HUnlock((Handle)b->bits_h);
     RGBForeColor(&fore);
     RGBBackColor(&back);
 }
 
 static void dispose(Image *b)
 {
-    free(b->bits);
-    free(b->mask);
-    b->bits = b->mask = NULL;
+    image_mem_free(b->bits_h);
+    image_mem_free(b->mask_h);
+    b->bits_h = b->mask_h = NULL;
 }
 
 /* One of Mill's own 1-bit images, as grays */
@@ -374,12 +384,13 @@ static int bitmap(Image *b)
     if (!(row = malloc(2L * w))) { image_free(b); return IMAGE_NO_MEMORY; }
     if ((err = begin(&c, w, h, w, h)) != 0) { free(row); image_free(b); return err; }
     for (y = 0; y < h; y++) {
-        const unsigned char *bits = b->bits + (long)y * b->row_bytes, *mask = b->mask ? b->mask + (long)y * b->row_bytes : NULL;
+        /* where they are now: put can move memory, but only after the row is read */
+        const unsigned char *bits = *b->bits_h + (long)y * b->row_bytes, *mask = b->mask_h ? *b->mask_h + (long)y * b->row_bytes : NULL;
         for (x = 0; x < w; x++) {
             row[x] = bits[x >> 3] & (0x80 >> (x & 7)) ? 0 : 255;
             row[w + x] = !mask || (mask[x >> 3] & (0x80 >> (x & 7)));
         }
-        put(c, 0, y, w, 1, PIX_GRAY, row, b->mask ? row + w : NULL);
+        put(c, 0, y, w, 1, PIX_GRAY, row, b->mask_h ? row + w : NULL);
     }
     free(row);
     image_free(b);
@@ -441,9 +452,9 @@ static int icon_new(Image *out, short w, short h)
     out->w = w;
     out->h = h;
     out->row_bytes = (short)((w + 3) & ~3);
-    out->bits = malloc((long)out->row_bytes * h);
-    out->mask = calloc((long)IMAGE_ROW(w) * h, 1);
-    if (out->bits && out->mask) return 0;
+    out->bits_h = image_mem((long)out->row_bytes * h);
+    out->mask_h = image_mem((long)IMAGE_ROW(w) * h);
+    if (out->bits_h && out->mask_h) return 0;
     dispose(out);
     return IMAGE_NO_MEMORY;
 }
@@ -452,7 +463,7 @@ static int icon_new(Image *out, short w, short h)
    handle, then the mask's rows, the bitmap's, its color table, and its pixels */
 static int cicn(const unsigned char *d, long len, Image *out)
 {
-    unsigned char lut[256];
+    unsigned char lut[256], *bits, *mask;
     const unsigned char *mrows, *table, *prows;
     short prb, depth, w, h, mrb, brb, n, x, y, k;
     if (len < 82) return -1;
@@ -478,12 +489,14 @@ static int cicn(const unsigned char *d, long len, Image *out)
         lut[be16(table + 4) & 0x8000 ? k : e[1]] = nearest(e[2], e[4], e[6]);
     }
     if (icon_new(out, w, h)) return IMAGE_NO_MEMORY;
+    bits = *out->bits_h;
+    mask = *out->mask_h;
     for (y = 0; y < h; y++) {
         const unsigned char *row = prows + (long)y * prb, *mrow = mrows + (long)y * mrb;
         for (x = 0; x < w; x++) {
             long bit = (long)x * depth;
-            out->bits[(long)y * out->row_bytes + x] = lut[(row[bit >> 3] >> (8 - depth - (bit & 7))) & ((1 << depth) - 1)];
-            if (mrow[x >> 3] & (0x80 >> (x & 7))) out->mask[(long)y * IMAGE_ROW(w) + (x >> 3)] |= 0x80 >> (x & 7);
+            bits[(long)y * out->row_bytes + x] = lut[(row[bit >> 3] >> (8 - depth - (bit & 7))) & ((1 << depth) - 1)];
+            if (mrow[x >> 3] & (0x80 >> (x & 7))) mask[(long)y * IMAGE_ROW(w) + (x >> 3)] |= 0x80 >> (x & 7);
         }
     }
     return 0;
@@ -496,6 +509,7 @@ static int color_member(OSType type, const unsigned char *data, long len, const 
     static unsigned char four[16];      /* the 16-color table's cube colors, once they're known */
     static Boolean have_four;
     short side, depth, x, y, mrb;
+    unsigned char *bits;
     switch (type) {
     case 'ics8': side = 16; depth = 8; break;
     case 'ics4': side = 16; depth = 4; break;
@@ -516,14 +530,15 @@ static int color_member(OSType type, const unsigned char *data, long len, const 
         have_four = true;
     }
     if (icon_new(out, side, side)) return IMAGE_NO_MEMORY;
+    bits = *out->bits_h;
     for (y = 0; y < side; y++)
         for (x = 0; x < side; x++)
-            out->bits[(long)y * out->row_bytes + x] =
+            bits[(long)y * out->row_bytes + x] =
                 depth == 8 ? data[y * side + x] : four[(data[y * side / 2 + x / 2] >> (x & 1 ? 0 : 4)) & 15];
     /* the 'ics#' or 'ICN#': its bitmap, then its mask, in rows of 2 or 4 bytes as a mask's are */
     mrb = side / 8;
-    if (mask) memcpy(out->mask, mask + (long)mrb * side, (long)mrb * side);
-    else outline_mask(out->bits, out->row_bytes, side, side, out->mask);
+    if (mask) memcpy(*out->mask_h, mask + (long)mrb * side, (long)mrb * side);
+    else outline_mask(bits, out->row_bytes, side, side, *out->mask_h);
     return 0;
 }
 

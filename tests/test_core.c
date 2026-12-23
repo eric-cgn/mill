@@ -806,7 +806,7 @@ static void save_pbm(const Image *b, const char *path)
     short y;
     if (!f) return;
     fprintf(f, "P4\n%d %d\n", b->w, b->h);
-    for (y = 0; y < b->h; y++) fwrite(b->bits + (long)y * b->row_bytes, 1, (b->w + 7) / 8, f);
+    for (y = 0; y < b->h; y++) fwrite(*b->bits_h + (long)y * b->row_bytes, 1, (b->w + 7) / 8, f);
     fclose(f);
 }
 
@@ -1022,9 +1022,9 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
     reports = last_pct = 0; stop_at = 100;
     CHECK(image_decode(src, len, w, h, &b, count_progress, NULL) == 0);
     CHECK(reports > 0);
-    if (b.bits) {
+    if (b.bits_h) {
         CHECK(b.w == w && b.h == h && b.row_bytes % 2 == 0);
-        for (i = 0; i < (long)b.row_bytes * h; i++) { unsigned char v = b.bits[i]; while (v) { black += v & 1; v >>= 1; } }
+        for (i = 0; i < (long)b.row_bytes * h; i++) { unsigned char v = (*b.bits_h)[i]; while (v) { black += v & 1; v >>= 1; } }
         printf("%-14s %dx%d -> %dx%d, %ld%% black\n", name, nw, nh, w, h, black * 100 / ((long)w * h));
         CHECK(black > 0 && black < (long)w * h);
         snprintf(path, sizeof path, "/tmp/out-%s-%dx%d.pbm", name, w, h);
@@ -1035,8 +1035,8 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
             for (k = 0; k < 2; k++) {
                 Image c;
                 piece = sizes[k];
-                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits &&
-                      !memcmp(c.bits, b.bits, (long)b.row_bytes * h) && !c.mask == !b.mask);
+                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits_h &&
+                      !memcmp(*c.bits_h, *b.bits_h, (long)b.row_bytes * h) && !c.mask_h == !b.mask_h);
                 CHECK(last_kinds == 1 << PIX_GRAY);     /* grays, as the sink asked */
                 image_free(&c);
             }
@@ -1047,13 +1047,13 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
                 Image c;
                 long cb = 0;
                 want_rgb = 1;
-                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits && !c.mask == !b.mask);
+                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits_h && !c.mask_h == !b.mask_h);
                 CHECK(last_kinds == 1 << PIX_RGB || (src[0] != 'G' && last_kinds == 1 << PIX_GRAY));
-                if (c.bits && src[0] == 'G')
-                    CHECK(!memcmp(c.bits, b.bits, (long)b.row_bytes * h) &&
-                          (!b.mask || !memcmp(c.mask, b.mask, (long)b.row_bytes * h)));
-                else if (c.bits) {
-                    for (i = 0; i < (long)c.row_bytes * h; i++) { unsigned char v = c.bits[i]; while (v) { cb += v & 1; v >>= 1; } }
+                if (c.bits_h && src[0] == 'G')
+                    CHECK(!memcmp(*c.bits_h, *b.bits_h, (long)b.row_bytes * h) &&
+                          (!b.mask_h || !memcmp(*c.mask_h, *b.mask_h, (long)b.row_bytes * h)));
+                else if (c.bits_h) {
+                    for (i = 0; i < (long)c.row_bytes * h; i++) { unsigned char v = (*c.bits_h)[i]; while (v) { cb += v & 1; v >>= 1; } }
                     CHECK(labs(cb - black) * 50 <= black);
                 }
                 image_free(&c);
@@ -1066,7 +1066,7 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
     /* stopping partway gives nothing */
     if (len > 4096) {
         reports = last_pct = 0; stop_at = 10;
-        CHECK(image_decode(src, len, w, h, &b, count_progress, NULL) == -1 && !b.bits);
+        CHECK(image_decode(src, len, w, h, &b, count_progress, NULL) == -1 && !b.bits_h);
     }
     free(src);
 }
@@ -1866,36 +1866,36 @@ static void test_transparent(void)
     /* at its own size and twice it, each pixel's mask follows its source pixel */
     len = make_gif(gif, 8, 4, 1, checks);
     for (scale = 1; scale <= 2; scale++) {
-        CHECK(image_decode(gif, len, 8 * scale, 4 * scale, &b, NULL, NULL) == 0 && b.mask);
-        if (!b.mask) continue;
+        CHECK(image_decode(gif, len, 8 * scale, 4 * scale, &b, NULL, NULL) == 0 && b.mask_h);
+        if (!b.mask_h) continue;
         ok = 1;
         for (y = 0; y < b.h; y++)
             for (x = 0; x < b.w; x++) {
                 int covered = checks(x / scale, y / scale) != 3;
-                if (bit_at(b.mask, b.row_bytes, x, y) != covered || bit_at(b.bits, b.row_bytes, x, y) != covered) ok = 0;
+                if (bit_at(*b.mask_h, b.row_bytes, x, y) != covered || bit_at(*b.bits_h, b.row_bytes, x, y) != covered) ok = 0;
             }
         CHECK(ok);
         image_free(&b);
-        CHECK(!b.bits && !b.mask);
+        CHECK(!b.bits_h && !b.mask_h);
     }
     /* half size: each target pixel is its nearest source pixel, in the mask and the bits */
-    CHECK(image_decode(gif, len, 4, 2, &b, NULL, NULL) == 0 && b.mask);
-    if (b.mask) {
+    CHECK(image_decode(gif, len, 4, 2, &b, NULL, NULL) == 0 && b.mask_h);
+    if (b.mask_h) {
         ok = 1;
         for (y = 0; y < b.h; y++)
             for (x = 0; x < b.w; x++) {
                 int covered = checks(2 * x, 2 * y) != 3;
-                if (bit_at(b.mask, b.row_bytes, x, y) != covered || (!covered && bit_at(b.bits, b.row_bytes, x, y))) ok = 0;
+                if (bit_at(*b.mask_h, b.row_bytes, x, y) != covered || (!covered && bit_at(*b.bits_h, b.row_bytes, x, y))) ok = 0;
             }
         CHECK(ok);
     }
     image_free(&b);
     /* no transparent color, or one no pixel uses: no mask */
     len = make_gif(gif, 8, 4, 0, checks);
-    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits && !b.mask);
+    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits_h && !b.mask_h);
     image_free(&b);
     len = make_gif(gif, 8, 4, 1, all_black);
-    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits && !b.mask);
+    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits_h && !b.mask_h);
     image_free(&b);
 }
 
@@ -1982,12 +1982,12 @@ static void test_out_of_memory(void)
     /* images: nothing made, and IMAGE_NO_MEMORY rather than bad data */
     gif_len = make_gif(gif, 8, 4, 1, checks);
     allocs = 0;
-    CHECK(image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) == 0 && b.mask);
+    CHECK(image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) == 0 && b.mask_h);
     image_free(&b);
     total = allocs;
     for (k = 0; k < total; k++) {
         allocs = 0; fail_at = k; fail_rest = 1;
-        if (image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) != IMAGE_NO_MEMORY || b.bits || b.mask) image_ok = 0;
+        if (image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) != IMAGE_NO_MEMORY || b.bits_h || b.mask_h) image_ok = 0;
         fail_at = -1;
         image_free(&b);
     }

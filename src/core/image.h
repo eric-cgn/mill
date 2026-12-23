@@ -3,18 +3,27 @@
 #ifndef MILL_IMAGE_H
 #define MILL_IMAGE_H
 
+/* The memory an image's pixels and mask are kept in. On the Mac it is a handle, so the
+   Memory Manager can move it to keep the heap in one piece, and whoever reads it reads
+   through the handle each time; drawing locks it first (HLock) and unlocks it after. In
+   the host tests it is plain memory reached the same way. image_mem gives size bytes, all
+   0, or NULL without the memory. */
+typedef unsigned char **ImageMem;
+ImageMem image_mem(long size);
+void image_mem_free(ImageMem m);
+
 /* An image as the image stage keeps it: w x h pixels in rows of row_bytes. This stage's
    have one bit per pixel, 1 is black, rows padded to 16 bits (QuickDraw's BitMap layout);
-   the color stage's (mac_color.c) have a byte. mask, one bit per pixel in rows padded to
-   16 bits, has 1 where the image covers the page and 0 where the page shows through (bits
-   are 0 there too); NULL when it covers it all, as most do. photo is nonzero for an image
-   whose tones are stretched when it's dithered to 1 bit (canvas_finish). */
-typedef struct { short w, h, row_bytes; unsigned char *bits, *mask; char photo; } Image;
+   the color stage's (mac_color.c) have a byte. mask_h, one bit per pixel in rows padded to
+   16 bits, has 1 where the image covers the page and 0 where the page shows through (the
+   pixels are 0 there too); NULL when it covers it all, as most do. photo is nonzero for an
+   image whose tones are stretched when it's dithered to 1 bit (canvas_finish). */
+typedef struct { short w, h, row_bytes; ImageMem bits_h, mask_h; char photo; } Image;
 
 /* A 1-bit row's bytes for w pixels, as in a mask */
 #define IMAGE_ROW(w) ((short)(((w) + 15) / 16 * 2))
 /* The memory an image's pixels and mask take */
-#define IMAGE_BYTES(b) ((long)(b)->row_bytes * (b)->h + ((b)->mask ? (long)IMAGE_ROW((b)->w) * (b)->h : 0))
+#define IMAGE_BYTES(b) ((long)(b)->row_bytes * (b)->h + ((b)->mask_h ? (long)IMAGE_ROW((b)->w) * (b)->h : 0))
 
 #define IMAGE_NO_MEMORY (-2)
 

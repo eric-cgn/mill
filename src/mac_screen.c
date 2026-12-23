@@ -10,17 +10,22 @@ void mono_draw(const Image *b, const Rect *in)
     BitMap bm;
     bm.rowBytes = b->row_bytes;
     SetRect(&bm.bounds, 0, 0, b->w, b->h);
-    if (b->mask) {
+    /* locked only while QuickDraw reads them, so the Memory Manager can move them after */
+    HLock((Handle)b->bits_h);
+    if (b->mask_h) {
         /* transparent parts: clear where the image covers, then add its black, so the
            page (a dark cell too) shows through the rest */
-        bm.baseAddr = (Ptr)b->mask;
+        HLock((Handle)b->mask_h);
+        bm.baseAddr = (Ptr)*b->mask_h;
         CopyBits(&bm, &qd.thePort->portBits, &bm.bounds, in, srcBic, NULL);
-        bm.baseAddr = (Ptr)b->bits;
+        HUnlock((Handle)b->mask_h);
+        bm.baseAddr = (Ptr)*b->bits_h;
         CopyBits(&bm, &qd.thePort->portBits, &bm.bounds, in, srcOr, NULL);
     } else {
-        bm.baseAddr = (Ptr)b->bits;
+        bm.baseAddr = (Ptr)*b->bits_h;
         CopyBits(&bm, &qd.thePort->portBits, &bm.bounds, in, srcCopy, NULL);
     }
+    HUnlock((Handle)b->bits_h);
 }
 
 int mono_icon(const IconFamily *f, Image *out)

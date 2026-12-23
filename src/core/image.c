@@ -4,6 +4,31 @@
 #include "image.h"
 #include "pixels.h"
 
+#ifdef macintosh
+#include <Multiverse.h>
+#endif
+
+
+/* ------------------------------------------------------------ memory */
+
+#ifdef macintosh
+ImageMem image_mem(long size) { return (ImageMem)NewHandleClear(size); }
+void image_mem_free(ImageMem m) { if (m) DisposeHandle((Handle)m); }
+#else
+ImageMem image_mem(long size)
+{
+    ImageMem m = malloc(sizeof *m);
+    if (m && !(*m = calloc(size, 1))) { free(m); m = NULL; }
+    return m;
+}
+void image_mem_free(ImageMem m)
+{
+    if (!m) return;
+    free(*m);
+    free(m);
+}
+#endif
+
 
 /* ------------------------------------------------------------ scaling */
 
@@ -13,7 +38,7 @@ typedef struct {
     unsigned char *px;
     short w, h, sw, sh;
     short *xs, *ys;     /* source column/row -> first target column/row; sw+1 and sh+1 long */
-    unsigned char *mask;    /* a Image mask at the target size, or NULL; see put_mask */
+    ImageMem mask;          /* an Image mask at the target size, or NULL; see put_mask */
     unsigned char *tmp;     /* a row given as RGB, as grays */
     long ntmp;
 } Gray;
@@ -39,7 +64,7 @@ static int gray_init(Gray *g, short w, short h, short sw, short sh)
 
 static void gray_free(Gray *g)
 {
-    free(g->px); free(g->xs); free(g->ys); free(g->mask); free(g->tmp);
+    free(g->px); free(g->xs); free(g->ys); image_mem_free(g->mask); free(g->tmp);
 }
 
 static short row_bytes(short w) { return (short)((w + 15) / 16 * 2); }
@@ -47,7 +72,7 @@ static short row_bytes(short w) { return (short)((w + 15) / 16 * 2); }
 /* Start a mask, covering nothing: a GIF's frame may not fill its whole image */
 static int mask_init(Gray *g)
 {
-    g->mask = calloc((long)row_bytes(g->w) * g->h, 1);
+    g->mask = image_mem((long)row_bytes(g->w) * g->h);
     return g->mask ? 0 : -1;
 }
 
@@ -55,9 +80,10 @@ static int mask_init(Gray *g)
 static void put_mask(Gray *g, long sx, long sy)
 {
     short x, y, rb = row_bytes(g->w);
+    unsigned char *m = *g->mask;
     if (sx < 0 || sy < 0 || sx >= g->sw || sy >= g->sh) return;
     for (y = g->ys[sy]; y < g->ys[sy + 1]; y++)
-        for (x = g->xs[sx]; x < g->xs[sx + 1]; x++) g->mask[(long)y * rb + (x >> 3)] |= 0x80 >> (x & 7);
+        for (x = g->xs[sx]; x < g->xs[sx + 1]; x++) m[(long)y * rb + (x >> 3)] |= 0x80 >> (x & 7);
 }
 
 /* Hand g's mask to out, with out's bits cleared where it's 0; none if it covers it all */
@@ -65,16 +91,19 @@ static void take_mask(Gray *g, Image *out)
 {
     long i, n = (long)out->row_bytes * out->h, all = 1;
     short x, y;
+    unsigned char *m, *bits;
     if (!g->mask) return;
+    m = *g->mask;
+    bits = *out->bits_h;
     /* the padding at the end of each row counts as covered, so a full mask is all ones */
     for (y = 0; y < out->h; y++)
-        for (x = out->w; x < out->row_bytes * 8; x++) g->mask[(long)y * out->row_bytes + (x >> 3)] |= 0x80 >> (x & 7);
+        for (x = out->w; x < out->row_bytes * 8; x++) m[(long)y * out->row_bytes + (x >> 3)] |= 0x80 >> (x & 7);
     for (i = 0; i < n; i++) {
-        out->bits[i] &= g->mask[i];
-        if (g->mask[i] != 0xFF) all = 0;
+        bits[i] &= m[i];
+        if (m[i] != 0xFF) all = 0;
     }
     if (all) return;
-    out->mask = g->mask;
+    out->mask_h = g->mask;
     g->mask = NULL;
 }
 
@@ -111,15 +140,17 @@ __attribute__((optimize("O2"))) static int dither(const Gray *g, Image *out)
     short w = g->w, h = g->h, x, y;
     short *rows = calloc(3 * (w + 3), sizeof(short));
     short *e0, *e1, *e2, *t;
+    unsigned char *bits;
     out->w = w;
     out->h = h;
     out->row_bytes = row_bytes(w);
-    out->bits = calloc((long)out->row_bytes * h, 1);
-    if (!rows || !out->bits) { free(rows); free(out->bits); out->bits = NULL; return IMAGE_NO_MEMORY; }
+    out->bits_h = image_mem((long)out->row_bytes * h);
+    if (!rows || !out->bits_h) { free(rows); image_mem_free(out->bits_h); out->bits_h = NULL; return IMAGE_NO_MEMORY; }
+    bits = *out->bits_h;    /* nothing below moves it */
     e0 = rows + 1; e1 = e0 + w + 3; e2 = e1 + w + 3;
     for (y = 0; y < h; y++) {
         const unsigned char *src = g->px + (long)y * w;
-        unsigned char *dst = out->bits + (long)y * out->row_bytes;
+        unsigned char *dst = bits + (long)y * out->row_bytes;
         for (x = 0; x < w; x++) {
             short v = src[x] + e0[x], err;
             if (v < 128) { dst[x >> 3] |= 0x80 >> (x & 7); err = v; } else err = v - 255;
@@ -221,9 +252,9 @@ void canvas_free(ImageCanvas *c)
 
 void image_free(Image *b)
 {
-    free(b->bits);
-    free(b->mask);
-    b->bits = b->mask = NULL;
+    image_mem_free(b->bits_h);
+    image_mem_free(b->mask_h);
+    b->bits_h = b->mask_h = NULL;
 }
 
 int image_icon(const char *type, const unsigned char *data, long len, Image *out)
@@ -240,13 +271,13 @@ int image_icon(const char *type, const unsigned char *data, long len, Image *out
     memset(out, 0, sizeof *out);
     out->w = out->h = side;
     out->row_bytes = side / 8;
-    if (!(out->bits = malloc(n))) return IMAGE_NO_MEMORY;
-    memcpy(out->bits, data, n);
+    if (!(out->bits_h = image_mem(n))) return IMAGE_NO_MEMORY;
+    if (masked && !(out->mask_h = image_mem(n))) { image_free(out); return IMAGE_NO_MEMORY; }
+    memcpy(*out->bits_h, data, n);
     if (masked) {
         long i;
-        if (!(out->mask = malloc(n))) { free(out->bits); out->bits = NULL; return IMAGE_NO_MEMORY; }
-        memcpy(out->mask, data + n, n);
-        for (i = 0; i < n; i++) out->bits[i] &= out->mask[i];   /* bits are 0 where the page shows */
+        memcpy(*out->mask_h, data + n, n);
+        for (i = 0; i < n; i++) (*out->bits_h)[i] &= (*out->mask_h)[i];   /* the pixels are 0 where the page shows */
     }
     return 0;
 }
