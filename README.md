@@ -89,7 +89,6 @@ from on or before December 25, 1997; later ones go to
 - System 6.0.3, MacTCP 1.1, or later
 - 700K free RAM
 - Recommended: System 6.0.8, 2 MB RAM
-- For color: a Mac with Color QuickDraw, which means a 68020 or later, and a color or gray screen
 - About 800K of disk for everything
 
 In color, an image takes about 8 times the memory it takes in black and white.

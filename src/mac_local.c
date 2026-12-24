@@ -230,15 +230,14 @@ const char *user_agent(void)
     return setting("user_agent", MILL_DEFAULT_AGENT);
 }
 
-/* The bookmarks a new Mill starts with, in slots 1 to 9, in the order the Welcome to the Internet
-   guide's Places page gives them. Slot 10 is left for the user. Once the user saves a bookmark,
+/* The bookmarks a new Mill starts with, in slots 1 to 8, in the order the Welcome to the Internet
+   guide's Places page gives them. Slots 9 and 10 are left for the user. Once the user saves a bookmark,
    the list is theirs, and a change here doesn't reach it (core/bookmarks.h). */
 static const char *const first_bookmarks[] = {
     "http://welcome.1in1e6.com/ Welcome to the Internet",
     "http://frogfind.com/ FrogFind",
     "http://info.cern.ch/ The First Web Site",
     "gopher://gopher.floodgap.com/ Floodgap Gopher",
-    "gopher://macintoshgarden.org/ Macintosh Garden Gopher",
     "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
     "finger://graph.no/oslo Weather by Finger",
     "dict://dict.org/d:internet Dictionary",

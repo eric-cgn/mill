@@ -55,13 +55,12 @@ static const char *const first21[] = {
     "time://time.nist.gov/ Correct Time"
 };
 
-/* 3.0's starting bookmarks (mac_local.c's first_bookmarks) */
+/* Mill's starting bookmarks (mac_local.c's first_bookmarks) */
 static const char *const first30[] = {
     "http://welcome.1in1e6.com/ Welcome to the Internet",
     "http://frogfind.com/ FrogFind",
     "http://info.cern.ch/ The First Web Site",
     "gopher://gopher.floodgap.com/ Floodgap Gopher",
-    "gopher://macintoshgarden.org/ Macintosh Garden Gopher",
     "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
     "finger://graph.no/oslo Weather by Finger",
     "dict://dict.org/d:internet Dictionary",
@@ -191,12 +190,12 @@ int main(void)
     {
         static const char *const none[] = { NULL };
         static const char *const want30[] = { first30[0], first30[1], first30[2], first30[3], first30[4], first30[5],
-            first30[6], first30[7], first30[8], "" };
+            first30[6], first30[7], "", "" };
         static const char *const mine30[] = { first30[0], first30[1], first30[2], "http://example.com/ Mine", first30[4],
-            first30[5], first30[6], first30[7], first30[8], "" };
+            first30[5], first30[6], first30[7], "", "" };
         /* a later Mill with one more starting bookmark, in the middle */
         static const char *const later[] = { first30[0], first30[1], "http://example.org/ New", first30[2], first30[3],
-            first30[4], first30[5], first30[6], first30[7], first30[8] };
+            first30[4], first30[5], first30[6], first30[7] };
         static const char *const blank10[] = { "", "", "", "", "", "", "", "", "", "" };
         /* 2.1.4's settings with CERN retitled, Floodgap emptied and one added in slot 9 */
         static const char *const v214[] = { "version=2.1.4",
@@ -242,50 +241,50 @@ int main(void)
             "bookmark6=", "bookmark7=", "bookmark8=", "bookmark9=", "bookmark10=", NULL };
         static const char *const v30[] = { "version=3.0d1", "bookmark2=http://example.com/ Mine", NULL };
 
-        /* a new Mill shows its nine, and slot 10 is empty */
+        /* a new Mill shows its eight, and slots 9 and 10 are empty */
         load(none);
         CHECK(!bookmarks_saved(&io));
-        CHECK(shown(first30, 9, want30));
-        CHECK(!strcmp(bookmark_get(&io, first30, 9, -1), "") && !strcmp(bookmark_get(&io, first30, 9, 10), ""));
+        CHECK(shown(first30, 8, want30));
+        CHECK(!strcmp(bookmark_get(&io, first30, 8, -1), "") && !strcmp(bookmark_get(&io, first30, 8, 10), ""));
         /* saving one saves all ten as they were shown */
-        bookmark_save(&io, first30, 9, 3, "http://example.com/ Mine");
+        bookmark_save(&io, first30, 8, 3, "http://example.com/ Mine");
         CHECK(bookmarks_saved(&io));
         CHECK(slots(mine30));
         /* a later change to the starting bookmarks doesn't touch the saved list */
-        CHECK(shown(later, 10, mine30));
-        bookmark_save(&io, later, 10, 9, "http://example.net/ Ten");
+        CHECK(shown(later, 9, mine30));
+        bookmark_save(&io, later, 9, 9, "http://example.net/ Ten");
         CHECK(!strcmp(get("bookmark3", ""), first30[2]) && !strcmp(get("bookmark10", ""), "http://example.net/ Ten"));
         /* an emptied slot stays empty */
         load(none);
-        bookmark_save(&io, first30, 9, 0, "");
-        CHECK(!strcmp(bookmark_get(&io, first30, 9, 0), ""));
-        CHECK(!strcmp(bookmark_get(&io, first30, 9, 1), first30[1]));
+        bookmark_save(&io, first30, 8, 0, "");
+        CHECK(!strcmp(bookmark_get(&io, first30, 8, 0), ""));
+        CHECK(!strcmp(bookmark_get(&io, first30, 8, 1), first30[1]));
         /* a slot missing from a saved list shows empty, not a starting bookmark */
         load(own20);
-        CHECK(shown(first30, 9, own20_want));
+        CHECK(shown(first30, 8, own20_want));
 
         /* 2.1.4's settings with some slots saved look as 2.1.4 showed them */
         upgrade(v214, 1);
         CHECK(slots(v214_want));
-        CHECK(shown(first30, 9, v214_want));
+        CHECK(shown(first30, 8, v214_want));
         upgrade(v214_all, 1);
         CHECK(slots(v214_all_want));
         /* 2.x settings without bookmarks get the new list */
         upgrade(v214_agent, 1);
         CHECK(!bookmarks_saved(&io));
-        CHECK(shown(first30, 9, want30));
+        CHECK(shown(first30, 8, want30));
         upgrade(v21_unset, 1);
         CHECK(!bookmarks_saved(&io));
         upgrade(v20_none, 1);
         CHECK(!bookmarks_saved(&io));
-        CHECK(shown(first30, 9, want30));
+        CHECK(shown(first30, 8, want30));
         /* settings from before 2.1 stay as they are */
         upgrade(dev201, 1);
         CHECK(slots(dev201_want));
         CHECK(is("user_agent", AGENT));
         CHECK(is("font_fixed", "Mill Mono"));
         upgrade(own20, 1);
-        CHECK(shown(first30, 9, own20_want));
+        CHECK(shown(first30, 8, own20_want));
         CHECK(is("bookmark2", NULL));
         upgrade(empty, 1);
         CHECK(slots(blank10));
