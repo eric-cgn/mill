@@ -89,15 +89,15 @@ static void put_mask(Gray *g, long sx, long sy)
 /* Hand g's mask to out, with out's bits cleared where it's 0; none if it covers it all */
 static void take_mask(Gray *g, Image *out)
 {
-    long i, n = (long)out->row_bytes * out->h, all = 1;
-    short x, y;
+    long i, n = (long)out->row_bytes * out->h, all = 1, x;
+    short y;
     unsigned char *m, *bits;
     if (!g->mask) return;
     m = *g->mask;
     bits = *out->bits_h;
     /* the padding at the end of each row counts as covered, so a full mask is all ones */
     for (y = 0; y < out->h; y++)
-        for (x = out->w; x < out->row_bytes * 8; x++) m[(long)y * out->row_bytes + (x >> 3)] |= 0x80 >> (x & 7);
+        for (x = out->w; x < (long)out->row_bytes * 8; x++) m[(long)y * out->row_bytes + (x >> 3)] |= 0x80 >> (x & 7);
     for (i = 0; i < n; i++) {
         bits[i] &= m[i];
         if (m[i] != 0xFF) all = 0;

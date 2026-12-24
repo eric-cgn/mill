@@ -945,7 +945,8 @@ static void collect(State *S, Grid *g, long parent)
     const Node *kn, *cn;
     long k, j;
     for (k = NODE_AT(d, parent)->first; k >= 0 && !S->oom; k = kn->next) {
-        short t, col = 0, i;
+        short t, col = 0;
+        long i;
         kn = NODE_AT(d, k);
         t = kn->tag;
         if (t == TAG_CAPTION) { if (g->caption < 0) g->caption = k; continue; }

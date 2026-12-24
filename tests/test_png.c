@@ -313,7 +313,7 @@ static void test_cut(const char *name, const unsigned char *d, long len, int int
     Ref r;
     Sink s;
     long y, x, whole = 0;
-    int n = want == IMG_RGB ? 3 : 1;
+    long n = want == IMG_RGB ? 3 : 1;
     memset(&s, 0, sizeof s);
     s.mask = -1;
     s.want = want;

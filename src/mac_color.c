@@ -112,13 +112,14 @@ static const Paint *color_print(GrafPtr port)
 static void color_links(Layout *L, const char *page, char *const *history, short n)
 {
     char url[300];
+    unsigned char *seen = L->nlinks ? calloc(L->nlinks, 1) : NULL;
     long i;
     short h;
     free(L->col.seen);
-    L->col.seen = L->nlinks ? calloc(L->nlinks, 1) : NULL;
-    for (i = 0; L->col.seen && i < L->nlinks; i++)
+    L->col.seen = seen;
+    for (i = 0; seen && i < L->nlinks; i++)
         if (!url_resolve(page, L->links[i], url, sizeof url))
-            for (h = 0; h < n && !L->col.seen[i]; h++) L->col.seen[i] = !strcmp(history[h], url);
+            for (h = 0; h < n && !seen[i]; h++) seen[i] = !strcmp(history[h], url);
 }
 
 static WindowPtr color_window(const Rect *r, WindowPtr behind)
