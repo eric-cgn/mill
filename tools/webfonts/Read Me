@@ -16,7 +16,8 @@ Web Fonts
 
   Mill Serif and Mill Mono are Web Fonts' alone, on every System, with TrueType or without: the
   bitmaps at 9, 10, 12, and 14 point, the outlines from 18 to 72 point, and the nearest of those
-  for any other size (16 point is drawn at 14). Times, Courier, or any font chosen by name or
+  for any other size (16 point is drawn at 14). In color, the outlines have smooth edges and
+  start at 14 point. Times, Courier, or any font chosen by name or
   named by a page's FACE is the System's alone. Lines in Mill Serif and Mill Mono are as tall as
   their own bitmaps or outlines make them, the same on every System.
 
@@ -43,17 +44,20 @@ Web Fonts
   each result's SHA-256, so a build gives the same fonts every time (fontTools 4.68.0).
 
   Code: the Plug-In in ../../plugins/fonts (MPlg 128 and its MIfc), which draws the outlines a
-  letter at a time as pages need them and keeps up to 24K of drawn letters, purgeable.
+  letter at a time as pages need them and keeps up to 24K of drawn letters, purgeable. MPlg 129,
+  Smooth Fonts, is its smooth build, which Mill loads in place of MPlg 128 when it draws in
+  color. It keeps up to 64K of drawn letters.
 
   It can also be opened with Font/DA Mover; the Bold and Italic strikes are FONTs of their own
   (see Styles). Font/DA Mover leaves the outlines and the code behind.
 
 Making it
   python3 build.py [--config fonts.json] [--out dist] [--cache cache] [--preview] [--styles]
-                   [--code "../../plugins/fonts/build/Web Fonts.flt"] [--table]
+                   [--code "../../plugins/fonts/build/Web Fonts.flt"]
+                   [--smooth "../../plugins/fonts/build/Smooth Fonts.flt"] [--table]
   Needs Python 3 with freetype-py 2.5.1, macresources 1.2, and fontTools 4.68.0 (and Pillow for
-  --preview). ../../build.sh disk runs it with --styles and --code, after building the code, in
-  the python:3.12-slim image pinned by digest, with those versions.
+  --preview). ../../build.sh disk runs it with --styles, --code, and --smooth, after building
+  the code, in the python:3.12-slim image pinned by digest, with those versions.
   It reads the fonts from the archives in fonts/ (--download: from the addresses in fonts.json,
   the X11 releases from x.org and Tinos's three files from google/fonts), checks each file's
   SHA-256, converts the BDF strikes and the outlines, and writes:

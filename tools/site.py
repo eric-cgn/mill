@@ -7,6 +7,10 @@ how to make one (SYSTEM_DISK). The disks carry their part numbers (tools/disk.py
 Program Disk; SYSTEM_PARTS for the System Disk's two editions).
 Only the newest few releases are listed (SHOWN).
 python3 tools/site.py site <site dir>     writes <site dir>/index.html, changes.html, latest.txt, and icon.gif
+python3 tools/site.py prerelease <site dir>
+                                          writes <site dir>/prerelease/index.html, the pre-release page,
+                                          from the pre-release's files in <site dir>/prerelease/download
+                                          (not linked from the main page)
 python3 tools/site.py notes VERSION       prints a version's change log entries as text'''
 
 import html, os, re, shutil, sys
@@ -65,12 +69,13 @@ def site(out):
     p = ['<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
          '<HTML><HEAD><TITLE>Mill</TITLE></HEAD><BODY>',
          '<H1><IMG SRC="icon.gif" WIDTH=32 HEIGHT=32 ALT=""> Mill</H1>',
-         '<P>A web browser for classic Macs. Freeware from OneInAMillion Software.',
-         '<P>Mill is a capable web browser for monochrome Macs. It is the most feature-complete, '
-         'no-nonsense browser available for the Plus and later.',
+         '<P>A web browser for monochrome and color Macintosh. Freeware from OneInAMillion Software.',
+         '<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and now for color '
+         'Macs, too! It is the most feature-complete, no-nonsense browser available for the Plus and later.',
          '<P><B>System Requirements:</B>',
          '<UL><LI>Mac Plus or later, 1 MB RAM<LI>System 6.0.3, MacTCP 1.1, or later<LI>700K free RAM'
          '<LI>Recommended: System 6.0.8, 2 MB RAM'
+         '<LI>For color: a Mac with Color QuickDraw, which means a 68020 or later, and a color or gray screen'
          '<LI>About 800K of disk for everything</UL>']
     if rel:
         v, files = rel[0]
@@ -95,6 +100,32 @@ def site(out):
     shutil.copy(os.path.join(here, '..', 'src', 'changes.html'), os.path.join(out, 'changes.html'))
 
 
+def prerelease(out):
+    '''The pre-release page: the betas' files, VERSIONbN, newest first'''
+    download = os.path.join(out, 'prerelease', 'download')
+    files = sorted(os.listdir(download)) if os.path.isdir(download) else []
+    what = {}
+    for f in files:
+        m = re.match(r'(?:Install-)?Mill-([0-9.]+b[0-9]+)\.(hqx|bin|image|image\.bin)$', f)
+        if m:
+            what.setdefault(m.group(1), []).append(f)
+    p = ['<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
+         '<HTML><HEAD><TITLE>Mill pre-release builds</TITLE></HEAD><BODY>',
+         '<H1>Mill pre-release builds</H1>',
+         '<P>These have not been tested. Install with caution.']
+    def beta(v):
+        base, n = v.split('b')
+        return vkey(base) + [int(n)]
+    for v in sorted(what, key=beta, reverse=True):
+        kinds = dict((pat % v, w) for pat, w in KINDS)
+        p.append('<H2>Mill %s</H2>' % v)
+        p.append('<UL>' + ''.join('<LI><A HREF="download/%s">%s</A> (%s, %dK)' % (
+            f, f, kinds.get(f, f), (os.path.getsize(os.path.join(download, f)) + 1023) // 1024)
+            for pat, _ in KINDS for f in [pat % v] if f in what[v]) + '</UL>')
+    p.append('</BODY></HTML>')
+    open(os.path.join(out, 'prerelease', 'index.html'), 'w', encoding='latin-1', errors='xmlcharrefreplace').write('\n'.join(p) + '\n')
+
+
 def latest(out, v):
     '''latest.txt, which Mill's Check for updates reads (src/core/update.h): the newest
     version, the address of its MacBinary file, and what's new in it, a line each. In
@@ -109,5 +140,7 @@ if __name__ == '__main__':
         print('\n'.join('- ' + c for c in changes(sys.argv[2])))
     elif sys.argv[1:2] == ['site']:
         site(sys.argv[2])
+    elif sys.argv[1:2] == ['prerelease']:
+        prerelease(sys.argv[2])
     else:
         sys.exit(__doc__)

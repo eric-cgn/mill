@@ -2,7 +2,13 @@
    BITMAPFILEHEADER, BITMAPINFOHEADER, BITMAPCOREHEADER, and "Bitmap Compression"; IBM
    OS/2 2.0 Presentation Manager Programming Reference: BITMAPINFOHEADER2): 1, 4, 8, and
    24 bits a pixel, uncompressed, RLE8, or RLE4. Rows go bottom up unless the height is
-   negative, each padded to 4 bytes. */
+   negative, each padded to 4 bytes.
+
+   When the sink asks for RGB, a row of palette indices is made just as a row of grays is,
+   and the palette makes it RGB as it goes to the sink. Only the stretches of the row that
+   pixels were put in are looked up, so what RLE skips stays white. A 24-bit row goes to
+   the sink as it is, with its blue and red swapped. The functions for RGB are never
+   inlined, so the ones for grays compile just as they did before there was RGB. */
 #include <string.h>
 
 #include "images.h"
@@ -19,8 +25,12 @@ typedef struct {
     long off, hsize;        /* where the pixels start; the info header's size */
     long w, h, rowbytes, x, y;
     int bits, comp, ncolors, entry, topdown;
-    unsigned char lum[256];
+    unsigned char lum[256];     /* each index's gray, or for RGB the index itself */
     unsigned char *raw, *row;
+    /* RGB: the palette, the row as RGB, and where in row the pixels not yet looked up start */
+    unsigned char *pal, *rgb;
+    long from;
+    int kind;                   /* what the sink asked for */
     /* RLE: the escape or count, and its second byte; an absolute run's bytes left (and
        its padding) */
     int rle[2], nrle, abs_left, abs_pad, abs_hi;
@@ -40,19 +50,78 @@ void bmp_end(void *d)
     Bmp *p = d;
     img_free(&p->b.s, p->raw);
     img_free(&p->b.s, p->row);
+    img_free(&p->b.s, p->pal);
+    img_free(&p->b.s, p->rgb);
     img_free(&p->b.s, p);
 }
 
 static long le16(const unsigned char *q) { return q[0] | ((long)q[1] << 8); }
 static long le32(const unsigned char *q) { return (long)(short)le16(q + 2) * 65536L + le16(q); }   /* signed */
 
+/* RGB: the row's indices from where they start to x, looked up in the palette */
+__attribute__((noinline)) static void look_up(Bmp *p)
+{
+    long x, to = p->x < p->w ? p->x : p->w;
+    for (x = p->from; x < to; x++) {
+        const unsigned char *c = p->pal + 3 * p->row[x];
+        p->rgb[3 * x] = c[0]; p->rgb[3 * x + 1] = c[1]; p->rgb[3 * x + 2] = c[2];
+    }
+    if (to > p->from) p->from = to;
+}
+
+/* RGB: the row at y to the sink, then a white one */
+__attribute__((noinline)) static int put_rgb(Bmp *p)
+{
+    if (p->bits <= 8) look_up(p);
+    if (p->y < p->h) p->b.s.rows(p->b.s.ref, 0, (short)(p->topdown ? p->y : p->h - 1 - p->y), (short)p->w, 1, IMG_RGB, p->rgb, NULL);
+    memset(p->rgb, 255, 3 * p->w);
+    p->x = p->from = 0;
+    return ++p->y >= p->h;
+}
+
 /* The row at y (counted from the first row in the file) to the sink, then a white one */
 static int put_row(Bmp *p)
 {
-    if (p->y < p->h) p->b.s.rect(p->b.s.ref, 0, (short)(p->topdown ? p->y : p->h - 1 - p->y), (short)p->w, 1, p->row, NULL);
+    if (p->rgb) return put_rgb(p);
+    if (p->y < p->h) p->b.s.rows(p->b.s.ref, 0, (short)(p->topdown ? p->y : p->h - 1 - p->y), (short)p->w, 1, IMG_GRAY, p->row, NULL);
     memset(p->row, 255, p->w);
     p->x = 0;
     return ++p->y >= p->h;
+}
+
+/* RGB: the row as RGB, and the palette */
+__attribute__((noinline)) static int rgb_start(Bmp *p)
+{
+    int k;
+    if (!(p->rgb = p->b.s.alloc(p->b.s.ref, 3 * p->w)) || (p->bits <= 8 && !(p->pal = img_new(&p->b.s, 768)))) return IMG_NO_MEMORY;
+    memset(p->rgb, 255, 3 * p->w);
+    for (k = 0; k < 256; k++) p->lum[k] = (unsigned char)k;
+    return IMG_MORE;
+}
+
+/* RGB: a palette entry */
+__attribute__((noinline)) static void rgb_entry(Bmp *p)
+{
+    unsigned char *c = p->pal + 3 * p->entry++;
+    c[0] = p->field[2]; c[1] = p->field[1]; c[2] = p->field[0];
+}
+
+/* RGB: an uncompressed row, in raw */
+__attribute__((noinline)) static int raw_rgb(Bmp *p)
+{
+    long x;
+    const unsigned char *q = p->raw;
+    unsigned char *c = p->rgb;
+    if (p->bits == 24) for (x = 0; x < p->w; x++, q += 3, c += 3) { c[0] = q[2]; c[1] = q[1]; c[2] = q[0]; }
+    else {
+        for (x = 0; x < p->w; x++) {
+            if (p->bits == 8) p->row[x] = q[x];
+            else if (p->bits == 4) p->row[x] = (q[x >> 1] >> (x & 1 ? 0 : 4)) & 15;
+            else p->row[x] = (q[x >> 3] >> (7 - (x & 7))) & 1;
+        }
+        p->x = p->w;    /* the whole row is pixels, to be looked up */
+    }
+    return put_rgb(p);
 }
 
 /* The header's fields are in: check them, and start */
@@ -81,8 +150,8 @@ static int start(Bmp *p)
     if (!(p->row = p->b.s.alloc(p->b.s.ref, p->w))) return IMG_NO_MEMORY;
     memset(p->row, 255, p->w);
     if (!p->comp && !(p->raw = p->b.s.alloc(p->b.s.ref, p->rowbytes))) return IMG_NO_MEMORY;
-    if ((r = p->b.s.size(p->b.s.ref, (short)p->w, (short)p->h, p->bits == 24)) != 0) return r;
-    return IMG_MORE;
+    if ((r = img_start(&p->b.s, (short)p->w, (short)p->h, p->bits == 24, &p->kind)) != 0) return r;
+    return p->kind == IMG_RGB ? rgb_start(p) : IMG_MORE;
 }
 
 /* An uncompressed row is in raw */
@@ -90,6 +159,7 @@ static int raw_row(Bmp *p)
 {
     long x;
     const unsigned char *q = p->raw;
+    if (p->rgb) return raw_rgb(p);
     for (x = 0; x < p->w; x++) {
         if (p->bits == 24) p->row[x] = IMG_LUM(q[3 * x + 2], q[3 * x + 1], q[3 * x]);
         else if (p->bits == 8) p->row[x] = p->lum[q[x]];
@@ -184,7 +254,8 @@ int bmp_data(void *d, const unsigned char *b, long n)
                 if (!p->ncolors) p->want = 0;
                 break;
             case PALETTE:
-                p->lum[p->entry++] = IMG_LUM(p->field[2], p->field[1], p->field[0]);
+                if (p->pal) rgb_entry(p);
+                else p->lum[p->entry++] = IMG_LUM(p->field[2], p->field[1], p->field[0]);
                 if (p->entry < p->ncolors) p->want = p->hsize == 12 ? 3 : 4;
                 break;
             case SKIP:
@@ -213,11 +284,13 @@ int bmp_data(void *d, const unsigned char *b, long n)
             p->at++;
             if (p->nrle < 4) continue;
             p->nrle = 0;
+            if (p->rgb) look_up(p);     /* what came before the pixels it skips */
             if (p->field[1]) {
                 long x = p->x + p->field[0], dy = p->field[1];
                 while (dy-- > 0) if (put_row(p)) return IMG_DONE;
                 p->x = x;
             } else p->x += p->field[0];
+            p->from = p->x;
             continue;
         }
         r = rle_byte(p, b[i++]);

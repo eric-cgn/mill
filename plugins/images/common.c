@@ -15,6 +15,15 @@ void img_free(const ImgSink *s, void *p)
     if (p) s->release(s->ref, p);
 }
 
+int img_start(const ImgSink *s, short w, short h, int photo, int *kind)
+{
+    short dw, dh;
+    int k = IMG_GRAY;
+    int r = s->start(s->ref, w, h, photo, &dw, &dh, &k);
+    if (kind) *kind = k;
+    return r;
+}
+
 void *img_begin(int format, const ImgSink *s)
 {
     ImgBase *b;

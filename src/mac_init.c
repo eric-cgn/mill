@@ -8,6 +8,7 @@
 #include "mac_local.h"
 #include "mac_net.h"
 #include "mac_plugin.h"
+#include "mac_screen.h"
 #include "mac_sys.h"
 #include "mac_start.h"
 #include "version.h"
@@ -237,9 +238,15 @@ static void read_font_plug(short ref, const char *file)
     if (!n) return;
     font_plug.res = ref;
     font_plug.shared = true;
+    font_plug.code_id = font_code;
     strcpy(font_plug.file, file);
     font_plug.status = PLUG_FAILED;
-    if (!plugin_load(&font_plug, &op)) return;
+    if (!plugin_load(&font_plug, &op)) {
+        /* a font file without smooth letters: its 1-bit ones */
+        if (font_plug.code_id == 128) return;
+        font_plug.code_id = 128;
+        if (!plugin_load(&font_plug, &op)) return;
+    }
     if (op.interface == kMillInterface)
         for (i = 0; i < op.info.fontCount && nplug_fonts < PLUG_FONTS; i++) {
             const MillFont *mf = &op.info.fonts[i];
@@ -441,7 +448,7 @@ void settings_migrate(void)
     const char *v = setting("version", NULL);
     if (!settings_found) { setting_put("version", MILL_VERSION); return; }
     if (v && !strcmp(v, MILL_VERSION)) return;
-    settings_upgrade(&io, v, MILL_DEFAULT_AGENT, font_default(0), font_default(1), first_bookmarks, n_first_bookmarks);
+    settings_upgrade(&io, v, MILL_DEFAULT_AGENT, font_default(0), font_default(1));
     setting_put("version", MILL_VERSION);
     settings_write();
 }
@@ -463,6 +470,7 @@ void sys_init(void)
     long r;
     sys_wne = trap_available(_WaitNextEvent, kToolboxTrapType);
     if (!trap_available(GESTALT_TRAP, kOSTrapType)) return;  /* before 6.0.4: none of the rest */
+    sys_seven = Gestalt(gestaltSystemVersion, &r) == noErr && r >= 0x0700;
     sys_fsspec = Gestalt(gestaltFSAttr, &r) == noErr && (r & gestaltHasFSSpecCalls);
     sys_new_sf = Gestalt(gestaltStandardFileAttr, &r) == noErr && (r & gestaltStandardFile58);
     sys_find_folder = Gestalt(gestaltFindFolderAttr, &r) == noErr && (r & FIND_FOLDER_PRESENT);
@@ -471,6 +479,22 @@ void sys_init(void)
     sys_outlines = trap_available(_FontDispatch, kToolboxTrapType) &&
         Gestalt(gestaltFontMgrAttr, &r) == noErr && (r & OUTLINE_FONTS);
     if (Gestalt(gestaltAppleEventsAttr, &r) == noErr && (r & AE_PRESENT)) ae_install();
+}
+
+/* ------------------------------------------------------------ color */
+
+short font_code = 128;
+
+/* The one place Mill decides whether it draws in color: on a Mac with Color QuickDraw whose
+   main screen is deeper than 1 bit, unless the Color setting is Off. Otherwise the Color
+   segment is never loaded, and everything is drawn as on a Plus. */
+void color_choose(void)
+{
+    SysEnvRec env;
+    short depth;
+    if (SysEnvirons(1, &env) != noErr || !env.hasColorQD || !strcmp(setting("color", "Automatic"), "Off")) return;
+    depth = (**(**GetMainDevice()).gdPMap).pixelSize;
+    if (depth > 1) color_init(depth);
 }
 
 /* ------------------------------------------------------------ connecting at launch */

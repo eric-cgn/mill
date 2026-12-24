@@ -1,7 +1,9 @@
 #!/bin/sh
-# Build the code of Web Fonts with Retro68 (the same pinned image as Mill): build/Web Fonts.flt,
-# a flat code resource. tools/webfonts/build.py --code puts it in the Web Fonts file as MPlg 128,
-# with its MIfc (./build.sh disk does both).
+# Build the code of Web Fonts with Retro68 (the same pinned image as Mill): build/Web Fonts.flt and
+# build/Smooth Fonts.flt, flat code resources. tools/webfonts/build.py --code and --smooth put them
+# in the Web Fonts file as MPlg 128 and 129, with their MIfc (./build.sh disk does both).
+# Smooth Fonts is the same code built with TT_SMOOTH. Mill loads it only when it draws in color,
+# which takes Color QuickDraw and so a 68020 or later.
 set -e
 cd "$(dirname "$0")"
 mkdir -p build
@@ -14,4 +16,8 @@ exec docker run --rm --network none --platform linux/amd64 -v "$PWD/../..":/mill
 	for f in Plugin parse raster glyph strike; do $CC -c $f.c -o build/$f.o; O="$O build/$f.o"; done
 	m68k-apple-macos-gcc -m68000 $O -o "build/Web Fonts.flt" -Wl,--mac-flat -Wl,-eMILLMAIN -Wl,--gc-sections -nostartfiles
 	m68k-apple-macos-size -t $O
-	ls -l "build/Web Fonts.flt"'
+	O=build/glue.o
+	for f in Plugin parse raster smooth; do $CC -m68020 -msoft-float -DTT_SMOOTH -c $f.c -o build/s-$f.o; O="$O build/s-$f.o"; done
+	m68k-apple-macos-gcc -m68000 $O -o "build/Smooth Fonts.flt" -Wl,--mac-flat -Wl,-eMILLMAIN -Wl,--gc-sections -nostartfiles
+	m68k-apple-macos-size -t $O
+	ls -l build/*.flt'

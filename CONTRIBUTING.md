@@ -27,13 +27,19 @@ The exceptions:
 Mill runs on a Mac Plus with 1 MB of memory, and every byte of the base program is spent on
 every Mac. Keep a change as small as it can be, measure what it adds to the code (`CODE`
 resources) and to the other resources, and say so in the pull request. A feature that can be a
-Plug-In should be one.
+Plug-In should be one. Code that only color uses goes in the Color segment (`src/mac_color.c`),
+which a black-and-white Mac never loads.
 
 ## How changes are made
 
 - Branch from `dev` and open a pull request into `dev`. The checks build Mill and run
   `tests/run.sh`; they must pass.
-- `dev` goes into `main` only by pull request, and that makes a release.
+- `dev` goes into `prerelease` by pull request to make a beta. Each landing makes the next
+  beta of the version in `src/version.h`, such as 3.0.0b1 and then 3.0.0b2, published on
+  GitHub and at mill.1in1e6.com/prerelease/. `src/version.h` itself always has a plain
+  version like 3.0.0, and the checks fail if it doesn't.
+- `dev` or `prerelease` goes into `main` by pull request, and that makes a release. From
+  `prerelease`, the release is the exact beta that was tested.
 - A user-visible change adds a line to `src/changes.html`: short and plain, like the lines
   already there. Changing that file changes the layout checksums in
   `tests/fixtures/layout.sums`: regenerate them with `test_layout sums` (see

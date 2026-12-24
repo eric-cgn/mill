@@ -94,6 +94,8 @@ static void general(const ConfigIO *io, const char *body, long len, char *note, 
     if (io->field(body, len, "upload_as", v, 20) &&
         (!strcmp(v, "Automatic") || !strcmp(v, "Data fork only") || !strcmp(v, "MacBinary") || !strcmp(v, "BinHex")))
         io->put("upload_as", v);
+    if (io->field(body, len, "color", v, 20) && (!strcmp(v, "Automatic") || !strcmp(v, "Off")))
+        io->put("color", v);
     connection_check(io, body, len);
     if (io->field(body, len, "file_types", typed, size)) {
         int bad;

@@ -1,11 +1,12 @@
-# Every push to main and every pull request: the host tests and a build, with the
-# release files kept as an artifact. A pull request into main fails unless it comes
-# from dev: features go into dev, and main only takes dev, as a release.
+# Every push to main or dev and every pull request: the host tests and a build, with the
+# release files kept as an artifact. Nothing is published. Features go into dev.
+# prerelease takes only dev, as a beta. main takes dev or prerelease, as a release, so a
+# release can be the exact beta that was tested, or come straight from dev.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
 
 permissions:
@@ -15,12 +16,24 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - name: Into main only from dev
-        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref != 'dev'
+      - name: Into prerelease only from dev
+        if: github.event_name == 'pull_request' && github.base_ref == 'prerelease' && github.head_ref != 'dev'
         run: |
-          echo "::error::Pull requests into main come from dev. Point this one at dev instead."
+          echo "::error::Pull requests into prerelease come from dev. Point this one at dev instead."
+          exit 1
+      - name: Into main only from dev or prerelease
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref != 'dev' && github.head_ref != 'prerelease'
+        run: |
+          echo "::error::Pull requests into main come from dev or prerelease. Point this one at dev instead."
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: A plain version, with no beta number
+        run: |
+          v=$(sed -n 's/^#define MILL_VERSION "\(.*\)"/\1/p' src/version.h)
+          if ! echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::src/version.h has $v. It holds a plain version like 3.0.0, and the pre-release workflow adds the beta number."; exit 1
+          fi
+          grep -q 'MILL_VERS_MINOR, release, 0x00,' src/mill.r || { echo "::error::src/mill.r's version resource must say release, 0x00"; exit 1; }
       - name: Test
         run: tests/run.sh
       - name: Build

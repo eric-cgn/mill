@@ -3,20 +3,24 @@
    color type and bit depth, PLTE, tRNS and alpha, and Adam7 interlacing.
    Read as it arrives: chunks are taken apart a byte at a time, IDAT's zlib data goes to
    Mill's own inflate (the host's GzData) as it comes, and each row is unfiltered, made
-   gray, and given to the sink as soon as it's whole. Only two rows are kept at the file's
-   depth, besides inflate's 32K window.
+   gray or RGB, and given to the sink as soon as it's whole. Only two rows are kept at the
+   file's depth, besides inflate's 32K window.
 
    Gray: 8 bits of each sample (the high byte of 16), red, green, and blue weighted 77,
-   151, and 28 out of 256 through tables, so no multiply per pixel. Alpha: a pixel at
-   least half opaque is blended onto white; one less is where the page shows through (Mill
-   draws a picture's pixels or the page, nothing between). gAMA, cHRM, sRGB, iCCP, and
-   bKGD are skipped, like every other ancillary chunk: Mill dithers to black and white, so
-   tones matter less than speed. CRCs are checked only if asked; zlib's Adler-32 never.
+   151, and 28 out of 256 through tables, so no multiply per pixel. When the sink asks for
+   RGB, a color image (truecolor or a palette) gives the 8 bits of each of its samples
+   instead, and a gray one still gives grays. The functions for RGB are never inlined, so
+   the ones for grays compile just as they did before there was RGB. Alpha: a pixel at least half opaque is
+   blended onto white, each of red, green and blue as a gray is. One less is where the
+   page shows through, since Mill draws an image's pixels or the page, nothing between.
+   gAMA, cHRM, sRGB, iCCP, and bKGD are skipped, like every other ancillary chunk: Mill
+   dithers to few colors, so tones matter less than speed. CRCs are checked only if asked;
+   zlib's Adler-32 never.
 
-   Adam7 sends a picture in seven passes. Rows 1, 3, 5... come whole in pass 7, and the
+   Adam7 sends an image in seven passes. Rows 1, 3, 5... come whole in pass 7, and the
    rest of rows 0, 2, 4... in pass 6, so only the pixels at even columns of even rows
-   (passes 1 to 5) are kept until pass 6 fills the rows in: a quarter of the picture, a
-   byte a pixel. Every pixel goes to the sink once, in whole rows. */
+   (passes 1 to 5) are kept until pass 6 fills the rows in: a quarter of the image, a
+   byte a pixel, or three for RGB. Every pixel goes to the sink once, in whole rows. */
 #include <string.h>
 
 #include "images.h"
@@ -55,7 +59,8 @@ typedef struct {
     int ft;
     int pass;                       /* 0 to 6 (0 only, not interlaced); 7 when done */
     long pw, ph, row;               /* the pass's size, and its rows done */
-    unsigned char *gray, *op;       /* a row of the picture to give (op only with mask) */
+    int kind;                       /* the kind of pixels in gray, pg, and qg: IMG_RGB has three bytes */
+    unsigned char *gray, *op;       /* a row of the image to give (op only with mask) */
     unsigned char *pg, *po;         /* a row of an interlaced pass */
     unsigned char *qg, *qo;         /* even rows' even columns, from passes 1 to 5 */
     long qw, qh;
@@ -137,6 +142,14 @@ static unsigned long be32(const unsigned char *q)
         else if ((a) >= 128) { *(g) = OVER_WHITE(v, a); *(o) = 1; } \
         else { *(g) = 255; *(o) = 0; } } while (0)
 
+/* A pixel at alpha a, red, green, and blue at c as ALPHA has a gray */
+#define ALPHA3(r, g, b, a, c, o) do { \
+        if ((a) == 255) { (c)[0] = (r); (c)[1] = (g); (c)[2] = (b); *(o) = 1; } \
+        else if ((a) >= 128) { (c)[0] = OVER_WHITE(r, a); (c)[1] = OVER_WHITE(g, a); (c)[2] = OVER_WHITE(b, a); *(o) = 1; } \
+        else { (c)[0] = (c)[1] = (c)[2] = 255; *(o) = 0; } } while (0)
+
+#define COPY3(d, s) do { (d)[0] = (s)[0]; (d)[1] = (s)[1]; (d)[2] = (s)[2]; } while (0)
+
 /* n pixels of an unfiltered row at s to grays at g (and, with mask, opacity at o) */
 static void convert(Png *p, const unsigned char *s, unsigned short n, unsigned char *g, unsigned char *o)
 {
@@ -199,10 +212,63 @@ static void convert(Png *p, const unsigned char *s, unsigned short n, unsigned c
     }
 }
 
-/* ---- interlaced pictures' even rows ---- */
+/* convert's RGB: n pixels of a color image's row at s to RGB at c, three bytes a pixel */
+__attribute__((noinline)) static void convert_rgb(Png *p, const unsigned char *s, unsigned short n, unsigned char *c, unsigned char *o)
+{
+    unsigned short t;
+    int k = p->depth >> 3;          /* bytes a sample, 8 and 16 bits */
+    switch (p->mode) {
+    case M_TABLE:   /* a palette, laid onto white already (rgb_start) */
+        if (p->depth == 8) {
+            while (n--) { COPY3(c, p->pal + 3 * *s); c += 3; if (o) *o++ = p->to[*s]; s++; }
+        } else {
+            int d = p->depth, shift = 8 - d, m = (1 << d) - 1;
+            unsigned char byte = *s++, v;
+            while (n--) {
+                if (shift < 0) { byte = *s++; shift = 8 - d; }
+                v = (byte >> shift) & m;
+                shift -= d;
+                COPY3(c, p->pal + 3 * v);
+                c += 3;
+                if (o) *o++ = p->to[v];
+            }
+        }
+        break;
+    case M_RGB:
+        if (o && k == 1) {
+            unsigned char r = (unsigned char)p->tv[0], gg = (unsigned char)p->tv[1], b = (unsigned char)p->tv[2];
+            while (n--) {
+                COPY3(c, s);
+                *o++ = s[0] != r || s[1] != gg || s[2] != b;
+                c += 3;
+                s += 3;
+            }
+        } else if (o) {
+            while (n--) {
+                c[0] = s[0]; c[1] = s[2]; c[2] = s[4];
+                *o++ = ((unsigned short)s[0] << 8 | s[1]) != p->tv[0] || ((unsigned short)s[2] << 8 | s[3]) != p->tv[1] ||
+                       ((unsigned short)s[4] << 8 | s[5]) != p->tv[2];
+                c += 3;
+                s += 6;
+            }
+        } else {
+            while (n--) { c[0] = s[0]; c[1] = s[k]; c[2] = s[2 * k]; c += 3; s += 3 * k; }
+        }
+        break;
+    case M_RGBA:
+        while (n--) {
+            ALPHA3(s[0], s[k], s[2 * k], s[3 * k], c, o);
+            c += 3; o++;
+            s += 4 * k;
+        }
+        break;
+    }
+}
+
+/* ---- interlaced images' even rows ---- */
 
 /* Which pass (0 to 4) gave even column x of even row y */
-static int pass_of(long x, long y)
+static inline __attribute__((always_inline)) int pass_of(long x, long y)
 {
     if (!(y & 7)) return !(x & 7) ? 0 : (x & 7) == 4 ? 1 : 3;
     if ((y & 7) == 4) return x & 3 ? 3 : 2;
@@ -212,10 +278,11 @@ static int pass_of(long x, long y)
 /* Even row y from what's kept, into gray and op, its odd columns copied from the left;
    a pixel not in yet is taken from the passes that are, or else is white (and, with a
    mask, shows the page) */
+/* Each pass's grid, once it's all in: where a pixel takes its place from */
+static const unsigned char MX[5] = { 7, 3, 3, 1, 1 }, MY[5] = { 7, 7, 3, 3, 1 };
+
 static void even_row(Png *p, long y)
 {
-    /* each pass's grid, once it's all in: where a pixel takes its place from */
-    static const unsigned char MX[5] = { 7, 3, 3, 1, 1 }, MY[5] = { 7, 7, 3, 3, 1 };
     long x, at, here = (y >> 1) * p->qw, from = 0, mx = 0;
     if (p->pass > 0 && p->pass < 5) {
         from = ((y & ~(long)MY[p->pass - 1]) >> 1) * p->qw;
@@ -240,15 +307,44 @@ static void even_row(Png *p, long y)
     }
 }
 
-/* What's not given yet of an interlaced picture: from what's kept (see even_row), odd
+/* even_row's RGB */
+__attribute__((noinline)) static void even_row_rgb(Png *p, long y)
+{
+    long x, at, here = (y >> 1) * p->qw, from = 0, mx = 0;
+    if (p->pass > 0 && p->pass < 5) {
+        from = ((y & ~(long)MY[p->pass - 1]) >> 1) * p->qw;
+        mx = ~(long)MX[p->pass - 1];
+    }
+    for (x = 0; x < p->w; x += 2) {
+        unsigned char *c = p->gray + 3 * x;
+        int k = pass_of(x, y);
+        if (k < p->pass || (k == p->pass && ((y - YS[k]) >> YSH[k]) < p->row)) at = here + (x >> 1);
+        else if (p->pass > 0) at = from + ((x & mx) >> 1);
+        else {
+            c[0] = c[1] = c[2] = 255;
+            if (p->op) p->op[x] = 0;
+            goto odd;
+        }
+        COPY3(c, p->qg + 3 * at);
+        if (p->op) p->op[x] = p->qo[at];
+    odd:
+        if (x + 1 < p->w) {
+            COPY3(c + 3, c);
+            if (p->op) p->op[x + 1] = p->op[x];
+        }
+    }
+}
+
+/* What's not given yet of an interlaced image: from what's kept (see even_row), odd
    rows as the row above */
 static void interlace_rest(Png *p)
 {
     long y;
     for (y = 0; y < p->h; y++) {
         if (y & 1 ? y >> 1 < p->odd_done : y >> 1 < p->even_done) continue;
-        even_row(p, y & ~1L);
-        p->b.s.rect(p->b.s.ref, 0, (short)y, (short)p->w, 1, p->gray, p->op);
+        if (p->kind == IMG_RGB) even_row_rgb(p, y & ~1L);
+        else even_row(p, y & ~1L);
+        p->b.s.rows(p->b.s.ref, 0, (short)y, (short)p->w, 1, p->kind, p->gray, p->op);
     }
     p->even_done = p->qh;
     p->odd_done = p->h >> 1;
@@ -313,18 +409,54 @@ static int unfilter(Png *p)
     return 0;
 }
 
-/* A row is in: give it, or keep it; 1 when the picture's done or broken */
+/* row_in's RGB: the row given, or kept, at three bytes a pixel */
+__attribute__((noinline)) static void row_rgb(Png *p, const unsigned char *s)
+{
+    if (!p->interlace) {
+        convert_rgb(p, s, (unsigned short)p->w, p->gray, p->op);
+        p->b.s.rows(p->b.s.ref, 0, (short)p->row, (short)p->w, 1, IMG_RGB, p->gray, p->op);
+    } else if (p->pass == 6) {
+        convert_rgb(p, s, (unsigned short)p->w, p->gray, p->op);
+        p->b.s.rows(p->b.s.ref, 0, (short)(p->row * 2 + 1), (short)p->w, 1, IMG_RGB, p->gray, p->op);
+        p->odd_done = p->row + 1;
+    } else if (p->pass == 5) {
+        long i, at = p->row * p->qw;
+        convert_rgb(p, s, (unsigned short)p->pw, p->pg, p->po);
+        for (i = 0; i < p->pw; i++) {
+            COPY3(p->gray + 6 * i, p->qg + 3 * (at + i));
+            COPY3(p->gray + 6 * i + 3, p->pg + 3 * i);
+            if (p->op) { p->op[2 * i] = p->qo[at + i]; p->op[2 * i + 1] = p->po[i]; }
+        }
+        if (p->w & 1) {
+            COPY3(p->gray + 3 * (p->w - 1), p->qg + 3 * (at + i));
+            if (p->op) p->op[p->w - 1] = p->qo[at + i];
+        }
+        p->b.s.rows(p->b.s.ref, 0, (short)(p->row * 2), (short)p->w, 1, IMG_RGB, p->gray, p->op);
+        p->even_done = p->row + 1;
+    } else {
+        long i, step = 1L << (XSH[p->pass] - 1);
+        long at = ((YS[p->pass] + (p->row << YSH[p->pass])) >> 1) * p->qw + (XS[p->pass] >> 1);
+        convert_rgb(p, s, (unsigned short)p->pw, p->pg, p->po);
+        for (i = 0; i < p->pw; i++, at += step) {
+            COPY3(p->qg + 3 * at, p->pg + 3 * i);
+            if (p->qo) p->qo[at] = p->po[i];
+        }
+    }
+}
+
+/* A row is in: give it, or keep it; 1 when the image's done or broken */
 static int row_in(Png *p)
 {
     const unsigned char *s = p->cur + p->bpp;
     unsigned char *t;
     if (unfilter(p)) { p->err = IMG_BAD; return 1; }
-    if (!p->interlace) {
+    if (p->kind == IMG_RGB) row_rgb(p, s);
+    else if (!p->interlace) {
         convert(p, s, (unsigned short)p->w, p->gray, p->op);
-        p->b.s.rect(p->b.s.ref, 0, (short)p->row, (short)p->w, 1, p->gray, p->op);
+        p->b.s.rows(p->b.s.ref, 0, (short)p->row, (short)p->w, 1, IMG_GRAY, p->gray, p->op);
     } else if (p->pass == 6) {
         convert(p, s, (unsigned short)p->w, p->gray, p->op);
-        p->b.s.rect(p->b.s.ref, 0, (short)(p->row * 2 + 1), (short)p->w, 1, p->gray, p->op);
+        p->b.s.rows(p->b.s.ref, 0, (short)(p->row * 2 + 1), (short)p->w, 1, IMG_GRAY, p->gray, p->op);
         p->odd_done = p->row + 1;
     } else if (p->pass == 5) {
         /* the odd columns of an even row: the rest is kept */
@@ -339,7 +471,7 @@ static int row_in(Png *p)
             p->gray[p->w - 1] = p->qg[at + i];
             if (p->op) p->op[p->w - 1] = p->qo[at + i];
         }
-        p->b.s.rect(p->b.s.ref, 0, (short)(p->row * 2), (short)p->w, 1, p->gray, p->op);
+        p->b.s.rows(p->b.s.ref, 0, (short)(p->row * 2), (short)p->w, 1, IMG_GRAY, p->gray, p->op);
         p->even_done = p->row + 1;
     } else {
         /* passes 1 to 5: kept, at half the columns and rows */
@@ -404,8 +536,31 @@ static int header(Png *p)
     return IMG_MORE;
 }
 
+/* The sink asks for RGB, for a color image: its rows and what's kept made again at three
+   bytes a pixel, and its palette laid onto white for alpha as a gray is (ALPHA). Grays and
+   the table for them aren't needed now. */
+__attribute__((noinline)) static int rgb_start(Png *p)
+{
+    int i;
+    unsigned short t;
+    release(p, p->gray); release(p, p->pg); release(p, p->qg); release(p, p->lum);
+    p->gray = p->pg = p->qg = NULL;
+    p->lum = NULL;
+    if (!(p->gray = zalloc(p, 3 * p->w))) return IMG_NO_MEMORY;
+    if (p->interlace && (!(p->qg = zalloc(p, 3 * p->qw * p->qh)) || !(p->pg = zalloc(p, 3 * p->qw)))) return IMG_NO_MEMORY;
+    if (p->ctype == 3)
+        for (i = 0; i < 256; i++) {
+            unsigned char *c = p->pal + 3 * i, a = i < p->ntrns ? p->trn[i] : 255, o;
+            unsigned char r = i < p->npal ? c[0] : 0, g = i < p->npal ? c[1] : 0, b = i < p->npal ? c[2] : 0;
+            ALPHA3(r, g, b, a, c, &o);
+        }
+    p->kind = IMG_RGB;
+    return IMG_MORE;
+}
+
 /* The first IDAT: everything is known, so make the tables and rows, then tell the sink
-   the size. Memory is taken before the sink's, so what's left is its. */
+   the size. Memory is taken before the sink's, so what's left is its, unless the sink
+   asks for RGB. */
 static int start(Png *p)
 {
     static const unsigned char CHANNELS[7] = { 1, 0, 3, 1, 2, 0, 4 };
@@ -476,7 +631,11 @@ static int start(Png *p)
     if (!p->b.s.gz || !(p->gz = p->b.s.gz->begin(p->b.s.gz->ref, &mem, 1, inflated, p))) return IMG_NO_MEMORY;
     start_pass(p);
     p->started = 1;
-    if ((r = p->b.s.size(p->b.s.ref, (short)p->w, (short)p->h, p->ctype == 2 || p->ctype == 6)) != 0) return r;
+    if ((r = img_start(&p->b.s, (short)p->w, (short)p->h, p->ctype == 2 || p->ctype == 6, &p->kind)) != 0) return r;
+    if (p->kind == IMG_RGB) {
+        if (p->ctype == 2 || p->ctype == 3 || p->ctype == 6) return rgb_start(p);
+        p->kind = IMG_GRAY;     /* a gray image gives grays either way */
+    }
     return IMG_MORE;
 }
 
@@ -536,7 +695,7 @@ static int gather(Png *p, const unsigned char **b, long *n, int want)
     return p->got == want;
 }
 
-/* The picture's end: what's missing of an interlaced one filled in */
+/* The image's end: what's missing of an interlaced one filled in */
 static int finish(Png *p)
 {
     if (!p->started) return IMG_BAD;

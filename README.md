@@ -1,11 +1,11 @@
 # Mill
 
-A web browser for classic Macs.
+A web browser for monochrome and color Macintosh.
 
-Mill is a capable web browser for classic monochrome Macs. It is the most feature-complete,
-no-nonsense browser available for the Plus and later. It is designed to fill a software gap
-that left the 68000-based machines without a browser capable of rich layouts, including tables
-and inline images, which is achievable for them.
+Mill is a capable web browser for compact Macs and 100-series PowerBooks, and now for color
+Macs, too! It is the most feature-complete, no-nonsense browser available for the Plus and later. It
+is designed to fill a software gap that left the 68000-based machines without a browser capable
+of rich layouts, including tables and inline images, which is achievable for them.
 
 Freeware from OneInAMillion Software.
 
@@ -19,7 +19,7 @@ On a Mac Plus running System 6.0.5.
 
 From the [releases](https://github.com/eric-cgn/mill/releases) or at http://mill.1in1e6.com/
 
-**Install Mill** (`Install-Mill-2.1.4`), as BinHex (`.hqx`) and MacBinary (`.bin`): Easy Install
+**Install Mill** (`Install-Mill-3.0.0`), as BinHex (`.hqx`) and MacBinary (`.bin`): Easy Install
 includes Mill and its Plug-Ins; Custom Install also offers the Plug-In SDK.
 
 Out-of-period Plug-Ins (Mastodon, Markdown and Gemtext, MQTT) are the Millennium Pack, in
@@ -31,9 +31,9 @@ Mill's 800K disks, as Disk Copy 4.2 images (`.image`; the Program Disk also as M
 | Part No. | Disk | What's on it |
 |---|---|---|
 | #1E6-DM01-N, #1E6-DM01-P | Mill System Disk, Network and Personal Editions | System 6.0.5 for a Plus with 1 MB RAM, from your own Apple disks. Not distributable, never offered: see [docs/system-disk.md](docs/system-disk.md) |
-| #1E6-DM02-V214 | Mill Program Disk (`Mill-2.1.4.image`) | Mill ready to run: Mill and its Mill Plug-Ins folder with the Plug-Ins and Web Fonts, as Easy Install installs them |
+| #1E6-DM02-V300 | Mill Program Disk (`Mill-3.0.0.image`) | Mill ready to run: Mill and its Mill Plug-Ins folder with the Plug-Ins and Web Fonts, as Easy Install installs them |
 
-The Program Disk's part number follows Mill's version (V214 for 2.1.4). With the System Disk in
+The Program Disk's part number follows Mill's version (V300 for 3.0.0). With the System Disk in
 one drive and the Program Disk in the other, a Plus with 1 MB RAM runs Mill. If only one drive is available, boot the Macintosh, then eject the System Disk and run Mill from the program disk. The
 Plug-In SDK is on its own disk and in a `.zip` (`./build.sh kit`), and in Install Mill's
 Custom Install.
@@ -41,14 +41,14 @@ Custom Install.
 ## Building
 
 How to make each disk and download. Run everything from the top of the repository, on macOS
-or Linux. The names below are for Mill 2.1.4 (`MILL_VERSION` in `src/version.h`).
+or Linux. The names below are for Mill 3.0.0 (`MILL_VERSION` in `src/version.h`).
 
 | To make | Run | It makes |
 |---|---|---|
 | Mill only | `./build.sh` | `build/Mill.bin` (MacBinary) and `build/Mill.dsk` |
-| Mill Program Disk | `./build.sh` then `./build.sh disk` | `dist/Mill-2.1.4.image`; also the Plug-Ins in `plugins/*/build/` and Web Fonts in `build/fonts/` |
-| Install Mill | `./build.sh`, `./build.sh disk`, then `./build.sh installer`; then `python3 tools/release.py` | `build/installer/Install-Mill-2.1.4.bin` and `.hqx`, made with EUP from `installer/mill.ini`; `tools/release.py` copies them to `dist/` and checks that `dist/Mill-2.1.4.image` is there |
-| Plug-In SDK | `./build.sh kit` | `dist/PlugInSDK-2.1.4.dsk` (an 800K disk named "Mill Plug-In SDK") and `dist/PlugInSDK-2.1.4.zip` |
+| Mill Program Disk | `./build.sh` then `./build.sh disk` | `dist/Mill-3.0.0.image`; also the Plug-Ins in `plugins/*/build/` and Web Fonts in `build/fonts/` |
+| Install Mill | `./build.sh`, `./build.sh disk`, then `./build.sh installer`; then `python3 tools/release.py` | `build/installer/Install-Mill-3.0.0.bin` and `.hqx`, made with EUP from `installer/mill.ini`; `tools/release.py` copies them to `dist/` and checks that `dist/Mill-3.0.0.image` is there |
+| Plug-In SDK | `./build.sh kit` | `dist/PlugInSDK-3.0.0.dsk` (an 800K disk named "Mill Plug-In SDK") and `dist/PlugInSDK-3.0.0.zip` |
 | Mill System Disk, Network Edition | `python3 tools/systemdisk/make_system_disk.py OUTDIR` | `OUTDIR/Mill-System-Disk-Network.image` (Disk Copy 4.2) and `.dsk` (raw) |
 | Mill System Disk, Personal Edition | `python3 tools/systemdisk/make_system_disk.py --personal OUTDIR` | `OUTDIR/Mill-System-Disk-Personal.image` and `.dsk` |
 
@@ -57,7 +57,8 @@ Requirements:
 - **Docker**, for all of Mill's builds. They run in [Retro68](https://github.com/autc04/Retro68)'s
   image (`ghcr.io/autc04/retro68`, pinned by digest in `build.sh`), as `linux/amd64`; Web
   Fonts also runs in `python:3.12-slim`, pinned by digest. They need nothing else installed. The
-  code is plain 68000.
+  code is plain 68000, except Mill's Color segment and Smooth Fonts, which only a Mac with Color
+  QuickDraw runs. They're built for the 68020.
 - **Python 3**, only for the System Disk tool (and the release scripts, `tools/release.py` and
   `tools/site.py`). The tool makes
   its own virtual environment; on Debian and Ubuntu it requires the `python3-venv` package.
@@ -88,14 +89,20 @@ from on or before December 25, 1997; later ones go to
 - System 6.0.3, MacTCP 1.1, or later
 - 700K free RAM
 - Recommended: System 6.0.8, 2 MB RAM
+- For color: a Mac with Color QuickDraw, which means a 68020 or later, and a color or gray screen
 - About 800K of disk for everything
+
+In color, an image takes about 8 times the memory it takes in black and white.
 
 ## Capabilities
 
 - HTML 3.2: text, lists, tables, images (incl. maps), and forms
 - Non-standard common extensions: bgcolor, font face
 - Character sets: UTF-8, ISO 8859-1, and Mac Roman
-- Image formats: GIF (static) and JPEG (baseline), dithered for one-bit screens
+- Image formats: GIF (static) and JPEG (baseline), dithered for one-bit screens, or to the 216
+  web-safe colors in color
+- Color and grayscale, chosen at launch: page colors, the System's color icons in listings on
+  System 7, smooth Web Fonts from 14 point up, and color printing on a color printer
 - Cookies (session only)
 - Basic and Digest logins
 - Downloads, optional MacBinary decoding
@@ -117,7 +124,7 @@ mill://plugins says why, and an alert at startup names them.
 with pinned packages, from the font files kept in `tools/webfonts/fonts/` (see its Read Me). The
 fonts need no download, and the same sources give the same bytes.
 
-The splash's two pictures, `src/splash.r` and `src/splash_text.r`, are committed; no build
+The splash's two images, `src/splash.r` and `src/splash_text.r`, are committed; no build
 makes them. To redo them, on a Mac (it needs `sips` and `cc`): `python3 tools/splash.py` for
 the drawing, after changing `art/quixote.jpg`, and `python3 tools/splash.py text` for the
 words, after `./build.sh disk` and a change to the fonts, the year, or the publisher. Commit
@@ -128,7 +135,7 @@ Where each step's inputs come from:
 | Step | Makes | Inputs |
 |---|---|---|
 | `tests/run.sh` | host test results | `tests/`, `src/core/`; the Retro68 image (ghcr.io, pinned by digest) |
-| `./build.sh` | `build/Mill.bin`, `build/Mill.dsk` | `src/`, with the committed splash pictures; the Retro68 image |
+| `./build.sh` | `build/Mill.bin`, `build/Mill.dsk` | `src/`, with the committed splash images; the Retro68 image |
 | `./build.sh disk`: Plug-Ins | `plugins/*/build/` | `plugins/`, `sdk/`; the Retro68 image |
 | `./build.sh disk`: Web Fonts | `build/fonts/` | `tools/webfonts/fonts.json` and `fonts/` (Adobe's and Bitstream's X11 fonts from x.org, Tinos from google/fonts; addresses and SHA-256s in fonts.json), `plugins/fonts/build/Web Fonts.flt`; python:3.12-slim (Docker Hub, pinned by digest), freetype-py 2.5.1, macresources 1.2, and fontTools 4.68.0 from PyPI |
 | `./build.sh disk`: Mill Program Disk | `dist/Mill-VERSION.image` | the builds above, `tools/disk.py`; the Retro68 image |

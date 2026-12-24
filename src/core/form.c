@@ -35,13 +35,13 @@ static char *text_of(const Doc *d, long node)
 {
     long k, len = 0;
     char *s;
-    for (k = d->nodes[node].first; k >= 0; k = d->nodes[k].next) if (d->nodes[k].tag == TAG_TEXT) len += d->nodes[k].len;
+    for (k = NODE(d, node)->first; k >= 0; k = NODE(d, k)->next) if (NODE(d, k)->tag == TAG_TEXT) len += NODE(d, k)->len;
     if (!(s = malloc(len + 1))) return NULL;
     len = 0;
-    for (k = d->nodes[node].first; k >= 0; k = d->nodes[k].next) {
-        if (d->nodes[k].tag != TAG_TEXT) continue;
-        memcpy(s + len, d->text + d->nodes[k].text, d->nodes[k].len);
-        len += d->nodes[k].len;
+    for (k = NODE(d, node)->first; k >= 0; k = NODE(d, k)->next) {
+        if (NODE(d, k)->tag != TAG_TEXT) continue;
+        memcpy(s + len, d->text + NODE(d, k)->text, NODE(d, k)->len);
+        len += NODE(d, k)->len;
     }
     s[len] = 0;
     return s;
@@ -77,7 +77,7 @@ static void mac_lines(char *s)
 /* A field as the page gave it; -1 if there wasn't the memory for its text */
 static int initial(Field *f, const Doc *d)
 {
-    const Node *n = &d->nodes[f->node];
+    const Node *n = NODE(d, f->node);
     const char *v;
     short i;
     free(f->value);
@@ -91,7 +91,7 @@ static int initial(Field *f, const Doc *d)
     if (f->type == FIELD_SELECT && f->noptions) {
         int any = 0;
         for (i = 0; i < f->noptions; i++) {
-            f->selected[i] = html_attr(d, &d->nodes[f->options[i]], "selected") != NULL;
+            f->selected[i] = html_attr(d, NODE(d, f->options[i]), "selected") != NULL;
             if (f->selected[i]) {
                 if (any && !f->multiple) f->selected[i] = 0;  /* a pop-up shows one */
                 any = 1;
@@ -108,7 +108,7 @@ int forms_build(Forms *F, const Doc *d)
     long i, p, k;
     memset(F, 0, sizeof *F);
     for (i = 0; i < d->nnodes; i++) {
-        const Node *n = &d->nodes[i];
+        const Node *n = NODE_AT(d, i);
         Field *f;
         const char *v;
         if (n->tag != TAG_INPUT && n->tag != TAG_SELECT && n->tag != TAG_TEXTAREA) continue;
@@ -118,10 +118,9 @@ int forms_build(Forms *F, const Doc *d)
         memset(f, 0, sizeof *f);
         f->node = i;
         f->form = -1;
-        for (p = n->parent; p >= 0; p = d->nodes[p].parent) if (d->nodes[p].tag == TAG_FORM) { f->form = p; break; }
+        for (p = n->parent; p >= 0; p = NODE(d, p)->parent) if (NODE(d, p)->tag == TAG_FORM) { f->form = p; break; }
         f->type = n->tag == TAG_SELECT ? FIELD_SELECT : n->tag == TAG_TEXTAREA ? FIELD_TEXTAREA
                                                        : (char)field_type(html_attr(d, n, "type"));
-        f->name = html_attr(d, n, "name");
         f->multiple = n->tag == TAG_SELECT && html_attr(d, n, "multiple") != NULL;
         f->disabled = html_attr(d, n, "disabled") != NULL;
         f->size = (v = html_attr(d, n, "size")) ? (short)atoi(v) : 0;
@@ -129,12 +128,12 @@ int forms_build(Forms *F, const Doc *d)
         f->rows = (v = html_attr(d, n, "rows")) ? (short)atoi(v) : 0;
         f->cols = (v = html_attr(d, n, "cols")) ? (short)atoi(v) : 0;
         if (f->type == FIELD_SELECT) {
-            for (k = n->first; k >= 0; k = d->nodes[k].next) if (d->nodes[k].tag == TAG_OPTION) f->noptions++;
+            for (k = n->first; k >= 0; k = NODE(d, k)->next) if (NODE(d, k)->tag == TAG_OPTION) f->noptions++;
             f->options = malloc((f->noptions + 1) * sizeof(long));
             f->selected = calloc(f->noptions + 1, 1);
             if (!f->options || !f->selected) return -1;
             f->noptions = 0;
-            for (k = n->first; k >= 0; k = d->nodes[k].next) if (d->nodes[k].tag == TAG_OPTION) f->options[f->noptions++] = k;
+            for (k = n->first; k >= 0; k = NODE(d, k)->next) if (NODE(d, k)->tag == TAG_OPTION) f->options[f->noptions++] = k;
         }
         if (initial(f, d)) return -1;
     }
@@ -203,9 +202,12 @@ int forms_set_value(Field *f, const char *value)
     return 0;
 }
 
-void forms_click(Forms *F, long index)
+const char *forms_name(const Doc *d, const Field *f) { return html_attr(d, NODE(d, f->node), "name"); }
+
+void forms_click(Forms *F, const Doc *d, long index)
 {
     Field *f = &F->fields[index];
+    const char *name = forms_name(d, f), *o_name;
     long i;
     if (f->disabled) return;
     if (f->type == FIELD_CHECKBOX) { f->checked = !f->checked; return; }
@@ -213,7 +215,7 @@ void forms_click(Forms *F, long index)
     f->checked = 1;
     for (i = 0; i < F->n; i++) {
         Field *o = &F->fields[i];
-        if (i != index && o->type == FIELD_RADIO && o->form == f->form && o->name && f->name && !strcmp(o->name, f->name))
+        if (i != index && o->type == FIELD_RADIO && o->form == f->form && name && (o_name = forms_name(d, o)) && !strcmp(o_name, name))
             o->checked = 0;
     }
 }
@@ -321,14 +323,14 @@ long form_end(const Submission *s, char *out, long size)
 
 static void option_value(const Doc *d, long option, char *out, int size)
 {
-    const char *v = html_attr(d, &d->nodes[option], "value");
+    const char *v = html_attr(d, NODE(d, option), "value");
     if (v) snprintf(out, size, "%s", v);
     else forms_option_label(d, option, out, size);
 }
 
 int forms_submit(const Forms *F, const Doc *d, long form, long by, short x, short y, Submission *out)
 {
-    const Node *fn = form >= 0 ? &d->nodes[form] : NULL;
+    const Node *fn = form >= 0 ? NODE(d, form) : NULL;
     const char *method = fn ? html_attr(d, fn, "method") : NULL, *enctype = fn ? html_attr(d, fn, "enctype") : NULL;
     Buf b;
     long i;
@@ -341,7 +343,7 @@ int forms_submit(const Forms *F, const Doc *d, long form, long by, short x, shor
     strcpy(out->boundary, "MillFormBoundary7d3a9e0c");
     for (i = 0; i < F->n; i++) {
         const Field *f = &F->fields[i];
-        const char *name = f->name, *v = html_attr(d, &d->nodes[f->node], "value");
+        const char *name = forms_name(d, f), *v = html_attr(d, NODE(d, f->node), "value");
         short k;
         if (f->form != form || !name || !*name || f->disabled) continue;
         switch (f->type) {
@@ -410,7 +412,7 @@ static long form_number(const Doc *d, long form)
 {
     long i, n = 0;
     if (form < 0) return -1;
-    for (i = 0; i < form; i++) if (d->nodes[i].tag == TAG_FORM) n++;
+    for (i = 0; i < form; i++) if (NODE(d, i)->tag == TAG_FORM) n++;
     return n;
 }
 
@@ -440,7 +442,7 @@ char *forms_save(const Forms *F, const Doc *d)
         if (!kept_type(f) || !field_changed(f, d)) continue;
         sprintf(head, "%s%ld:%ld:%d:", b.len ? "&" : "", i, form_number(d, f->form), f->type);
         put_s(&b, head);
-        put_escaped(&b, f->name ? f->name : "");
+        put_escaped(&b, forms_name(d, f) ? forms_name(d, f) : "");
         put_s(&b, "=");
         if (f->type == FIELD_CHECKBOX || f->type == FIELD_RADIO) put_s(&b, f->checked ? "1" : "0");
         else if (f->type == FIELD_SELECT) {
@@ -478,7 +480,7 @@ static void restore_one(Forms *F, const Doc *d, long i, long form, int type, con
     Field *f;
     if (i < 0 || i >= F->n) return;
     f = &F->fields[i];
-    if (!kept_type(f) || f->type != type || form_number(d, f->form) != form || strcmp(f->name ? f->name : "", name)) return;
+    if (!kept_type(f) || f->type != type || form_number(d, f->form) != form || strcmp(forms_name(d, f) ? forms_name(d, f) : "", name)) return;
     if (f->type == FIELD_CHECKBOX || f->type == FIELD_RADIO) {
         if ((value[0] == '0' || value[0] == '1') && !value[1]) f->checked = value[0] == '1';
     } else if (f->type == FIELD_SELECT) {

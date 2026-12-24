@@ -2,12 +2,13 @@
 '''Web Fonts: builds "Web Fonts", Mill Serif and Mill Mono for Mill: a font suitcase of bitmaps
 at 9, 10, 12, and 14 point, from Adobe's X11 bitmap fonts (BDF, hand-tuned at each size), their
 outlines for 18 point and up (outlines.py: Tinos, and Bitstream's Courier 10 Pitch), and the
-code that draws them (the Plug-In in plugins/fonts, given with --code). It reads the fonts'
+code that draws them (the Plug-In in plugins/fonts, given with --code, and its smooth build,
+given with --smooth). It reads the fonts'
 releases from the archives kept in fonts/ (--download: from the releases themselves), checks
 their SHA-256, converts them, and checks the outlines it makes against their SHA-256 too.
 
   python3 build.py [--config fonts.json] [--out dist] [--cache cache] [--preview] [--styles]
-                   [--code "Web Fonts.flt"] [--table]
+                   [--code "Web Fonts.flt"] [--smooth "Smooth Fonts.flt"] [--table]
 
 Needs freetype-py, macresources, and fontTools (and Pillow for --preview). Writes, in --out:
   Web Fonts.bin             MacBinary: type FFIL, creator MiLL, resource fork only
@@ -346,6 +347,9 @@ def about_text(cfg, fonts, a):
             lo, hi = f['outlines']['sizes']
             lines += ['%s outlines (%d to %d point; regular, bold, and italic):' % (f['family'], lo, hi),
                       '  ' + f['outlines']['from'] + '.']
+    if a.code and a.smooth:
+        lines += ['', 'On a color or gray screen, Mill draws the outlines with smooth edges. They take',
+                  'over from the bitmaps at 14 point.']
     lines += ['', 'The font names are Mill\'s own, not the designs\'.', '',
               'The fonts keep the licenses they came under, which require their copyright notices',
               'and license texts to stay with every copy: resource TXGZ 129 "License" of this file,',
@@ -508,6 +512,10 @@ def build(cfg, a, files, notices):
         resources.append(macresources.Resource(b'MPlg', 128, cfg['name'], 0, flt))
         resources.append(macresources.Resource(b'MIfc', 128, 'Interface', 0, struct.pack('>h', interface_number(a.interface))))
         table.append(('code', 0, 'code', len(flt)))
+        if a.smooth:
+            flt = open(a.smooth, 'rb').read()
+            resources.append(macresources.Resource(b'MPlg', 129, 'Smooth Fonts', 0, flt))
+            table.append(('smooth code', 0, 'code', len(flt)))
     ver = cfg['version']
     froms = '; '.join(f['from'] for f in built)
     lic = ', '.join(sorted({cfg['sources'][k]['licence_name'] for f in built for k in source_keys(f) | (outline_keys(f) if a.code else set())}))
@@ -548,7 +556,7 @@ def size_table(table):
         if kind == 'outline':
             out.append('%-22s %8d  Msfn' % ('%s %s' % (fam, ['plain', 'bold', 'italic', 'bold italic'][style]), n))
         elif kind == 'code':
-            out.append('%-22s %8d  MPlg' % ('code', n))
+            out.append('%-22s %8d  MPlg' % (fam, n))
     return '\n'.join(out)
 
 
@@ -572,6 +580,7 @@ def main():
     ap.add_argument('--allow-partial-styles', action='store_true', help='skip the check that refuses real style strikes missing a size half or double one that exists (for testing)')
     ap.add_argument('--download', action='store_true', help='read the sources from their release files (url and sha256, or urls and members, in fonts.json) instead of the copies in this folder')
     ap.add_argument('--code', help='the Plug-In that draws the outlines, a flat code resource (plugins/fonts/build.sh makes it), put in as MPlg 128 with its MIfc')
+    ap.add_argument('--smooth', help='with --code, the smooth build of the same Plug-In (plugins/fonts/build.sh makes it), put in as MPlg 129: Mill uses it in place of MPlg 128 when it draws in color')
     ap.add_argument('--interface', default=os.path.join(here, '..', '..', 'sdk', 'Interfaces', 'MillInterface.h'), help='where kMillInterface is defined, for the MIfc')
     ap.add_argument('--table', action='store_true', help='print the size of every strike, and the suitcase with and without the real styles, and stop')
     a = ap.parse_args()

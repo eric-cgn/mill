@@ -94,7 +94,7 @@ static void out_name(Smb *me, const unsigned char *s, long n)
 
 static void icon(Smb *me, short id)
 {
-    outf(me, "<IMG SRC=\"plugin://" SMB_NAME "/rsrc?type=ics%%23&id=%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", id, 0);
+    outf(me, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> ", id, 0);
 }
 
 static short icon_for(const char *name)

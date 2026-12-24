@@ -364,8 +364,14 @@ int tt_render(TTFont *f, TTRaster *s)
 	/* cells: every pixel center inside the box, + 1 each side for dropout pixels
 	 * and crossings beyond the box */
 	s->c0 = ((xmin + 31) >> 6) - 1;
+#ifdef TT_SMOOTH
+	s->c0 &= -s->grid;   /* on the grid of the blocks smooth.c counts */
+#endif
 	s->w = ((xmax - 32) >> 6) - s->c0 + 2;
 	s->r0 = ((ymin + 31) >> 6) - 1;
+#ifdef TT_SMOOTH
+	s->r0 &= -s->grid;
+#endif
 	s->h = ((ymax - 32) >> 6) - s->r0 + 2;
 	if (s->w < 2 || s->h < 2) return 0;
 	if ((uint32_t)s->w * (uint16_t)s->h > 65535 / NBUF) return 0;   /* as version 1 */

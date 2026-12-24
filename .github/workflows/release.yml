@@ -2,7 +2,8 @@
 # its installer, tag the commit vX.Y.Z, make a GitHub release with Install Mill (.hqx and .bin)
 # and the Mill Program Disk image (Mill ready to run), and
 # rebuild the download site (mill.1in1e6.com) from every release. A push that keeps the
-# version does nothing. Run it by hand to rebuild the site alone.
+# version does nothing. Run it by hand to rebuild the site alone. The site keeps the
+# pre-release page that the prerelease branch makes.
 name: Release
 
 on:
@@ -29,6 +30,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=$(sed -n 's/^#define MILL_VERSION "\(.*\)"/\1/p' src/version.h)
+          if ! echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::src/version.h has $v, not a plain version like 3.0.0. A release is never a beta."; exit 1
+          fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
           if gh release view "v$v" >/dev/null 2>&1; then
             echo "Mill $v is already released"
@@ -85,6 +89,15 @@ jobs:
           done
       - name: Page
         run: python3 tools/site.py site site
+      - name: The pre-release page (mill.1in1e6.com/prerelease/), kept with the three newest betas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site/prerelease/download
+          gh release list --limit 200 --json tagName,createdAt -q 'map(select(.tagName | test("^v[0-9.]+b[0-9]+$"))) | sort_by(.createdAt) | reverse | .[:3][] | .tagName' | while read -r tag; do
+            gh release download "$tag" --dir site/prerelease/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
+          done
+          python3 tools/site.py prerelease site
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
           path: site

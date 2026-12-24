@@ -4,6 +4,6 @@
 #ifndef MILL_INTERFACE_H
 #define MILL_INTERFACE_H
 
-#define kMillInterface 4
+#define kMillInterface 5
 
 #endif

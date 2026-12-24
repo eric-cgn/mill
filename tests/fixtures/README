@@ -16,3 +16,9 @@ settings form like mill://config, and a forum thread with a data table.
 layout.sums: hashes of how test_layout.c lays the pages out, from before layout was
 made faster; it must not change. Remake it only when layout is meant to change:
 test_layout sums > tests/fixtures/layout.sums
+torture-nodes.html, torture-attrs.html, torture-edges.html: pages made by
+tests/torture.py to try the parser and layout hard: tens of thousands of nodes; long and
+many attributes, one set longer than a chunk of attributes; and SCRIPT, STYLE, comments,
+ISINDEX, a form with many named fields, tables nested deep, a long word, and a page cut off
+inside a tag. Their sums in layout.sums came from the parser and layout as they were before
+the page went into chunks (ec85c01), and the chunked ones lay them out the same.
