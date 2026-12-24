@@ -1039,7 +1039,6 @@ static int qd_image_size(void *ctx, long node, short *w, short *h)
 
 /* ------------------------------------------------------------ form controls */
 
-#define LINE_H CT(11)   /* a line of Geneva 9, which every control uses, at the zoom */
 #define CHOOSE "Choose\311"
 
 #define AREA_BAR CD(16)          /* a text area's scroll bar, wide as the Mac's */
@@ -1059,16 +1058,25 @@ static short ctl_asc(void)
     return fi.ascent;
 }
 
-/* A TextEdit record in the control font, for a field being typed in or measured */
-static void te_ctl_style(TEHandle te)
+/* The control font's line height, from its FontInfo, so it fits the font at every zoom. It also
+   sets the control font, and gives its ascent in *asc if asc isn't NULL. */
+static short ctl_line(short *asc)
 {
     FontInfo fi;
     control_font();
     GetFontInfo(&fi);
+    if (asc) *asc = fi.ascent;
+    return fi.ascent + fi.descent + fi.leading;
+}
+
+/* A TextEdit record in the control font, for a field being typed in or measured */
+static void te_ctl_style(TEHandle te)
+{
+    short a, lh = ctl_line(&a);
     (*te)->txFont = kFontIDGeneva;
     (*te)->txSize = CT(9);
-    (*te)->lineHeight = fi.ascent + fi.descent + fi.leading;
-    (*te)->fontAscent = fi.ascent;
+    (*te)->lineHeight = lh;
+    (*te)->fontAscent = a;
 }
 
 static Field *field_of(long node)
@@ -1096,13 +1104,12 @@ static short list_rows(const Field *f)
 static int qd_control_size(void *ctx, long node, short *w, short *h, short *asc)
 {
     Field *f = field_of(node);
-    short cw, i, most = br->view_r.right - br->view_r.left - CD(24);
+    short cw, i, lh, a, most = br->view_r.right - br->view_r.left - CD(24);
     (void)ctx;
     if (!f || f->type == FIELD_HIDDEN) return 0;
-    control_font();
+    lh = ctl_line(&a);
     cw = CharWidth('n');
-    *h = LINE_H + CD(4);
-    *asc = LINE_H;
+    *h = lh + CD(4);
     switch (f->type) {
     case FIELD_CHECKBOX: case FIELD_RADIO:
         *w = *h = CT(11);
@@ -1121,19 +1128,21 @@ static int qd_control_size(void *ctx, long node, short *w, short *h, short *asc)
             forms_option_label(&br->doc, f->options[i], label, sizeof label);
             if ((lw = TextWidth(label, 0, strlen(label))) > widest) widest = lw;
         }
-        if (list_rows(f)) { *w = widest + CD(8); *h = list_rows(f) * LINE_H + CD(4); *asc = *h - CD(4); }
+        if (list_rows(f)) { *w = widest + CD(8); *h = list_rows(f) * lh + CD(4); }
         else *w = widest + CD(24);
         break;
     }
     case FIELD_TEXTAREA:
         *w = (f->cols > 0 ? f->cols : 20) * cw + CD(8) + AREA_BAR;
-        *h = (f->rows > 0 ? f->rows : 2) * LINE_H + CD(4);
-        *asc = *h - CD(4);
+        *h = (f->rows > 0 ? f->rows : 2) * lh + CD(4);
         break;
     default:  /* text, password, file */
         *w = (f->size > 0 ? f->size : 20) * cw + CD(6);
         if (f->type == FIELD_FILE) *w += TextWidth(CHOOSE, 0, strlen(CHOOSE)) + CD(20);
     }
+    /* The baseline of its last line: the top inset, the lines above it, and the font's ascent
+       (CD(4) can be one less than twice CD(2) at some zooms) */
+    *asc = *h - CD(4) + CD(2) - (lh - a);
     if (*w > most) *w = most > CD(20) ? most : CD(20);
     return 1;
 }
@@ -1236,7 +1245,7 @@ static void draw_button(const Rect *b, const char *label)
 {
     EraseRoundRect(b, CD(8), CD(8));
     FrameRoundRect(b, CD(8), CD(8));
-    MoveTo(b->left + (b->right - b->left - TextWidth((Ptr)label, 0, strlen(label))) / 2, b->bottom - CD(4));
+    MoveTo(b->left + (b->right - b->left - TextWidth((Ptr)label, 0, strlen(label))) / 2, b->top + CD(2) + ctl_asc());
     DrawText((Ptr)label, 0, strlen(label));
 }
 
@@ -1298,7 +1307,7 @@ static void draw_popup(const Field *f, const Rect *box)
     in.right -= CD(14);
     {
         RgnHandle save = clip_to(&in);
-        MoveTo(box->left + CD(4), box->bottom - CD(4));
+        MoveTo(box->left + CD(4), box->top + CD(2) + ctl_asc());
         DrawText(label, 0, strlen(label));
         unclip(save);
     }
@@ -1310,15 +1319,15 @@ static void draw_popup(const Field *f, const Rect *box)
 
 static void draw_list(const Field *f, const Rect *box)
 {
-    short i, rows = list_rows(f);
+    short i, rows = list_rows(f), a, lh = ctl_line(&a);
     char label[100];
     EraseRect(box);
     FrameRect(box);
     for (i = 0; i < rows && i < f->noptions; i++) {
         Rect row;
-        SetRect(&row, box->left + 1, box->top + CD(2) + i * LINE_H, box->right - 1, box->top + CD(2) + (i + 1) * LINE_H);
+        SetRect(&row, box->left + 1, box->top + CD(2) + i * lh, box->right - 1, box->top + CD(2) + (i + 1) * lh);
         forms_option_label(&br->doc, f->options[i], label, sizeof label);
-        MoveTo(row.left + CD(3), row.bottom - CD(2));
+        MoveTo(row.left + CD(3), row.top + a);
         DrawText(label, 0, strlen(label));
         if (f->selected[i]) InvertRect(&row);
     }
@@ -5076,7 +5085,7 @@ static Boolean click_control(Point p, EventRecord *ev)
         break;
     case FIELD_SELECT:
         if (list_rows(f) && f->noptions <= list_rows(f)) {
-            short row = (p.v - box.top - CD(2)) / LINE_H;
+            short row = (p.v - box.top - CD(2)) / ctl_line(NULL);
             if (row >= 0 && row < f->noptions) {
                 if (f->multiple) f->selected[row] = !f->selected[row];
                 else { memset(f->selected, 0, f->noptions); f->selected[row] = 1; }
