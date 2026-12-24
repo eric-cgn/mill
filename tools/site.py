@@ -75,7 +75,6 @@ def site(out):
          '<P><B>System Requirements:</B>',
          '<UL><LI>Mac Plus or later, 1 MB RAM<LI>System 6.0.3, MacTCP 1.1, or later<LI>700K free RAM'
          '<LI>Recommended: System 6.0.8, 2 MB RAM'
-         '<LI>For color: a Mac with Color QuickDraw, which means a 68020 or later, and a color or gray screen'
          '<LI>About 800K of disk for everything</UL>']
     if rel:
         v, files = rel[0]
