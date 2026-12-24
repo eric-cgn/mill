@@ -6,7 +6,8 @@ The newest release's list ends with the Mill System Disk, which is not offered: 
 how to make one (SYSTEM_DISK). The disks carry their part numbers (tools/disk.py's for the
 Program Disk; SYSTEM_PARTS for the System Disk's two editions).
 Only the newest few releases are listed (SHOWN).
-python3 tools/site.py site <site dir>     writes <site dir>/index.html, changes.html, latest.txt, and icon.gif
+python3 tools/site.py site <site dir>     writes <site dir>/index.html, changes.html, latest.txt, icon.gif,
+                                          robots.txt, and sitemap.xml
 python3 tools/site.py prerelease <site dir>
                                           writes <site dir>/prerelease/index.html, the pre-release page,
                                           from the pre-release's files in <site dir>/prerelease/download
@@ -23,6 +24,9 @@ KINDS = [('Install-Mill-%s.hqx', 'Install Mill, BinHex'), ('Install-Mill-%s.bin'
          ('Mill-%s.image', 'Mill Program Disk, disk image'), ('Mill-%s.image.bin', 'Mill Program Disk, MacBinary'), ('Mill-%s.hqx', 'BinHex'), ('Mill-%s.bin', 'MacBinary'), ('Mill-%s.dsk', 'disk image')]
 SHOWN = 3   # releases on the page: the newest, and the two before it
 SITE = 'http://mill.1in1e6.com/'
+# The address search engines should list. The site answers at http and https alike, and classic
+# Macs need http, so the page names this one copy as the real one instead of redirecting.
+CANONICAL = 'https://mill.1in1e6.com/'
 # How to make the Mill System Disk from your own Apple disks: it holds Apple's System, so it is
 # never offered for download
 SYSTEM_DISK = 'https://github.com/eric-cgn/mill/blob/main/docs/system-disk.md'
@@ -67,7 +71,8 @@ def links(v, files):
 def site(out):
     rel = releases(os.path.join(out, 'download'))[:SHOWN]
     p = ['<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
-         '<HTML><HEAD><TITLE>Mill</TITLE></HEAD><BODY>',
+         '<HTML><HEAD><TITLE>Mill, a web browser for the Macintosh Plus and later</TITLE>'
+         '<LINK REL="canonical" HREF="%s"></HEAD><BODY>' % CANONICAL,
          '<H1><IMG SRC="icon.gif" WIDTH=32 HEIGHT=32 ALT=""> Mill</H1>',
          '<P>A web browser for monochrome and color Macintosh. Freeware from OneInAMillion Software.',
          '<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and now for color '
@@ -97,6 +102,18 @@ def site(out):
     shutil.copy(os.path.join(here, '..', 'art', 'icon.gif'), out)
     # the change log, which Mill's About page links to: src/changes.html as it is
     shutil.copy(os.path.join(here, '..', 'src', 'changes.html'), os.path.join(out, 'changes.html'))
+    search(out)
+
+
+def search(out):
+    '''robots.txt and sitemap.xml, which tell search engines what to list. The pre-release page
+    is left out of the sitemap.'''
+    open(os.path.join(out, 'robots.txt'), 'w', newline='\n').write(
+        'User-agent: *\nAllow: /\nSitemap: %ssitemap.xml\n' % CANONICAL)
+    urls = ''.join('  <url><loc>%s%s</loc></url>\n' % (CANONICAL, page) for page in ('', 'changes.html'))
+    open(os.path.join(out, 'sitemap.xml'), 'w', newline='\n').write(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + urls + '</urlset>\n')
 
 
 def prerelease(out):
