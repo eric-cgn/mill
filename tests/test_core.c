@@ -494,6 +494,44 @@ static void test_zoom(void)
     html_free(&d);
 }
 
+/* Zoomed out, below 9: sizes and distances shrink by the same factor, and text stops at 9 points */
+static void test_zoom_out(void)
+{
+    Doc d;
+    Layout L0, L5, L3;
+    Metrics m = M;
+    const char *html = "<H1>a</H1><H2>b</H2><H3>c</H3><P>xbody<P><FONT SIZE=1>nine</FONT><IMG SRC=a WIDTH=36 HEIGHT=18>";
+    long i, k;
+    const Layout *ls[3] = { &L0, &L5, &L3 };
+    short h1[3] = { 0 }, h2[3] = { 0 }, h3[3] = { 0 }, nine[3] = { 0 }, body[3] = { 0 }, x[3] = { 0 }, iw[3] = { 0 }, ih[3] = { 0 };
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L0, &d, &m, 400) == 0);
+    m.zoom = 5;
+    CHECK(layout_doc(&L5, &d, &m, 400) == 0);
+    m.zoom = 3;
+    CHECK(layout_doc(&L3, &d, &m, 400) == 0);
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < ls[k]->nruns; i++) {
+            const Run *r = &ls[k]->runs[i];
+            char ch = d.text[r->text];
+            if (r->kind == RUN_IMAGE) { iw[k] = r->width; ih[k] = r->size; }
+            if (r->kind != RUN_TEXT) continue;
+            if (ch == 'a') h1[k] = r->size;
+            if (ch == 'b') h2[k] = r->size;
+            if (ch == 'c') h3[k] = r->size;
+            if (ch == 'n') { nine[k] = r->size; x[k] = r->x; }
+            if (ch == 'x') body[k] = r->size;
+        }
+    CHECK(h1[0] == 24 && h2[0] == 18 && h3[0] == 14 && body[0] == 12 && nine[0] == 9);
+    CHECK(h1[1] == 13 && h2[1] == 10 && h3[1] == 9 && body[1] == 9 && nine[1] == 9);     /* 5/9, but not under 9 */
+    CHECK(h1[2] == 9 && h2[2] == 9 && h3[2] == 9 && body[2] == 9 && nine[2] == 9);       /* a third: all at 9 */
+    CHECK(x[0] == 8 && x[1] == 4 && x[2] == 3);                                          /* the page margin */
+    CHECK(iw[0] == 36 && ih[0] == 18 && iw[1] == 20 && ih[1] == 10 && iw[2] == 12 && ih[2] == 6);
+    CHECK(L5.height < L0.height && L3.height <= L5.height);
+    layout_free(&L0); layout_free(&L5); layout_free(&L3);
+    html_free(&d);
+}
+
 /* HR: SIZE, WIDTH (pixels or percent), ALIGN, NOSHADE; and a cell's HEIGHT as a row minimum; both scale with the zoom */
 static void test_rule_and_cell_height(void)
 {
@@ -2515,6 +2553,7 @@ int main(void)
     test_layout();
     test_faces();
     test_zoom();
+    test_zoom_out();
     test_size_ladder();
     test_rule_and_cell_height();
     test_pre_tabs();

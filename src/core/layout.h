@@ -37,8 +37,9 @@ typedef struct {
     int (*progress)(void *ctx, int percent);
     /* The font number of an installed font by name (FACE=), or -1 if there isn't one; may be NULL */
     int (*font_by_name)(void *ctx, const char *name);
-    /* Page zoom: every size and distance is this over 9 (9 or 0 is normal; 36 is 4 times), rounded.
-       The platform sets it from HTML 3.2's size ladder, 9, 10, 12, 14, 18, 24, 36. */
+    /* Page zoom: every size and distance is this over 9 (9 or 0 is normal, 3 is a third, and 36 is
+       4 times), rounded. Text doesn't go below 9 points. The platform sets it from HTML 3.2's size
+       ladder, 9, 10, 12, 14, 18, 24, 36, and below normal from 3, 5, 6, 7, 8. */
     short zoom;
     /* with zoom, scale only the text's sizes: distances and images stay at normal size */
     char text_only;
