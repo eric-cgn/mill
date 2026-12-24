@@ -35,7 +35,7 @@ enum { MENU_APPLE = 128, MENU_FILE, MENU_EDIT, MENU_VIEW, MENU_GO, MENU_BOOKMARK
 enum { FILE_NEW = 1, FILE_LOCATION, FILE_OPEN, FILE_CLOSE, FILE_PAGE_SETUP = 6, FILE_PRINT, FILE_QUIT = 9 };
 enum { EDIT_CUT = 3, EDIT_COPY, EDIT_PASTE, EDIT_SELECT_ALL, EDIT_FIND, EDIT_FIND_AGAIN, EDIT_PREFERENCES = 10, EDIT_CLEAR_LOGINS };
 enum { GO_BACK = 1, GO_FORWARD, GO_RELOAD, GO_HOME, GO_STOP = 6 };
-enum { VIEW_LARGER = 1, VIEW_SMALLER, VIEW_PAGE_SOURCE = 4, VIEW_FULL_SCREEN = 6 };
+enum { VIEW_LARGER = 1, VIEW_SMALLER, VIEW_NORMAL, VIEW_PAGE_SOURCE = 5, VIEW_FULL_SCREEN = 7 };
 enum { BM_ADD = 1, BM_FIRST = 3, BM_EDIT = BM_FIRST + BOOKMARKS + 1 };  /* the slots follow a line */
 #define BAR 14          /* toolbar height: the address's highlight, and a pixel each side */
 #define STATUS_SECS 5   /* a message shows this long once Mill is idle */
@@ -1138,7 +1138,10 @@ static int qd_control_size(void *ctx, long node, short *w, short *h, short *asc)
     return 1;
 }
 
-static short zoom_step;         /* page zoom, 0 (normal) to 6: the size ladder's step; every window */
+static short zoom_step;         /* page zoom, -5 to 6 (0 is normal): its step in ZOOM; every window */
+/* The zooms, over 9: HTML 3.2's size ladder above normal, and five steps below it */
+static const short ZOOMS[12] = { 3, 5, 6, 7, 8, 9, 10, 12, 14, 18, 24, 36 };
+#define ZOOM (ZOOMS + 5)       /* ZOOM[zoom_step], from ZOOM[-5] to ZOOM[6] */
 /* The zoom distances and images have: the text's, unless only the text is scaled */
 static int qd_adds_up(void *ctx, const MStyle *s)
 {
@@ -1147,7 +1150,7 @@ static int qd_adds_up(void *ctx, const MStyle *s)
 }
 
 static Metrics qd_m = { qd_width, qd_metrics, qd_image_size, qd_control_size, NULL, NULL, qd_font_by_name, 0, 0, qd_adds_up };
-static short dist_zoom(void) { return qd_m.text_only || qd_m.zoom < 9 ? 9 : qd_m.zoom; }
+static short dist_zoom(void) { return qd_m.text_only || !qd_m.zoom ? 9 : qd_m.zoom; }
 
 /* Where a control is in the window right now; false if it isn't laid out */
 static Boolean control_box(long node, Rect *box)
@@ -1798,7 +1801,7 @@ static int relayout(void)
     br->page_w = 0;
     for (i = 0; i < br->lay.nruns; i++) if (br->lay.runs[i].x + br->lay.runs[i].width > br->page_w) br->page_w = br->lay.runs[i].x + br->lay.runs[i].width;
     for (i = 0; i < br->lay.nboxes; i++) if (br->lay.boxes[i].x + br->lay.boxes[i].w > br->page_w) br->page_w = br->lay.boxes[i].x + br->lay.boxes[i].w;
-    br->page_w += dist_zoom() * 8 / 9;
+    br->page_w += (dist_zoom() * 8 + 4) / 9;     /* the margin, rounded as the layout rounds it */
     SetPort(br->win);
     fit_hbar();
     return err;
@@ -4646,7 +4649,7 @@ static int map_target(Point p, const Run *r, char *out, int size)
     if (!r || r->kind != RUN_IMAGE || !run_box(r, &box)) return 0;
     x = p.h - box.left - r->face;  /* in the image, inside its border */
     y = p.v - box.top - r->face;
-    if (dist_zoom() > 9) { x = (short)((long)x * 9 / dist_zoom()); y = (short)((long)y * 9 / dist_zoom()); }   /* back to the image's own pixels */
+    if (dist_zoom() != 9) { x = (short)((long)x * 9 / dist_zoom()); y = (short)((long)y * 9 / dist_zoom()); }   /* back to the image's own pixels */
     if ((map = imagemap_for(&br->doc, r->text)) >= 0) {
         if ((area = imagemap_hit(&br->doc, map, x, y)) < 0) return -1;
         return url_resolve(br->page_url, html_attr(&br->doc, NODE(&br->doc, area), "href"), out, size) ? -1 : 1;
@@ -5312,7 +5315,7 @@ static void print_page(void)
     qd_m.progress = print_laying_out;
     qd_m.zoom = 0;          /* a sheet is at normal size */
     err = layout_doc_room(&play, &br->doc, &qd_m, paper.right - paper.left, &br->lay.used);
-    qd_m.zoom = zoom_step ? LADDER[zoom_step] : 0;
+    qd_m.zoom = ZOOM[zoom_step];
     qd_m.progress = NULL;
     if (!err && !(starts = paginate(&play, paper.bottom - paper.top - 2 * edge, &npages))) err = -1;
     if (err) {
@@ -5691,7 +5694,8 @@ static void refresh_menus(void)
         for (i = GO_BACK; i <= GO_RELOAD; i++) if (br) EnableItem(nav, i); else DisableItem(nav, i);
         if (br && br->loading) EnableItem(nav, GO_STOP); else DisableItem(nav, GO_STOP);
         if (br && zoom_step < 6) EnableItem(view, VIEW_LARGER); else DisableItem(view, VIEW_LARGER);
-        if (br && zoom_step > 0) EnableItem(view, VIEW_SMALLER); else DisableItem(view, VIEW_SMALLER);
+        if (br && zoom_step > -5) EnableItem(view, VIEW_SMALLER); else DisableItem(view, VIEW_SMALLER);
+        if (br && zoom_step) EnableItem(view, VIEW_NORMAL); else DisableItem(view, VIEW_NORMAL);
         if (br && !da && br->have_page) EnableItem(edit, EDIT_FIND); else DisableItem(edit, EDIT_FIND);
         if (br && !da && br->have_page && find_what[0]) EnableItem(edit, EDIT_FIND_AGAIN); else DisableItem(edit, EDIT_FIND_AGAIN);
         if (br && br->have_page) EnableItem(view, VIEW_PAGE_SOURCE); else DisableItem(view, VIEW_PAGE_SOURCE);
@@ -5788,6 +5792,7 @@ static void do_menu(long choice)
     } else if (menu == MENU_VIEW) {
         if (item == VIEW_LARGER) zoom_by(1);
         else if (item == VIEW_SMALLER) zoom_by(-1);
+        else if (item == VIEW_NORMAL) zoom_by(-zoom_step);
         else if (item == VIEW_PAGE_SOURCE && br && br->have_page) {
             char target[340];
             const char *page = !strncmp(br->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? br->page_url + strlen(VIEW_SOURCE) : br->page_url;
@@ -5809,19 +5814,18 @@ static void do_menu(long choice)
     HiliteMenu(0);
 }
 
-/* Page zoom: Command-plus (or equals) and Command-minus move along HTML 3.2's size ladder, so
-   every size and distance is the ladder's step over 9: 1, 10/9, 12/9, 14/9, 2, 24/9, 4. One zoom
-   for every window, for the session. Each window's page is laid out again, and kept at about the
-   same place. */
+/* Page zoom: Command-plus (or equals) and Command-minus move along ZOOM, so every size and
+   distance is the step's zoom over 9: 1/3, 5/9, 6/9, 7/9, 8/9, 1, 10/9, 12/9, 14/9, 2, 24/9, 4.
+   Text doesn't go below 9 points. Normal Size moves back to 1. One zoom for every window, for the
+   session. Each window's page is laid out again, and kept at about the same place. */
 static void zoom_by(int dir)
 {
-    static const short steps[7] = { 9, 10, 12, 14, 18, 24, 36 };
     short now = zoom_step + dir;
     Browser *b, *was = br;
     Boolean failed = false;
-    if (now < 0 || now > 6 || now == zoom_step) return;
+    if (now < -5 || now > 6 || now == zoom_step) return;
     zoom_step = now;
-    qd_m.zoom = steps[now];
+    qd_m.zoom = ZOOM[now];
     for (b = browsers; b; b = b->next) {
         long before, height;
         if (!b->have_page) continue;
@@ -6173,7 +6177,7 @@ static void setup_menus(void)
     AppendMenu(m, "\p(Undo/Z;(-;Cut/X;Copy/C;Paste/V;Select All/A;Find\311/F;Find Again/G;(-;Preferences\311;Clear Logins and Cookies");
     InsertMenu(m, 0);
     m = NewMenu(MENU_VIEW, "\pView");
-    AppendMenu(m, "\pLarger Text/+;Smaller Text/-;(-;Page Source;(-;Full Screen/K");
+    AppendMenu(m, "\pLarger Text/+;Smaller Text/-;Normal Size;(-;Page Source;(-;Full Screen/K");
     InsertMenu(m, 0);
     m = NewMenu(MENU_GO, "\pGo");
     AppendMenu(m, "\pBack/[;Forward/];Reload/R;Home/H;(-;Stop/.");

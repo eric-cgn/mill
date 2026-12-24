@@ -137,6 +137,7 @@ __attribute__((optimize("O2"))) static MStyle style_of(const State *S, const Ctx
     /* PRE follows the ladder like other text: Mill's own text pages use SIZE=2, 10 points,
        where Courier and Mill Mono are 6 pixels a character, so 80 columns fit a Plus's window */
     s.size = zoom_px(S->zt, SIZES[c->size_index < 1 ? 1 : c->size_index > 7 ? 7 : c->size_index]);
+    if (s.size < 9) s.size = 9;     /* zoomed out, text stops at 9 points, the smallest bitmap */
     s.face = c->face | (c->link ? FACE_UNDERLINE : 0) | (c->dark ? FACE_INVERSE : 0);
     return s;
 }
@@ -1641,7 +1642,7 @@ static void fit(void **p, long *cap, long n, long size)
 static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
 {
     long i, vis = 0, styles = 0, starts = 0, cells = 0, tables = 0, href = 0, name = 0, numbered = 0;
-    long col = (long)width * 9 / (zoom > 9 ? zoom : 9) / 2;
+    long col = (long)width * 9 / (zoom ? zoom : 9) / 2;
     /* a chunk at a time, as the nodes are in order */
     for (i = 0; i < d->nnodes; i += NODE_CHUNK) {
         const Node *n = d->nodes[i >> NODE_SHIFT], *end = n + (d->nnodes - i < NODE_CHUNK ? d->nnodes - i : NODE_CHUNK);
@@ -1722,7 +1723,7 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     S.L = L; S.d = d; S.m = m; S.sh = &sh;
     S.basefont = 3;
     S.lstyle = 'd';
-    S.zt = m->zoom > 9 ? m->zoom : 9;
+    S.zt = m->zoom ? m->zoom : 9;
     S.zn = m->text_only ? 9 : S.zt;
     S.left = S.x = ZS(&S, MARGIN);
     S.right = width - ZS(&S, MARGIN);
