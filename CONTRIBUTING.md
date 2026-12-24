@@ -38,7 +38,8 @@ which a black-and-white Mac never loads.
   beta of the version in `src/version.h`, such as 3.0.0b1 and then 3.0.0b2, published on
   GitHub and at mill.1in1e6.com/prerelease/. `src/version.h` itself always has a plain
   version like 3.0.0, and the checks fail if it doesn't.
-- `dev` goes into `main` only by pull request, and that makes a release.
+- `dev` or `prerelease` goes into `main` by pull request, and that makes a release. From
+  `prerelease`, the release is the exact beta that was tested.
 - A user-visible change adds a line to `src/changes.html`: short and plain, like the lines
   already there. Changing that file changes the layout checksums in
   `tests/fixtures/layout.sums`: regenerate them with `test_layout sums` (see

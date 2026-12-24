@@ -1,7 +1,7 @@
 # Every push to main or dev and every pull request: the host tests and a build, with the
-# release files kept as an artifact. Nothing is published. A pull request into main or
-# prerelease fails unless it comes from dev: features go into dev, prerelease takes dev
-# as a pre-release, and main takes dev as a release.
+# release files kept as an artifact. Nothing is published. Features go into dev.
+# prerelease takes only dev, as a beta. main takes dev or prerelease, as a release, so a
+# release can be the exact beta that was tested, or come straight from dev.
 name: CI
 
 on:
@@ -16,10 +16,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - name: Into main and prerelease only from dev
-        if: github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'prerelease') && github.head_ref != 'dev'
+      - name: Into prerelease only from dev
+        if: github.event_name == 'pull_request' && github.base_ref == 'prerelease' && github.head_ref != 'dev'
         run: |
-          echo "::error::Pull requests into ${{ github.base_ref }} come from dev. Point this one at dev instead."
+          echo "::error::Pull requests into prerelease come from dev. Point this one at dev instead."
+          exit 1
+      - name: Into main only from dev or prerelease
+        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref != 'dev' && github.head_ref != 'prerelease'
+        run: |
+          echo "::error::Pull requests into main come from dev or prerelease. Point this one at dev instead."
           exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: A plain version, with no beta number
