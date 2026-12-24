@@ -1,18 +1,20 @@
 # Every push to prerelease, which takes only dev, by pull request: the host tests and a
-# build, published as the "prerelease" pre-release on GitHub. Each one replaces the last.
-# Its version is src/version.h's with "-pre" on the end, such as 3.0.0-pre, in its file
-# names and on the Mac. Then the site is rebuilt: the main page from main, as a release
-# makes it, and the pre-release page (mill.1in1e6.com/prerelease/) from this build.
+# build, published as the next beta of the version in src/version.h. The first beta of
+# 3.0.0 is 3.0.0b1, tagged v3.0.0b1, and the next landing makes 3.0.0b2. The number comes
+# from the betas already on GitHub, and src/version.h itself never has one. The Mac shows
+# the beta in its version and in Get Info. Then the site is rebuilt: the main page from
+# main, as a release makes it, and the pre-release page (mill.1in1e6.com/prerelease/)
+# with the newest betas.
 name: Pre-release
 
 on:
   push:
     branches: [prerelease]
 
-# Only the newest build matters
+# One at a time, so two landings can't take the same beta number
 concurrency:
   group: prerelease
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   prerelease:
@@ -21,11 +23,23 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - name: Version
+      - name: The next beta
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          v=$(sed -n 's/^#define MILL_VERSION "\(.*\)"/\1/p' src/version.h)-pre
+          base=$(sed -n 's/^#define MILL_VERSION "\(.*\)"/\1/p' src/version.h)
+          if ! echo "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::src/version.h has $base, not a plain version like 3.0.0"; exit 1
+          fi
+          if gh release view "v$base" >/dev/null 2>&1; then
+            echo "::error::Mill $base is already released. Raise the version in src/version.h on dev first."; exit 1
+          fi
+          last=$(gh release list --limit 200 --json tagName -q '.[].tagName' | sed -n "s/^v$base"'b\([0-9]*\)$/\1/p' | sort -n | tail -1)
+          n=$(( ${last:-0} + 1 ))
+          v="${base}b$n"
           sed -i "s/^#define MILL_VERSION \".*\"/#define MILL_VERSION \"$v\"/" src/version.h
-          sed -i 's/MILL_VERS_MINOR, release,/MILL_VERS_MINOR, development,/' src/mill.r
+          sed -i "s/MILL_VERS_MINOR, release, 0x00,/MILL_VERS_MINOR, beta, 0x$(printf %02d "$n"),/" src/mill.r
+          grep -q "beta, 0x" src/mill.r
           echo "VERSION=$v" >> "$GITHUB_ENV"
       - name: Test
         run: tests/run.sh
@@ -43,8 +57,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete prerelease --cleanup-tag --yes || true
-          gh release create prerelease dist/* --prerelease --target "$GITHUB_SHA" --title "Mill $VERSION" \
+          gh release create "v$VERSION" dist/* --prerelease --target "$GITHUB_SHA" --title "Mill $VERSION" \
             --notes "These have not been tested. Install with caution."
 
   site:
@@ -72,12 +85,14 @@ jobs:
             gh release download "$tag" --dir site/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
           done
           python3 main/tools/site.py site site
-      - name: The pre-release page
+      - name: The pre-release page, with the three newest betas
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p site/prerelease/download
-          gh release download prerelease --dir site/prerelease/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
+          gh release list --limit 200 --json tagName,createdAt -q 'map(select(.tagName | test("^v[0-9.]+b[0-9]+$"))) | sort_by(.createdAt) | reverse | .[:3][] | .tagName' | while read -r tag; do
+            gh release download "$tag" --dir site/prerelease/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
+          done
           python3 tools/site.py prerelease site
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
