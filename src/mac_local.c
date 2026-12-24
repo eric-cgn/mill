@@ -2,9 +2,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/bookmarks.h"
 #include "core/charset.h"
 #include "core/filetypes.h"
 #include "mac_local.h"
+#include "mac_screen.h"
 #include "mac_sys.h"
 #include "mac_memreport.h"
 #include "version.h"
@@ -228,35 +230,29 @@ const char *user_agent(void)
     return setting("user_agent", MILL_DEFAULT_AGENT);
 }
 
-/* Each slot is a setting, bookmark1 to bookmark10: "address title" (addresses have no spaces) */
-static void bookmark_name(int n, char *name)
-{
-    sprintf(name, "bookmark%d", (n + 1) % 100);
-}
-
-/* The bookmarks a new Mill starts with, in slots 1 to 8, in the order the Welcome to the Internet
-   guide's Places page gives them; 9 and 10 are left for the user. A slot
-   the user empties is saved empty, so these never come back. Settings from before 2.1 get
-   them as core/migrate.h says. */
-const char *const first_bookmarks[] = {
+/* The bookmarks a new Mill starts with, in slots 1 to 9, in the order the Welcome to the Internet
+   guide's Places page gives them. Slot 10 is left for the user. Once the user saves a bookmark,
+   the list is theirs, and a change here doesn't reach it (core/bookmarks.h). */
+static const char *const first_bookmarks[] = {
     "http://welcome.1in1e6.com/ Welcome to the Internet",
     "http://frogfind.com/ FrogFind",
     "http://info.cern.ch/ The First Web Site",
     "gopher://gopher.floodgap.com/ Floodgap Gopher",
+    "gopher://macintoshgarden.org/ Macintosh Garden Gopher",
     "ftp://ftp.funet.fi/pub/mac/info-mac/ Info-Mac Archive",
     "finger://graph.no/oslo Weather by Finger",
     "dict://dict.org/d:internet Dictionary",
-    "time://time.nist.gov/ Correct Time"
+    "time://time-a-wwv.nist.gov/ Correct Time"
 };
-const int n_first_bookmarks = sizeof first_bookmarks / sizeof *first_bookmarks;
+#define N_FIRST_BOOKMARKS (int)(sizeof first_bookmarks / sizeof *first_bookmarks)
 
+static const SettingsIO settings_io = { setting, setting_put };
+
+/* Each slot is "address title", and addresses have no spaces */
 int bookmark(int n, char *url, int url_size, char *title, int title_size)
 {
-    char name[24];
-    const char *v, *sp;
+    const char *v = bookmark_get(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n), *sp;
     long ul;
-    bookmark_name(n, name);
-    v = setting(name, n >= 0 && n < n_first_bookmarks ? first_bookmarks[n] : "");
     if (!v[0]) return 0;
     sp = strchr(v, ' ');
     ul = sp ? sp - v : (long)strlen(v);
@@ -267,13 +263,12 @@ int bookmark(int n, char *url, int url_size, char *title, int title_size)
 
 void bookmark_put(int n, const char *url, const char *title)
 {
-    char name[24], v[400], *c;
+    char v[400], *c;
     long ul = strcspn(url ? url : "", " \r\n");
-    bookmark_name(n, name);
-    if (!url || !ul) { put_setting(name, strlen(name), "", 0); return; }
-    snprintf(v, sizeof v, "%.*s %s", (int)ul, url, title ? title : "");
+    v[0] = 0;
+    if (url && ul) snprintf(v, sizeof v, "%.*s %s", (int)ul, url, title ? title : "");
     for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one line in the settings file */
-    put_setting(name, strlen(name), v, strlen(v));
+    bookmark_save(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n, v);
 }
 
 OSErr bookmark_set(int n, const char *url, const char *title)
@@ -309,20 +304,26 @@ int form_field(const char *body, long len, const char *name, char *out_buf, int 
     return 0;
 }
 
-int local_image(const char *url, Bitmap1 *bm)
+/* An image from Mill itself, ready for the image stage in use */
+int local_image(const char *url, Image *bm)
 {
     Handle h;
     short *head_words;
     long size;
     if (!strncmp(url, "mill://icon/", 12)) {
-        /* Mill's own listing icons ('ics#' 64 to 79), for the pages Mill makes */
+        /* The listing icons (MillPlugIn.h, kMillIcon...): on System 7, the System file's
+           generic ones where it has them, at the IDs the Finder uses, else Mill's own
+           ('ics#' 64 to 79). The System file is open with or without the Finder. */
+        static const short SYSTEM_ICON[11] = { -3999, -4000, 0, 0, -4000, -3996, 0, -3995, 0, 0, -3998 };
         long id = atol(url + 12);
+        IconFamily f;
         int got;
-        if (id < 64 || id > 79 || !(h = GetResource('ics#', (short)id))) return -1;
-        HLock(h);
-        got = image_icon("ics#", (const unsigned char *)*h, GetHandleSize(h), bm);
-        HUnlock(h);
-        return got;
+        if (id < 64 || id > 79) return -1;
+        memset(&f, 0, sizeof f);
+        f.id = sys_seven && id - 64 < 11 ? SYSTEM_ICON[id - 64] : 0;
+        if (f.id && (got = stage.icon(&f, bm)) != -1) return got;
+        f.id = (short)id;
+        return stage.icon(&f, bm);
     }
     if (strcmp(url, "mill://splash")) return -1;
     if (!(h = GetResource('SPLS', 128))) return IMAGE_NO_MEMORY;  /* it's always there */
@@ -331,13 +332,13 @@ int local_image(const char *url, Bitmap1 *bm)
     bm->w = head_words[0];
     bm->h = head_words[1];
     bm->row_bytes = head_words[2];
-    bm->mask = NULL;
+    bm->mask_h = NULL;
     size = (long)bm->row_bytes * bm->h;
-    bm->bits = malloc(size);
-    if (bm->bits) memcpy(bm->bits, *h + 6, size);
+    bm->bits_h = image_mem(size);
+    if (bm->bits_h) memcpy(*bm->bits_h, *h + 6, size);
     HUnlock(h);
     ReleaseResource(h);
-    return bm->bits ? 0 : IMAGE_NO_MEMORY;
+    return bm->bits_h ? stage.bitmap(bm) : IMAGE_NO_MEMORY;
 }
 
 #ifdef MILL_MEMREPORT

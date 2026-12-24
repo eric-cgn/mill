@@ -157,7 +157,7 @@ static void check_for_updates(Out *o)
     free(u);
 }
 
-/* The picture and name on the right; on the left, what Mill is, how much memory is free,
+/* The image and name on the right; on the left, what Mill is, how much memory is free,
    and the button that checks for updates (check: it was pressed) */
 static void about(Out *o, int check)
 {
@@ -183,20 +183,20 @@ static void about(Out *o, int check)
         "<TR><TD VALIGN=BOTTOM>Version " MILL_VERSION " &middot; Freeware<BR>&copy; " MILL_YEAR " <A HREF=\"" MILL_PUBLISHER_SITE "\">" MILL_PUBLISHER "</A>"
         "</TABLE><HR>"
         "<H3>About Mill</H3>"
-        "<P>Mill is a capable web browser for monochrome Macs. It is the most feature-complete, no-nonsense "
-        "browser available for the Plus and later."
+        "<P>Mill is a capable web browser for compact Macs and 100-series PowerBooks, and now for color Macs, too! "
+        "It is the most feature-complete, no-nonsense browser available for the Plus and later."
         "<P><B>System Requirements:</B><UL>"
         "<LI>Mac Plus or later, 1 MB RAM"
         "<LI>System 6.0.3, MacTCP 1.1, or later"
         "<LI>700K free RAM"
-        "<LI>Recommended: System 6.0.8, 2 MB RAM</UL>"
+        "<LI>Recommended: System 6.0.8, 2 MB RAM"
+        "<LI>For color: a Mac with Color QuickDraw, which means a 68020 or later, and a color or gray screen</UL>"
         "<H3>What Mill reads</H3><UL>"
         "<LI>HTML 3.2, which included text, lists, tables, images (and maps), and forms, as well as a few extras "
         "like bgcolor and font face. No applets, JavaScript, style sheets, or frames."
         "<LI>URL schemes: http://, https:// (through a proxy), file://, mill://, and more with Plug-Ins"
         "<LI>Character sets: UTF-8, ISO 8859-1, and Mac Roman"
         "<LI>Formats: GIF (static) and JPEG (baseline); more with Plug-Ins"
-        "<LI>Pages up to 192K for rendering, but larger for downloads"
         "<LI>Cookies: kept until you quit Mill</UL>"
         "<H3>Built-in pages</H3><UL>"
         "<LI><A HREF=\"mill://about\">mill://about</A>, this page"
@@ -530,7 +530,7 @@ static Boolean plugin_settings_save(const char *sec, const char *body, long len,
 }
 
 static const char *const plug_status[] = { "", "needs a newer Mill", "name already used", "skipped (Shift held)", "couldn\325t start",
-                                           "made for an older Mill" };
+                                           "made for an older Mill: replace it" };
 
 /* One protocol's or format's line: its link to its settings, what it is, and its state */
 static void plugin_line(Out *o, const Plug *p, const char *key, const char *label, const char *description, Boolean on)
@@ -871,6 +871,11 @@ static void config(Out *o, const Url *u, const char *body, long len)
     out_s(o, "<TR><TD VALIGN=TOP WIDTH=110><B>Load images automatically</B><TD><INPUT TYPE=checkbox NAME=load_images VALUE=yes");
     if (auto_images()) out_s(o, " CHECKED");
     out_s(o, "> When off, use the context menu to load individually."
+             "<TR><TD VALIGN=TOP WIDTH=110><B>Color</B><TD><SELECT NAME=color>");
+    out_s(o, strcmp(setting("color", "Automatic"), "Off") ? "<OPTION SELECTED>Automatic<OPTION>Off"
+                                                          : "<OPTION>Automatic<OPTION SELECTED>Off");
+    out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen. Off draws them "
+             "in black and white. The change takes effect the next time Mill starts."
              "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
     if (accept_cookies()) out_s(o, " CHECKED");
     out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."

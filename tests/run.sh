@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build and run the host tests of the core (with layout, run for run, against layout.sums, HTTP/1.1's replies and byte ranges, the settings
-# migration, and mill://config's saving, on their own), the SMB, NFS, News, LDAP, and IMAP Plug-Ins' helpers,
+# migration and the bookmark slots, and mill://config's saving, on their own), the SMB, NFS, News, LDAP, and IMAP Plug-Ins' helpers,
 # the Image Formats Plug-In's decoders (PNG's on its own too), and the container cores (gcc with
 # warnings as errors and sanitizers), in the same pinned Retro68 image that builds Mill,
 # which has a host gcc too. The core's allocations go through the tests' own functions,
@@ -18,7 +18,7 @@ exec docker run --rm --platform linux/amd64 -v "$PWD":/src -w /src \
   gcc -std=c99 -Wall -Wextra -Werror -Wno-pointer-sign -fsanitize=address,undefined -g -o /tmp/th \
     tests/test_http.c src/core/http11.c src/core/range.c && /tmp/th &&
   gcc -std=c99 -Wall -Wextra -Werror -Wno-pointer-sign -fsanitize=address,undefined -g -o /tmp/tmig \
-    tests/test_migrate.c src/core/migrate.c && /tmp/tmig &&
+    tests/test_migrate.c src/core/migrate.c src/core/bookmarks.c && /tmp/tmig &&
   gcc -std=c99 -Wall -Wextra -Werror -Wno-pointer-sign -fsanitize=address,undefined -g -o /tmp/tcfg \
     tests/test_config.c src/core/config.c src/core/url.c src/core/filetypes.c && /tmp/tcfg &&
   gcc -std=c99 -Wall -Wextra -Werror -Wno-pointer-sign -fsanitize=address,undefined -g -o /tmp/ts \

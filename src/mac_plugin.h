@@ -54,6 +54,7 @@ struct Plug {
     FSSpec spec;
     short res;              /* its file's resources while loaded */
     Boolean shared;         /* res is a font file's, open all along: never closed here */
+    short code_id;          /* the 'MPlg' to load, by ID; 0: the file's first */
     Handle code;
     void *self;
 };
@@ -205,12 +206,12 @@ int format_data(FmtRun *r, const char *p, long n);
 void format_input_end(FmtRun *r);
 /* After FMT_PULL: the format lists or gives its member, reading src */
 OSErr format_pull(FmtRun *r, FmtSource *src);
-/* The end (cut: millCut...): the picture, if the chain made one, into *pic (0, -1 for
+/* The end (cut: millCut...): the image, if the chain made one, into *img (0, -1 for
    none, IMAGE_NO_MEMORY), and the type at its end (format_out_type) into type (64
    bytes), if not NULL; the chain is freed */
-int format_end(FmtRun *r, short cut, Bitmap1 *pic, char *type);
+int format_end(FmtRun *r, short cut, Image *img, char *type);
 /* The type the chain gives at its end, if it's bytes for the page ("text/html", a
-   member's type), or a picture member's type when the page is to be that picture */
+   member's type), or an image member's type when the page is to be that image */
 const char *format_out_type(const FmtRun *r);
 
 /* Memory is short: loaded Plug-Ins give back what they can; whether any did */

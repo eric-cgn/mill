@@ -14,9 +14,9 @@
 OSErr local_request(const Url *u, const char *content_type, const char *body, long body_len, net_sink sink, void *ref);
 Boolean font_file_request(const Url *u, net_sink sink, void *ref);
 
-/* An image Mill has built in (mill://splash); returns 0, -1 if there is none by that
-   name, or IMAGE_NO_MEMORY */
-int local_image(const char *url, Bitmap1 *out);
+/* An image Mill has built in (mill://splash, mill://icon/N), made by the image stage in
+   use; returns 0, -1 if there is none by that name, or IMAGE_NO_MEMORY */
+int local_image(const char *url, Image *out);
 
 /* Fetches url as any page is fetched (proxy, User-Agent, redirects, Stop) into buf: the
    body's length, at most size, or -1 with why it couldn't in Mill's usual words. mac_main
@@ -26,7 +26,7 @@ extern long (*local_fetch)(const char *url, char *buf, long size, char *why, int
 #define MILL_DEFAULT_HOME "mill://about"
 #define MILL_WELCOME "http://welcome.1in1e6.com/"   /* opened once, while the welcome setting is on */
 #define MILL_DEFAULT_CHECK "mill.1in1e6.com"        /* the name Connect at launch looks up */
-#define MILL_DEFAULT_AGENT "Mozilla/1.22 (compatible; Mill/" MILL_VERSION "; Macintosh; 68K)"
+#define MILL_DEFAULT_AGENT "Mozilla/4.0 (compatible; Mill/" MILL_VERSION "; Macintosh; 68K)"
 #define MILL_DEFAULT_IMAGE_K 128
 #define MILL_DEFAULT_HISTORY 10
 #define MILL_HISTORY_MAX 32     /* pages kept for Back, at most, in each window */
@@ -77,9 +77,6 @@ int print_backgrounds(void);
 int accept_cookies(void);
 /* The User-Agent sent with each request; "" sends none */
 const char *user_agent(void);
-/* The bookmarks a new Mill starts with, in slots 1 on */
-extern const char *const first_bookmarks[];
-extern const int n_first_bookmarks;
 
 /* Bookmarks: ten slots, n from 0 (Command-1) to 9 (Command-0), kept in the settings */
 #define BOOKMARKS 10
