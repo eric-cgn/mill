@@ -1,7 +1,7 @@
 /* Mill's version, for the splash screen, the User-Agent, and the 'vers' resource */
-#define MILL_VERSION "3.0.1"
+#define MILL_VERSION "3.0.2"
 #define MILL_VERS_MAJOR 0x03  /* BCD, for 'vers' */
-#define MILL_VERS_MINOR 0x01  /* 0.1: minor 0, fix 1 */
+#define MILL_VERS_MINOR 0x02  /* 0.2: minor 0, fix 2 */
 #define MILL_PUBLISHER "OneInAMillion Software"
 #define MILL_PUBLISHER_SITE "http://1in1e6.com/"
 #define MILL_YEAR "2026"
