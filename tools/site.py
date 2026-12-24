@@ -101,19 +101,22 @@ def site(out):
 
 
 def prerelease(out):
-    '''The pre-release page: the pre-release's files, VERSION-pre'''
+    '''The pre-release page: the betas' files, VERSIONbN, newest first'''
     download = os.path.join(out, 'prerelease', 'download')
     files = sorted(os.listdir(download)) if os.path.isdir(download) else []
     what = {}
     for f in files:
-        m = re.match(r'(?:Install-)?Mill-([0-9.]+-pre)\.(hqx|bin|image|image\.bin)$', f)
+        m = re.match(r'(?:Install-)?Mill-([0-9.]+b[0-9]+)\.(hqx|bin|image|image\.bin)$', f)
         if m:
             what.setdefault(m.group(1), []).append(f)
     p = ['<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
          '<HTML><HEAD><TITLE>Mill pre-release builds</TITLE></HEAD><BODY>',
          '<H1>Mill pre-release builds</H1>',
          '<P>These have not been tested. Install with caution.']
-    for v in what:
+    def beta(v):
+        base, n = v.split('b')
+        return vkey(base) + [int(n)]
+    for v in sorted(what, key=beta, reverse=True):
         kinds = dict((pat % v, w) for pat, w in KINDS)
         p.append('<H2>Mill %s</H2>' % v)
         p.append('<UL>' + ''.join('<LI><A HREF="download/%s">%s</A> (%s, %dK)' % (
