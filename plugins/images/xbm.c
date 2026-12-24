@@ -67,7 +67,7 @@ static int token(Xbm *p)
         if ((v = number(p)) < 0) return IMG_BAD;
         for (k = 0; k < (p->x10 ? 16 : 8) && p->x < p->w; k++) p->row[p->x++] = (v >> k) & 1 ? 0 : 255;
         if (p->x < p->w) return IMG_MORE;
-        p->b.s.rect(p->b.s.ref, 0, p->y, (short)p->w, 1, p->row, NULL);
+        p->b.s.rows(p->b.s.ref, 0, p->y, (short)p->w, 1, IMG_GRAY, p->row, NULL);
         p->x = 0;
         return ++p->y >= p->h ? IMG_DONE : IMG_MORE;
     }
@@ -110,7 +110,7 @@ int xbm_data(void *d, const unsigned char *b, long n)
         if (c == '{' && !p->data) {
             if (p->w < 1 || p->h < 1 || p->w > 32767 || p->h > 32767) return IMG_BAD;
             if (!(p->row = p->b.s.alloc(p->b.s.ref, p->w))) return IMG_NO_MEMORY;
-            if ((r = p->b.s.size(p->b.s.ref, (short)p->w, (short)p->h, 0)) != 0) return r;
+            if ((r = img_start(&p->b.s, (short)p->w, (short)p->h, 0, NULL)) != 0) return r;
             p->data = 1;
         }
         if (c == '}') return p->data ? IMG_DONE : IMG_BAD;

@@ -40,7 +40,7 @@ typedef struct {
     /* Page zoom: every size and distance is this over 9 (9 or 0 is normal; 36 is 4 times), rounded.
        The platform sets it from HTML 3.2's size ladder, 9, 10, 12, 14, 18, 24, 36. */
     short zoom;
-    /* with zoom, scale only the text's sizes: distances and pictures stay at normal size */
+    /* with zoom, scale only the text's sizes: distances and images stay at normal size */
     char text_only;
     /* 1 if text in the style is always as wide as its pieces added up (each character a
        whole number of pixels, as in a font at a size it has a strike of), so a run that grows
@@ -55,7 +55,10 @@ enum { RUN_TEXT, RUN_GEN, RUN_RULE, RUN_IMAGE, RUN_CONTROL, RUN_MARK };
 enum { MARK_DISC, MARK_CIRCLE, MARK_SQUARE };
 
 /* RUN_IMAGE and RUN_CONTROL: text is the IMG (or INPUT, SELECT, TEXTAREA) node, size its
-   height, font its height above the baseline, and face an image's border width */
+   height, font its height above the baseline, and face an image's border width.
+   color is the run's FONT COLOR, an index into Layout.col, or 0 for the page's text color,
+   or for a link the link color. back is the BGCOLOR of the table cell it's in, or 0 for
+   the page's. */
 typedef struct {
     long text;          /* offset into Doc.text (RUN_TEXT) or Layout.gen (RUN_GEN) */
     short len;
@@ -63,6 +66,7 @@ typedef struct {
     short font, size;
     unsigned char face, kind;
     short link;         /* 1-based index into Layout.links, 0 for none */
+    unsigned char color, back;
 } Run;
 
 typedef struct {
@@ -71,12 +75,29 @@ typedef struct {
     long first, count;  /* runs */
 } MLine;
 
-/* A frame: table and cell borders. thick 0 is a black fill (a dark BGCOLOR), and -1 a
-   white one (a light cell inside a dark one); a fill comes after the fills inside it, so
-   fills are drawn last to first, before any frames. */
-typedef struct { long y; short x, w, h, thick; } Box;
+/* A frame or a fill: table and cell borders, and cells' BGCOLORs. A frame's thick is its
+   width. A fill's color is its BGCOLOR, an index into Layout.col, and thick says what it is
+   at 1 bit: 0 black (a dark BGCOLOR), -1 white (a light cell inside a dark one), -2 none.
+   A fill comes after the fills inside it, so fills are drawn last to first, before any
+   frames. */
+typedef struct { long y; short x, w, h; signed char thick; unsigned char color; } Box;
 
 typedef struct { char *name; long y; } Anchor;
+
+/* The page's colors, which runs and boxes give by index. rgb holds them as 0xRRGGBB from
+   index 1, n - 1 of them: 0 is none, and there are at most 255. text, bg, link, and vlink
+   are BODY's TEXT, BGCOLOR, LINK, and VLINK. */
+typedef struct {
+    long *rgb;
+    long n, cap;
+    unsigned char text, bg, link, vlink;
+    unsigned char *seen;    /* for each link, nonzero if it's been visited: the platform's to fill in */
+} PageColors;
+
+/* How many entries of each of the Layout's lists a layout used (and measured tables), so
+   the next layout of the same page can start with room for that many */
+enum { ROOM_LINES, ROOM_RUNS, ROOM_GEN, ROOM_LINKS, ROOM_ANCHORS, ROOM_BOXES, ROOM_TABLES, ROOM_KINDS };
+typedef struct { long n[ROOM_KINDS]; } LayoutRoom;
 
 typedef struct {
     MLine *lines; long nlines, cap_lines;   /* sorted by y; table cells sit side by side */
@@ -85,12 +106,17 @@ typedef struct {
     char **links; long nlinks, cap_links;
     Anchor *anchors; long nanchors, cap_anchors;
     Box *boxes; long nboxes, cap_boxes;
+    PageColors col;
     long height;
     short width, tallest;                   /* tallest line, for finding the lines near a y */
+    LayoutRoom used;
 } Layout;
 
 /* Returns 0, -1 when out of memory, or -2 when progress said to stop */
 int layout_doc(Layout *L, const Doc *d, const Metrics *m, short width);
+/* The same, with room in each list at the start for what room says (a past layout's used,
+   for the same page), or with NULL, for what the page seems to need */
+int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, const LayoutRoom *room);
 void layout_free(Layout *L);
 /* How many pixels up a run of this size and face is drawn off the baseline: raised for SUP,
    negative for SUB, else 0 */

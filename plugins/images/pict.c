@@ -7,7 +7,10 @@
    rows that fill exactly their row) before the System sees it. Version 2 needs Color
    QuickDraw, which a Plus hasn't got: its bitmaps and pixel maps (BitsRect, PackBitsRect,
    DirectBitsRect, and their Rgn forms) are read here, a row at a time as they arrive,
-   and everything else (lines, shapes, text) is skipped. */
+   and everything else (lines, shapes, text) is skipped. When the sink asks for RGB, a
+   version 2 pixel map's rows go to it as RGB. Its bitmaps, and every version 1 picture,
+   give grays. The functions for RGB are never inlined, so the ones for grays compile just
+   as they did before there was RGB. */
 #include <string.h>
 
 #include "images.h"
@@ -23,7 +26,7 @@ typedef struct {
     /* the start of the file, until where the picture starts is known */
     unsigned char look[LOOK];
     long at, base;              /* bytes in look; where the picture starts */
-    int found, v2, sized;
+    int found, v2, sized, rgb;  /* rgb: IMG_RGB when the sink asked for RGB */
     /* the walk: skip bytes, then gather want of them into dst, then st says what they are */
     long pos, skip, want, got, good;    /* good: where the last whole opcode ended */
     int st, op;
@@ -35,10 +38,12 @@ typedef struct {
     long nkeep, room;
     /* a bitmap or pixel map being read */
     int pixmap, direct, pattern, packed, wide, unit, packType, pixelSize, cmpCount, ctflags;
+    int kind;                   /* the kind of pixels its rows give: RGB for a pixel map when asked */
     long rb, ulen, row, nraw;
     short bounds[4], src[4], dst4[4];
     unsigned char lum[256];
-    unsigned char *pk, *raw, *gray, *out;
+    unsigned char *pal;         /* RGB: the color table, three bytes an entry */
+    unsigned char *pk, *raw, *gray, *out;   /* gray and out hold RGB for an RGB row */
     ImgPack k;
 } Pict;
 
@@ -67,6 +72,7 @@ void pict_end(void *d)
     Pict *p = d;
     raster_free(p);
     img_free(&p->b.s, p->keep);
+    img_free(&p->b.s, p->pal);
     img_free(&p->b.s, p);
 }
 
@@ -137,6 +143,65 @@ static void row_gray(Pict *p)
     }
 }
 
+/* A pixel map's row as RGB, at the bounds' width, from raw */
+__attribute__((noinline)) static void row_rgb(Pict *p)
+{
+    long w = p->bounds[3] - p->bounds[1], x;
+    const unsigned char *q = p->raw;
+    unsigned char *c = p->gray;
+    for (x = 0; x < w; x++, c += 3) {
+        unsigned v;
+        if (p->direct && p->pixelSize == 16) {
+            v = (unsigned)be16(q + 2 * x);
+            c[0] = (unsigned char)(((v >> 10) & 31) * 255 / 31);
+            c[1] = (unsigned char)(((v >> 5) & 31) * 255 / 31);
+            c[2] = (unsigned char)((v & 31) * 255 / 31);
+        } else if (p->direct) {
+            if (p->packType == 4) { long a = (p->cmpCount - 3) * w; c[0] = q[a + x]; c[1] = q[a + w + x]; c[2] = q[a + 2 * w + x]; }
+            else if (p->packType == 2) { c[0] = q[3 * x]; c[1] = q[3 * x + 1]; c[2] = q[3 * x + 2]; }
+            else { c[0] = q[4 * x + 1]; c[1] = q[4 * x + 2]; c[2] = q[4 * x + 3]; }
+        } else {
+            long bit = x * p->pixelSize;
+            const unsigned char *e;
+            v = (q[bit >> 3] >> (8 - p->pixelSize - (bit & 7))) & ((1 << p->pixelSize) - 1);
+            e = p->pal + 3 * v;
+            c[0] = e[0]; c[1] = e[1]; c[2] = e[2];
+        }
+    }
+}
+
+/* row_put's RGB: the row's pixels from x0 to x1 in the frame, into out */
+__attribute__((noinline)) static void map_rgb(Pict *p, long x0, long x1, long sw, long dw)
+{
+    long x;
+    for (x = x0; x < x1; x++) {
+        long sx = p->src[1] + (x - p->dst4[1]) * sw / dw - p->bounds[1];
+        unsigned char *c = p->out + 3 * (x - x0);
+        if (sx >= 0 && sx < p->bounds[3] - p->bounds[1]) { c[0] = p->gray[3 * sx]; c[1] = p->gray[3 * sx + 1]; c[2] = p->gray[3 * sx + 2]; }
+        else c[0] = c[1] = c[2] = 255;
+    }
+}
+
+/* RGB: a color table's grays to start with, as colors */
+__attribute__((noinline)) static int rgb_ramp(Pict *p)
+{
+    int r;
+    if (!p->pal && !(p->pal = p->b.s.alloc(p->b.s.ref, 768))) return IMG_NO_MEMORY;
+    for (r = 0; r < 256; r++) p->pal[3 * r] = p->pal[3 * r + 1] = p->pal[3 * r + 2] = p->lum[r];
+    return IMG_MORE;
+}
+
+/* RGB: the color table's entries, in f */
+__attribute__((noinline)) static void rgb_table(Pict *p, const unsigned char *f)
+{
+    long n;
+    for (n = 0; n < p->want / 8; n++) {
+        const unsigned char *e = f + 8 * n;
+        int i = p->ctflags & 0x8000 ? (int)n : e[1];
+        p->pal[3 * i] = e[2]; p->pal[3 * i + 1] = e[4]; p->pal[3 * i + 2] = e[6];
+    }
+}
+
 /* A row of the source, mapped from its srcRect to its dstRect in the picture's frame */
 static void row_put(Pict *p)
 {
@@ -146,13 +211,15 @@ static void row_put(Pict *p)
     x0 = p->dst4[1] > p->frame[1] ? p->dst4[1] : p->frame[1];
     x1 = p->dst4[3] < p->frame[3] ? p->dst4[3] : p->frame[3];
     if (x1 <= x0) return;
-    for (x = x0; x < x1; x++) {
-        long sx = p->src[1] + (x - p->dst4[1]) * sw / dw - p->bounds[1];
-        p->out[x - x0] = sx >= 0 && sx < p->bounds[3] - p->bounds[1] ? p->gray[sx] : 255;
-    }
+    if (p->kind == IMG_RGB) map_rgb(p, x0, x1, sw, dw);
+    else
+        for (x = x0; x < x1; x++) {
+            long sx = p->src[1] + (x - p->dst4[1]) * sw / dw - p->bounds[1];
+            p->out[x - x0] = sx >= 0 && sx < p->bounds[3] - p->bounds[1] ? p->gray[sx] : 255;
+        }
     for (dy = p->dst4[0] + (by - p->src[0]) * dh / sh; dy < p->dst4[0] + (by - p->src[0] + 1) * dh / sh; dy++)
         if (dy >= p->frame[0] && dy < p->frame[2])
-            p->b.s.rect(p->b.s.ref, (short)(x0 - p->frame[1]), (short)(dy - p->frame[0]), (short)(x1 - x0), 1, p->out, NULL);
+            p->b.s.rows(p->b.s.ref, (short)(x0 - p->frame[1]), (short)(dy - p->frame[0]), (short)(x1 - x0), 1, p->kind, p->out, NULL);
 }
 
 /* The next row's bytes, or the end of the bitmap */
@@ -190,6 +257,8 @@ static int raster_start(Pict *p)
     p->packed = p->rb >= 8 && (p->direct ? p->packType > 2 : (p->op & 0xF8) == 0x98 || p->pattern);
     p->wide = p->rb > 250;
     p->row = 0;
+    p->kind = p->rgb && p->pixmap ? IMG_RGB : IMG_GRAY;
+    if (p->kind == IMG_RGB) { w *= 3; dw *= 3; }    /* three bytes a pixel */
     p->pk = p->b.s.alloc(p->b.s.ref, p->ulen * 2 + 16);
     p->raw = p->b.s.alloc(p->b.s.ref, p->ulen + 256);
     p->gray = p->b.s.alloc(p->b.s.ref, w);
@@ -211,7 +280,11 @@ static int row_done(Pict *p)
         }
         if (n != p->ulen) return IMG_BAD;
     }
-    if (!p->pattern && p->v2) { row_gray(p); row_put(p); }
+    if (!p->pattern && p->v2) {
+        if (p->kind == IMG_RGB) row_rgb(p);
+        else row_gray(p);
+        row_put(p);
+    }
     p->row++;
     return row_next(p);
 }
@@ -227,7 +300,7 @@ static int step(Pict *p)
         p->frame[0] = s16(f + 2); p->frame[1] = s16(f + 4); p->frame[2] = s16(f + 6); p->frame[3] = s16(f + 8);
         if (p->frame[2] <= p->frame[0] || p->frame[3] <= p->frame[1]) return IMG_BAD;
         if (p->v2) {
-            if ((r = p->b.s.size(p->b.s.ref, (short)(p->frame[3] - p->frame[1]), (short)(p->frame[2] - p->frame[0]), 0)) != 0) return r;
+            if ((r = img_start(&p->b.s, (short)(p->frame[3] - p->frame[1]), (short)(p->frame[2] - p->frame[0]), 0, &p->rgb)) != 0) return r;
             p->sized = 1;
         }
         next_op(p, 0);
@@ -280,7 +353,7 @@ static int step(Pict *p)
             for (k = 0; k < 4; k++) fr[k] = s16(f + 12 + 2 * k);
             if (fr[2] > fr[0] && fr[3] > fr[1]) {
                 memcpy(p->frame, fr, sizeof fr);
-                if ((r = p->b.s.size(p->b.s.ref, (short)(fr[3] - fr[1]), (short)(fr[2] - fr[0]), 0)) != 0) return r;
+                if ((r = p->b.s.scale(p->b.s.ref, (short)(fr[3] - fr[1]), (short)(fr[2] - fr[0]))) != 0) return r;
             }
         }
         next_op(p, 0);
@@ -317,6 +390,7 @@ static int step(Pict *p)
         p->ctflags = (int)be16(f + 4);
         if ((n = be16(f + 6)) > 255) return IMG_BAD;
         for (r = 0; r < 256; r++) p->lum[r] = (unsigned char)(255 - r * 255 / ((1 << p->pixelSize) - 1 > 0 ? (1 << p->pixelSize) - 1 : 1));
+        if (p->rgb && rgb_ramp(p) != IMG_MORE) return IMG_NO_MEMORY;
         gather(p, S_CTAB, 0, 8 * (n + 1));
         return IMG_MORE;
     case S_CTAB:
@@ -325,6 +399,7 @@ static int step(Pict *p)
             int i = p->ctflags & 0x8000 ? (int)n : e[1];
             p->lum[i] = IMG_LUM(e[2], e[4], e[6]);
         }
+        if (p->pal) rgb_table(p, f);
         if (p->pattern) return raster_start(p);
         gather(p, S_RECTS, 0, 18);
         return IMG_MORE;
@@ -414,16 +489,17 @@ static int find(Pict *p, long have)
 /* The end: version 1 to the System, up to its last whole opcode */
 static int finish(Pict *p)
 {
-    short w, h;
-    int r;
+    short w, h, dw, dh;
+    int r, kind;
     if (p->v2) return p->sized ? IMG_DONE : IMG_BAD;
     if (!p->keep || p->good <= 10) return IMG_BAD;
     if (p->st != S_DONE) p->keep[p->good] = 0xFF;   /* cut short: an end where the last whole one ended */
     w = (short)(p->frame[3] - p->frame[1]);
     h = (short)(p->frame[2] - p->frame[0]);
-    if ((r = p->b.s.size(p->b.s.ref, w, h, 0)) != 0) return r;
-    p->b.s.drawn(p->b.s.ref, &w, &h);
-    if ((r = p->b.s.size(p->b.s.ref, w, h, 0)) != 0) return r;      /* the System draws it at that size */
+    if ((r = p->b.s.start(p->b.s.ref, w, h, 0, &dw, &dh, &kind)) != 0) return r;
+    if ((r = p->b.s.scale(p->b.s.ref, dw, dh)) != 0) return r;      /* the System draws it at that size */
+    w = dw;
+    h = dh;
     img_free(&p->b.s, p->pk);   /* (nothing else is needed now) */
     p->pk = NULL;
     r = p->b.s.draw_pict(p->b.s.ref, p->keep, p->good + 1, w, h);

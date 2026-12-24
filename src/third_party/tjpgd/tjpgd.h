@@ -86,6 +86,7 @@ struct JDEC {
 	size_t sz_pool;				/* Size of momory pool (bytes available) */
 	size_t (*infunc)(JDEC*, uint8_t*, size_t);	/* Pointer to jpeg stream input function */
 	void* device;				/* Pointer to I/O device identifiler for the session */
+	uint8_t rgb;				/* Added for Mill: RGB output even when JD_FORMAT is 2 (grayscale); set after jd_prepare */
 };
 
 

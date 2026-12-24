@@ -17,7 +17,8 @@ static const char *PAGES[] = {
     "tests/fixtures/front.html", "tests/fixtures/story.html", "tests/fixtures/weather.html",
     "tests/fixtures/html32.html", "tests/fixtures/tables-nested.html", "tests/fixtures/tables-portal.html",
     "tests/fixtures/tables-config.html", "tests/fixtures/tables-forum.html", "src/license.html",
-    "src/changes.html",
+    "src/changes.html", "tests/fixtures/colors.html", "tests/fixtures/torture-nodes.html",
+    "tests/fixtures/torture-attrs.html", "tests/fixtures/torture-edges.html",
 };
 #define NPAGES (int)(sizeof PAGES / sizeof PAGES[0])
 
@@ -61,7 +62,7 @@ static void metrics(void *ctx, const MStyle *s, short *a, short *d, short *l)
     *l = (short)(s->size > 12);
 }
 
-/* Some pictures have come in (their size known), some haven't */
+/* Some images have come in (their size known), some haven't */
 static int image_size(void *ctx, long node, short *w, short *h)
 {
     (void)ctx;
@@ -152,16 +153,22 @@ static int lay(const char *page, const Setting *st, int *err)
         put("line %ld y %ld h %d a %d\n", i, ln->y, ln->height, ln->ascent);
         for (k = ln->first; k < ln->first + ln->count; k++) {
             const Run *r = &L.runs[k];
-            put("  run %ld kind %d x %d w %d font %d size %d face %d link %d len %d: ", k, r->kind, r->x, r->width, r->font, r->size, r->face, r->link, r->len);
+            put("  run %ld kind %d x %d w %d font %d size %d face %d link %d len %d color %d back %d: ", k, r->kind, r->x, r->width,
+                r->font, r->size, r->face, r->link, r->len, r->color, r->back);
             if (r->kind == RUN_TEXT) put("%.*s\n", r->len, d.text + r->text);
             else if (r->kind == RUN_GEN) put("[%.*s]\n", r->len, L.gen + r->text);
             else put("<%ld>\n", r->text);
         }
     }
     put("%ld runs\n", L.nruns);
-    for (i = 0; i < L.nboxes; i++) put("box y %ld x %d w %d h %d thick %d\n", L.boxes[i].y, L.boxes[i].x, L.boxes[i].w, L.boxes[i].h, L.boxes[i].thick);
+    for (i = 0; i < L.nboxes; i++)
+        put("box y %ld x %d w %d h %d thick %d color %d\n", L.boxes[i].y, L.boxes[i].x, L.boxes[i].w, L.boxes[i].h, L.boxes[i].thick,
+            L.boxes[i].color);
     for (i = 0; i < L.nanchors; i++) put("anchor %s y %ld\n", L.anchors[i].name, L.anchors[i].y);
     for (i = 0; i < L.nlinks; i++) put("link %ld %s\n", i + 1, L.links[i]);
+    put("colors text %d bg %d link %d vlink %d:", L.col.text, L.col.bg, L.col.link, L.col.vlink);
+    for (i = 1; i < L.col.n; i++) put(" %ld=%06lx", i, L.col.rgb[i]);
+    put("\n");
     layout_free(&L);
     html_free(&d);
     free(src);

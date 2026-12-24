@@ -15,6 +15,15 @@ Interface
   code and skips a Plug-In without it or with another number. When a
   new Mill changes the interface, build again with its kit.
 
+  Mill 3.0 has interface 5. A Plug-In made for Mill 2.1 (interface 4)
+  has to be built again with this kit. An image format now starts its
+  image with ImageStart, which says whether Mill wants grays or red,
+  green, and blue. Sending the kind Mill asks for saves work. Its rows go
+  to ImageRows, and each call says which kind they are. A format that
+  shrinks as it decodes calls ImageScale. These take the place of
+  PictureSize and PictureRect, and millGivesImage takes the place of
+  millGivesPicture. millFontDraw is given the text's colors.
+
 Folders
   Interfaces    MillPlugIn.h: the interface, with notes on every call;
                 MillPlugIn.r: the 'MIfc' resource

@@ -758,7 +758,7 @@ static JRESULT mcu_load (
 				}
 			} while (++z < 64);		/* Next AC element */
 
-			if (JD_FORMAT != 2 || !cmp) {	/* C components may not be processed if in grayscale output */
+			if (JD_FORMAT != 2 || !cmp || jd->rgb) {	/* C components may not be processed if in grayscale output */
 				if (z == 1 || (JD_USE_SCALE && jd->scale == 3)) {	/* If no AC element or scale ratio is 1/8, IDCT can be ommited and the block is filled with DC value */
 					d = (jd_yuv_t)((*tmp / 256) + 128);
 					if (JD_FASTDECODE >= 1) {
@@ -785,11 +785,12 @@ static JRESULT mcu_load (
 /* Output an MCU: Convert YCrCb to RGB and output it in RGB form         */
 /*-----------------------------------------------------------------------*/
 
-static JRESULT mcu_output (
+static inline __attribute__((always_inline)) JRESULT mcu_output_as (
 	JDEC* jd,			/* Pointer to the decompressor object */
 	int (*outfunc)(JDEC*, void*, JRECT*),	/* RGB output function */
 	unsigned int x,		/* MCU location in the image */
-	unsigned int y		/* MCU location in the image */
+	unsigned int y,		/* MCU location in the image */
+	int rgb				/* Added for Mill: RGB output even if JD_FORMAT is 2 */
 )
 {
 	const int CVACC = (sizeof (int) > 2) ? 1024 : 128;	/* Adaptive accuracy for both 16-/32-bit systems */
@@ -815,7 +816,7 @@ static JRESULT mcu_output (
 	if (!JD_USE_SCALE || jd->scale != 3) {	/* Not for 1/8 scaling */
 		pix = (uint8_t*)jd->workbuf;
 
-		if (JD_FORMAT != 2) {	/* RGB output (build an RGB MCU from Y/C component) */
+		if (JD_FORMAT != 2 || rgb) {	/* RGB output (build an RGB MCU from Y/C component) */
 			for (iy = 0; iy < my; iy++) {
 				pc = py = jd->mcubuf;
 				if (my == 16) {		/* Double block height? */
@@ -863,16 +864,16 @@ static JRESULT mcu_output (
 			/* Get averaged RGB value of each square correcponds to a pixel */
 			s = jd->scale * 2;	/* Number of shifts for averaging */
 			w = 1 << jd->scale;	/* Width of square */
-			a = (mx - w) * (JD_FORMAT != 2 ? 3 : 1);	/* Bytes to skip for next line in the square */
+			a = (mx - w) * ((JD_FORMAT != 2 || rgb) ? 3 : 1);	/* Bytes to skip for next line in the square */
 			op = (uint8_t*)jd->workbuf;
 			for (iy = 0; iy < my; iy += w) {
 				for (ix = 0; ix < mx; ix += w) {
-					pix = (uint8_t*)jd->workbuf + (iy * mx + ix) * (JD_FORMAT != 2 ? 3 : 1);
+					pix = (uint8_t*)jd->workbuf + (iy * mx + ix) * ((JD_FORMAT != 2 || rgb) ? 3 : 1);
 					r = g = b = 0;
 					for (y = 0; y < w; y++) {	/* Accumulate RGB value in the square */
 						for (x = 0; x < w; x++) {
 							r += *pix++;	/* Accumulate R or Y (monochrome output) */
-							if (JD_FORMAT != 2) {	/* RGB output? */
+							if (JD_FORMAT != 2 || rgb) {	/* RGB output? */
 								g += *pix++;	/* Accumulate G */
 								b += *pix++;	/* Accumulate B */
 							}
@@ -880,7 +881,7 @@ static JRESULT mcu_output (
 						pix += a;
 					}							/* Put the averaged pixel value */
 					*op++ = (uint8_t)(r >> s);	/* Put R or Y (monochrome output) */
-					if (JD_FORMAT != 2) {	/* RGB output? */
+					if (JD_FORMAT != 2 || rgb) {	/* RGB output? */
 						*op++ = (uint8_t)(g >> s);	/* Put G */
 						*op++ = (uint8_t)(b >> s);	/* Put B */
 					}
@@ -901,7 +902,7 @@ static JRESULT mcu_output (
 			for (ix = 0; ix < mx; ix += 8) {
 				yy = *py;	/* Get Y component */
 				py += 64;
-				if (JD_FORMAT != 2) {
+				if (JD_FORMAT != 2 || rgb) {
 					*pix++ = /*R*/ BYTECLIP(yy + ((int)(1.402 * CVACC) * cr / CVACC));
 					*pix++ = /*G*/ BYTECLIP(yy - ((int)(0.344 * CVACC) * cb + (int)(0.714 * CVACC) * cr) / CVACC);
 					*pix++ = /*B*/ BYTECLIP(yy + ((int)(1.772 * CVACC) * cb / CVACC));
@@ -922,12 +923,12 @@ static JRESULT mcu_output (
 		for (y = 0; y < ry; y++) {
 			for (x = 0; x < rx; x++) {	/* Copy effective pixels */
 				*d++ = *s++;
-				if (JD_FORMAT != 2) {
+				if (JD_FORMAT != 2 || rgb) {
 					*d++ = *s++;
 					*d++ = *s++;
 				}
 			}
-			s += (mx - rx) * (JD_FORMAT != 2 ? 3 : 1);	/* Skip truncated pixels */
+			s += (mx - rx) * ((JD_FORMAT != 2 || rgb) ? 3 : 1);	/* Skip truncated pixels */
 		}
 	}
 
@@ -947,6 +948,30 @@ static JRESULT mcu_output (
 
 	/* Output the rectangular */
 	return outfunc(jd, jd->workbuf, &rect) ? JDR_OK : JDR_INTR; 
+}
+
+
+
+
+/*-----------------------------------------------------------------------*/
+/* Added for Mill: mcu_output is made twice, once for grayscale output   */
+/* and once for RGB, so neither tests the format inside its loops.       */
+/* JDEC.rgb picks one.                                                   */
+/*-----------------------------------------------------------------------*/
+
+static __attribute__((noinline)) JRESULT mcu_output_gray (JDEC* jd, int (*outfunc)(JDEC*, void*, JRECT*), unsigned int x, unsigned int y)
+{
+	return mcu_output_as(jd, outfunc, x, y, 0);
+}
+
+static __attribute__((noinline)) JRESULT mcu_output_rgb (JDEC* jd, int (*outfunc)(JDEC*, void*, JRECT*), unsigned int x, unsigned int y)
+{
+	return mcu_output_as(jd, outfunc, x, y, 1);
+}
+
+static JRESULT mcu_output (JDEC* jd, int (*outfunc)(JDEC*, void*, JRECT*), unsigned int x, unsigned int y)
+{
+	return jd->rgb ? mcu_output_rgb(jd, outfunc, x, y) : mcu_output_gray(jd, outfunc, x, y);
 }
 
 

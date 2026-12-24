@@ -2,7 +2,9 @@
 """Test files for the Image Formats Plug-In's PNG decoder (tests/test_png.c): *.png here, each
 with a *.ref.gz: its
 width, height, and whether it has a mask, on a line, then the grays and the opacity png.c
-should give for it, worked out from what PIL decodes.
+should give for it, worked out from what PIL decodes. Each also has a *.rgb.gz, with the same
+line and then the red, green, and blue png.c should give when Mill asks for RGB. A gray image
+gives the same grays then, so its red, green, and blue are its grays.
 
 Most are written here, by hand (zlib and struct), so every color type, bit depth, filter,
 and Adam7 come up, on purpose: each row's filter is chosen in turn, all five. A few are
@@ -55,7 +57,7 @@ def noise(x, y, k=0):
 
 
 class Pic:
-    """A picture's samples at the file's depth, and what each pixel should come out as"""
+    """An image's samples at the file's depth, and what each pixel should come out as"""
 
     def __init__(self, w, h, ctype, depth, trns=False):
         self.w, self.h, self.ctype, self.depth = w, h, ctype, depth
@@ -118,8 +120,9 @@ class Pic:
                     px[y][0] = (self.trns[0] ^ 1,)
         self.px = px
 
-    def expect(self):
-        """What png.c should give: grays, opacity, and whether there's a mask at all"""
+    def expect(self, rgb=False):
+        """What png.c should give: grays (or with rgb, red, green, and blue), opacity, and
+        whether there's a mask at all"""
         gray, op = bytearray(), bytearray()
         mask = self.ctype in (4, 6) or self.trns is not None
         if self.ctype == 3 and self.trns is not None and all(a == 255 for a in self.trns):
@@ -130,6 +133,7 @@ class Pic:
                 a = 255
                 if self.ctype == 0:
                     v = s[0] * 255 // top if self.depth < 16 else s[0] >> 8
+                    r = g = b = v
                     if self.trns is not None and s == self.trns:
                         a = 0
                 elif self.ctype == 2:
@@ -144,11 +148,15 @@ class Pic:
                         a = self.trns[s[0]]
                 elif self.ctype == 4:
                     v, a = (c >> 8 for c in s) if self.depth == 16 else s
+                    r = g = b = v
                 else:
                     r, g, b, a = (c >> 8 for c in s) if self.depth == 16 else s
                     v = (r * 77 + g * 151 + b * 28) >> 8
                 g8, o = over(v, a)
-                gray.append(g8)
+                if rgb:
+                    gray += bytes(over(c, a)[0] for c in (r, g, b))
+                else:
+                    gray.append(g8)
                 op.append(o)
         return gray, op, mask
 
@@ -162,7 +170,7 @@ def over(v, a):
 
 
 def pack(pic, xs, ys, dx, dy):
-    """The raw rows of one pass (or the whole picture), unfiltered"""
+    """The raw rows of one pass (or the whole image), unfiltered"""
     rows = []
     d = pic.depth
     for y in range(ys, pic.h, dy):
@@ -273,6 +281,15 @@ def write_ref(name, w, h, gray, op, mask):
         f.write(bytes(op))
 
 
+def write_refs(name, pic):
+    """The .ref.gz, and the .rgb.gz with the red, green, and blue for RGB"""
+    write_ref(name, pic.w, pic.h, *pic.expect())
+    rgb, op, mask = pic.expect(rgb=True)
+    with gzip.GzipFile(os.path.join(OUT, name + ".rgb.gz"), "wb", mtime=0) as f:
+        f.write(b"%d %d %d\n" % (pic.w, pic.h, mask))
+        f.write(bytes(rgb))
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     listing = []
@@ -284,7 +301,7 @@ def main():
         if pic is not None:
             check_with_pil(path, pic)
             if not ref:
-                write_ref(name, pic.w, pic.h, *pic.expect())
+                write_refs(name, pic)
         listing.append("%s %s %s" % (name, kind, ref or name))
 
     kinds = [(0, 1), (0, 2), (0, 4), (0, 8), (0, 16), (2, 8), (2, 16), (3, 1), (3, 2), (3, 4), (3, 8), (4, 8), (4, 16), (6, 8), (6, 16)]
@@ -323,7 +340,7 @@ def main():
     im.putdata([p[0] for row in pic.px for p in row])
     im.save(os.path.join(OUT, "pil-p.png"), transparency=pic.trns)
     add("pil-p", open(os.path.join(OUT, "pil-p.png"), "rb").read(), "ok", pic)
-    # a typical page picture, for timing: 200 x 150, truecolor and palette, plain and interlaced
+    # a typical page image, for timing: 200 x 150, truecolor and palette, plain and interlaced
     for ct, d in [(2, 8), (3, 8), (6, 8)]:
         pic = Pic(200, 150, ct, d)
         add("big-%d" % ct, encode(pic, 0), "ok", pic)
@@ -332,7 +349,7 @@ def main():
     # broken files
     pic = Pic(37, 23, 2, 8)
     good = encode(pic, 0)
-    write_ref("broken", pic.w, pic.h, *pic.expect())
+    write_refs("broken", pic)
     add("bad-sig", b"\x89PNG\r\n\x1a\x0b" + good[8:], "bad")
     add("bad-critical", good[:33] + chunk(b"ABCD", b"xyz") + good[33:], "bad")
     add("bad-first", good[:8] + chunk(b"gAMA", struct.pack(">I", 45455)) + good[8:], "bad")

@@ -1,17 +1,21 @@
 /* GIF (87a and 89a), read as it arrives: the first image, its transparent color as the
-   page showing through, interlaced or not. A row at a time goes to the sink. */
+   page showing through, interlaced or not. A row at a time goes to the sink. When the sink
+   asks for grays, each pixel's gray is looked up as it's decoded. When it asks for RGB,
+   the row's colors are looked up once the row is done. */
 #include <stdlib.h>
 #include <string.h>
 
-#include "picture.h"
+#include "pixels.h"
 
 enum { HEADER, GLOBAL, BLOCK, EXT_LABEL, EXT_SIZE, EXT_DATA, IMAGE, LOCAL, LZW_MIN, SUB_SIZE, SUB_DATA, DONE };
 
 typedef struct {
-    PicSink s;
+    ImageSink s;
     int state, want, got;           /* bytes wanted for a fixed field, and had so far */
     unsigned char field[768];
-    unsigned char lum[256];
+    unsigned char lum[256];         /* what each index becomes in a row: its gray when the sink asks
+                                       for grays (the transparent one white), else itself */
+    unsigned char *pal, *rgb;       /* when the sink asks for RGB: the palette, and a row as RGB */
     int global_n, local_n, transparent, ext_label, left_in_sub;
     short sw, sh, left, top, fw, fh, x, y, pass;
     int interlaced, sized;
@@ -26,7 +30,7 @@ typedef struct {
 
 static int le16(const unsigned char *p) { return p[0] | (p[1] << 8); }
 
-void *gif_begin(const PicSink *s)
+void *gif_begin(const ImageSink *s)
 {
     Gif *g = calloc(1, sizeof *g);
     if (!g) return NULL;
@@ -43,14 +47,31 @@ void gif_end(void *d)
     if (!g) return;
     free(g->row);
     free(g->opaque);
+    free(g->pal);
+    free(g->rgb);
     free(g);
 }
 
 static void palette(Gif *g, const unsigned char *pal, int n)
 {
     int k;
+    /* an index past the palette's end is black */
+    if (g->pal) { memcpy(g->pal, pal, 3 * n); memset(g->pal + 3 * n, 0, 768 - 3 * n); return; }
     for (k = 0; k < 256; k++)
         g->lum[k] = k < n ? (unsigned char)((pal[3 * k] * 77 + pal[3 * k + 1] * 151 + pal[3 * k + 2] * 28) >> 8) : 0;
+}
+
+/* A row of palette indices to the sink as RGB */
+static void rgb_row(Gif *g)
+{
+    const unsigned char *in = g->row, *c;
+    unsigned char *out = g->rgb;
+    short x;
+    for (x = 0; x < g->fw; x++, out += 3) {
+        c = g->pal + 3 * *in++;
+        out[0] = c[0]; out[1] = c[1]; out[2] = c[2];
+    }
+    g->s.rows(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, PIX_RGB, g->rgb, g->opaque);
 }
 
 /* One palette index into the row; a finished row goes to the sink. 1 once the image is full. */
@@ -58,11 +79,12 @@ static int pixel(Gif *g, int k)
 {
     static const short start[4] = { 0, 4, 2, 1 }, step[4] = { 8, 8, 4, 2 };
     if (g->y >= g->fh) return 1;
-    /* the transparent color dithers as white, and is left out of the mask */
-    g->row[g->x] = k == g->transparent ? 255 : g->lum[k];
+    /* the transparent color is left out of the mask */
+    g->row[g->x] = g->lum[k];
     if (g->opaque) g->opaque[g->x] = k != g->transparent;
     if (++g->x < g->fw) return 0;
-    g->s.rect(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, g->row, g->opaque);
+    if (g->pal) rgb_row(g);
+    else g->s.rows(g->s.ref, g->left, (short)(g->top + g->y), g->fw, 1, PIX_GRAY, g->row, g->opaque);
     g->x = 0;
     if (!g->interlaced) g->y++;
     else {
@@ -70,6 +92,21 @@ static int pixel(Gif *g, int k)
         while (g->y >= g->fh && g->pass < 3) g->y = start[++g->pass];
     }
     return g->y >= g->fh;
+}
+
+/* The header is in: start the image, and when the sink asks for RGB, have the rows keep each
+   pixel's index for the palette to make RGB. Kept out of gif_data, so that the decoding loop
+   there is compiled just as it was before the sink said which kind it wants. */
+__attribute__((noinline)) static int start(Gif *g)
+{
+    short dw, dh;
+    int kind = PIX_GRAY, k, r;
+    if ((r = g->s.start(g->s.ref, g->sw, g->sh, 0, &dw, &dh, &kind)) != 0) return r;
+    if (kind == PIX_RGB) {
+        if (!(g->pal = calloc(768, 1))) return -2;
+        for (k = 0; k < 256; k++) g->lum[k] = (unsigned char)k;
+    }
+    return 0;
 }
 
 /* One LZW code; 1 when the image is done, -1 for bad data */
@@ -123,7 +160,7 @@ int gif_data(void *d, const unsigned char *p, long n)
                 g->sw = (short)le16(g->field + 6);
                 g->sh = (short)le16(g->field + 8);
                 if (g->sw < 1 || g->sh < 1) return -1;
-                if ((r = g->s.size(g->s.ref, g->sw, g->sh, 0)) != 0) return r;
+                if ((r = start(g)) != 0) return r;
                 g->sized = 1;
                 if (g->field[10] & 0x80) {
                     g->global_n = 2 << (g->field[10] & 7);
@@ -145,6 +182,7 @@ int gif_data(void *d, const unsigned char *p, long n)
                 if (g->fw < 1 || g->fh < 1) return -1;
                 if (!(g->row = malloc(g->fw))) return -2;
                 if (g->transparent >= 0 && !(g->opaque = malloc(g->fw))) return -2;
+                if (g->pal && !(g->rgb = malloc(3L * g->fw))) return -2;
                 if (flags & 0x80) { g->local_n = 2 << (flags & 7); g->state = LOCAL; g->want = 3 * g->local_n; }
                 else g->state = LZW_MIN;
                 break;
@@ -187,6 +225,8 @@ int gif_data(void *d, const unsigned char *p, long n)
             int k;
             if (b < 2 || b > 8) return -1;
             g->min = b;
+            /* as a gray, the transparent color dithers as white */
+            if (!g->pal && g->transparent >= 0) g->lum[g->transparent] = 255;
             g->clear = 1 << b;
             g->eoi = g->clear + 1;
             g->size = b + 1;

@@ -29,7 +29,7 @@ to Finger one of two ways:
   (-a adds to Finger's resources and leaves 'MPlg' 128 as it is.)
 - With ResEdit 2.1: open Finger and choose Create New Resource from the
   Resource menu; type MIfc and click OK. In the window that opens, type
-  kMillInterface's value as four hex digits (12 would be 000C). Choose
+  kMillInterface's value as four hex digits (0005 for interface 5). Choose
   Get Resource Info from the Resource menu, set the ID to 128 and the
   name to Interface, close the windows, and save.
 Mill skips a Plug-In without it, or with another number. Check it is

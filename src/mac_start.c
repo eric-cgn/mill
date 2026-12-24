@@ -18,24 +18,24 @@
 void (*splash_say)(const char *what);
 static WindowPtr splash_win;
 
-/* a picture made by tools/splash.py ('SPLS': width, height, row bytes, then rows),
+/* an image made by tools/splash.py ('SPLS': width, height, row bytes, then rows),
    centered at top */
-static void put_picture(WindowPtr w, short id, short top)
+static void put_image(WindowPtr w, short id, short top)
 {
-    Handle pic = GetResource('SPLS', id);
+    Handle h = GetResource('SPLS', id);
     BitMap bm;
     short *head;
     Rect dst;
-    if (!pic) return;
-    HLock(pic);
-    head = (short *)*pic;
-    bm.baseAddr = *pic + 6;
+    if (!h) return;
+    HLock(h);
+    head = (short *)*h;
+    bm.baseAddr = *h + 6;
     bm.rowBytes = head[2];
     SetRect(&bm.bounds, 0, 0, head[0], head[1]);
     SetRect(&dst, (SPLASH_W - head[0]) / 2, top, (SPLASH_W - head[0]) / 2 + head[0], top + head[1]);
     CopyBits(&bm, &w->portBits, &bm.bounds, &dst, srcCopy, NULL);
-    HUnlock(pic);
-    ReleaseResource(pic);
+    HUnlock(h);
+    ReleaseResource(h);
 }
 
 /* a line in Geneva 9, which every System has, centered at y */
@@ -69,7 +69,7 @@ static void splash_status(const char *what)
 }
 
 /* Don Quixote and the windmills (G. A. Harker, 1910), then "Mill" and the copyright in Mill
-   Serif as a picture (tools/splash.py text), so they look as mill://about does with Web
+   Serif as an image (tools/splash.py text), so they look as mill://about does with Web
    Fonts on any System; the version between them; centered below the menu bar */
 static WindowPtr splash_open(void)
 {
@@ -79,8 +79,8 @@ static WindowPtr splash_open(void)
     SetRect(&r, (screen.right - SPLASH_W) / 2, top, (screen.right + SPLASH_W) / 2, top + SPLASH_H);
     w = NewWindow(NULL, &r, "\p", true, dBoxProc, (WindowPtr)-1, false, 0);
     SetPort(w);
-    put_picture(w, 128, 8);
-    put_picture(w, 129, TEXT_TOP);
+    put_image(w, 128, 8);
+    put_image(w, 129, TEXT_TOP);
     center_line("\pVersion " MILL_VERSION " - Freeware", SPLASH_VERSION_Y);
     return w;
 }

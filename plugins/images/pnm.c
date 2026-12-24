@@ -1,6 +1,10 @@
 /* Netpbm images (the Netpbm formats' pbm(5), pgm(5), and ppm(5) pages), read as they arrive:
    PBM (P1, P4), PGM (P2, P5), and PPM (P3, P6), plain (numbers as text) or raw, a row at a
-   time to the sink. Up to 16 bits a sample. Moved here from Mill. */
+   time to the sink. Up to 16 bits a sample. Moved here from Mill.
+
+   When the sink asks for RGB, a PPM is read as if it were a PGM three times as wide. Each
+   sample becomes a byte of the row, as a gray does, and the row goes to the sink as RGB. A
+   PPM too wide for a row of that many samples gives grays. */
 #include <string.h>
 
 #include "images.h"
@@ -12,7 +16,9 @@ typedef struct {
     long num[3];
     long cur;                   /* the number being read, or -1 between */
     int comment;
-    short w, h, x, y;
+    short w, h, x, y;           /* w: samples a row, which for RGB is three a pixel */
+    short pw;                   /* pixels a row */
+    int px;                     /* the kind of pixels the rows are */
     long maxval;
     int bytes, channel;         /* raw: bytes a sample (1 or 2); which sample of a pixel */
     long sample[3];
@@ -47,22 +53,37 @@ static int pixel(Pnm *p)
     else v = p->sample[0] * 255 / p->maxval;
     p->row[p->x] = (unsigned char)(v > 255 ? 255 : v);
     if (++p->x < p->w) return 0;
-    p->b.s.rect(p->b.s.ref, 0, p->y, p->w, 1, p->row, NULL);
+    p->b.s.rows(p->b.s.ref, 0, p->y, p->pw, 1, p->px, p->row, NULL);
     p->x = 0;
     return ++p->y >= p->h;
+}
+
+/* RGB: P3 is read as P2, and P6 as P5. This is never inlined, so the code for grays
+   compiles just as it did before there was RGB. */
+__attribute__((noinline)) static int rgb_start(Pnm *p)
+{
+    img_free(&p->b.s, p->row);
+    if (!(p->row = p->b.s.alloc(p->b.s.ref, 3L * p->w))) return IMG_NO_MEMORY;
+    p->kind--;
+    p->w *= 3;
+    return 0;
 }
 
 /* The header's numbers are all read */
 static int start(Pnm *p)
 {
     int r;
-    p->w = (short)p->num[0];
+    p->pw = p->w = (short)p->num[0];
     p->h = (short)p->num[1];
     p->maxval = p->kind == 1 || p->kind == 4 ? 1 : p->num[2];
     if (p->num[0] < 1 || p->num[1] < 1 || p->num[0] > 32767 || p->num[1] > 32767 || p->maxval < 1 || p->maxval > 65535) return -1;
     p->bytes = p->maxval > 255 ? 2 : 1;
     if (!(p->row = p->b.s.alloc(p->b.s.ref, p->w))) return IMG_NO_MEMORY;
-    return (r = p->b.s.size(p->b.s.ref, p->w, p->h, p->kind != 1 && p->kind != 4)) != 0 ? r : 0;
+    if ((r = img_start(&p->b.s, p->w, p->h, p->kind != 1 && p->kind != 4, &p->px)) != 0) return r;
+    if (p->px != IMG_RGB) return 0;
+    if (channels(p) == 3 && p->w <= 32767 / 3) return rgb_start(p);
+    p->px = IMG_GRAY;
+    return 0;
 }
 
 int pnm_data(void *d, const unsigned char *b, long n)

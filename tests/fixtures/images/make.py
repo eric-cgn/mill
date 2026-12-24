@@ -33,6 +33,12 @@ def lum(r, g, b):
     return (r * 77 + g * 151 + b * 28) >> 8
 
 
+def tint(v):
+    """A color for each gray, for a color table whose colors are told apart by red, green,
+    and blue"""
+    return (v, (v * 7) & 255, 255 - v)
+
+
 def bits(w, h):
     """rows of 0/1, 1 black"""
     return [[1 if card(x, y, w, h) < 128 else 0 for x in range(w)] for y in range(h)]
@@ -126,10 +132,10 @@ def pnm(kind, w, h):
 
 # ---- BMP (Windows 3.1 SDK; OS/2 1.x's BITMAPCOREHEADER) ------------------------------
 
-def bmp(w, h, nbits, comp=0, os2=False, topdown=False, delta=False):
+def bmp(w, h, nbits, comp=0, os2=False, topdown=False, delta=False, tinted=False):
     if nbits <= 8:
         n = 1 << nbits
-        pal = [255 * i // (n - 1) for i in range(n)]       # a gray ramp, index 0 black
+        pal = [255 * i // (n - 1) for i in range(n)]       # a gray ramp, index 0 black, or tinted
         def index(x, y):
             return card(x, y, w, h) * (n - 1) // 255 if nbits > 1 else (0 if card(x, y, w, h) < 128 else 1)
     rows = []
@@ -178,13 +184,14 @@ def bmp(w, h, nbits, comp=0, os2=False, topdown=False, delta=False):
             data += bytes([0, 0])
         data += bytes([0, 1])
         data = bytes(data)
+    rgbs = [tint(v) if tinted else (v, v, v) for v in pal] if nbits <= 8 else []
     if os2:
         info = struct.pack('<IHHHH', 12, w, h, 1, nbits)
-        palette = b''.join(bytes([v, v, v]) for v in pal) if nbits <= 8 else b''
+        palette = b''.join(bytes([b, g, r]) for r, g, b in rgbs)
     else:
         info = struct.pack('<IiiHHIIiiII', 40, w, -h if topdown else h, 1, nbits, comp, len(data), 2835, 2835,
                            (1 << nbits) if nbits <= 8 else 0, 0)
-        palette = b''.join(bytes([v, v, v, 0]) for v in pal) if nbits <= 8 else b''
+        palette = b''.join(bytes([b, g, r, 0]) for r, g, b in rgbs)
     off = 14 + len(info) + len(palette)
     return b'BM' + struct.pack('<IHHI', off + len(data), 0, 0, off) + info + palette + data
 
@@ -218,8 +225,9 @@ def pict_v1(w, h):
     return bytes(512) + pic
 
 
-def pict_v2(w, h, extended=False, words=False):
-    """an 8-bit indexed pixel map, a 32-bit and a 16-bit direct one, a bitmap, and things to skip"""
+def pict_v2(w, h, extended=False, words=False, tinted=False):
+    """an 8-bit indexed pixel map (with tinted, its colors tinted), a 32-bit and a 16-bit direct
+    one, a bitmap, and things to skip"""
     ops = bytearray()
 
     def op(n, data=b''):
@@ -257,7 +265,8 @@ def pict_v2(w, h, extended=False, words=False):
     # top left: an 8-bit gray ramp pixel map, packed, through a color table (index 0 white)
     qw, qh = W // 2, H // 2
     rb = qw + (qw & 1)
-    ct = struct.pack('>IhH', 0, 0, 255) + b''.join(struct.pack('>HHHH', i, (255 - i) * 257, (255 - i) * 257, (255 - i) * 257) for i in range(256))
+    ct = struct.pack('>IhH', 0, 0, 255) + b''.join(struct.pack('>HHHH', i, *(c * 257 for c in (tint(255 - i) if tinted else (255 - i,) * 3)))
+                                                  for i in range(256))
     rows = [bytes(255 - card(x, y, qw, qh) for x in range(qw)) + bytes(rb - qw) for y in range(qh)]
     op(0x0098, pixmap(rb, (0, 0, qh, qw), 0, 0, 8, 1, 8) + ct + rect(0, 0, qh, qw) + rect(0, 0, qh, qw) + struct.pack('>h', 0) +
        rows_packed(rows, rb))
@@ -307,10 +316,13 @@ def unit_set():
     t['card-os2.bmp'] = bmp(37, 21, 8, os2=True)
     t['card-rle8.bmp'] = bmp(37, 21, 8, comp=1, delta=True)
     t['card-rle4.bmp'] = bmp(37, 21, 4, comp=2)
+    t['card8t.bmp'] = bmp(37, 21, 8, tinted=True)
+    t['card-rle8t.bmp'] = bmp(37, 21, 8, comp=1, delta=True, tinted=True)
     t['card-v1.pict'] = pict_v1(48, 32)
     t['card-v2.pict'] = pict_v2(48, 32)
     t['card-v2x.pict'] = pict_v2(48, 32, extended=True)
     t['card-wide.pict'] = pict_v2(420, 16, words=True)
+    t['card-v2t.pict'] = pict_v2(48, 32, tinted=True)
     return t
 
 

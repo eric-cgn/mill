@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-'''Makes the splash screen's two pictures.
+'''Makes the splash screen's two images.
 
   python3 tools/splash.py        the drawing (src/splash.r, 'SPLS' 128) from art/quixote.jpg:
                                  scaled to SPLASH_W pixels wide with macOS's sips, then dithered
-                                 with Atkinson's dither like Mill's own pictures. Run on a Mac
+                                 with Atkinson's dither like Mill's own images. Run on a Mac
                                  after changing the art.
   python3 tools/splash.py text   the words under it (src/splash_text.r, 'SPLS' 129): "Mill" in
                                  Mill Serif Bold 24 (the outline, drawn by plugins/fonts' engine
@@ -182,7 +182,7 @@ def text_main():
     for (pix, width, a, d), base in ((name, base1), (copy, base3)):
         x0 = (TEXT_W - width) // 2
         for x, y in pix:
-            assert 0 <= base - y < h and 0 <= x0 + x < TEXT_W, 'off the picture'
+            assert 0 <= base - y < h and 0 <= x0 + x < TEXT_W, 'off the image'
             img[base - y][(x0 + x) >> 3] |= 0x80 >> ((x0 + x) & 7)
     data = struct.pack('>hhh', TEXT_W, h, row_bytes) + b''.join(img)
     with open(TEXT_OUT, 'w') as f:

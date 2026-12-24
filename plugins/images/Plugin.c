@@ -1,6 +1,6 @@
 /* Image Formats: a Plug-In for Mill that reads MacPaint, PICT, XBM, BMP, Netpbm, and PNG
-   images (the decoders are images.h's), giving Mill pixels with PictureSize and PictureRect.
-   Its About page is its 'TEXT' 128. */
+   images (the decoders are images.h's), giving Mill pixels with ImageStart, ImageScale and
+   ImageRows. Its About page is its 'TEXT' 128. */
 #include <string.h>
 #include <Memory.h>
 #include <Quickdraw.h>
@@ -21,23 +21,26 @@ typedef struct {
     const MillHost *host;
     MillFormatRef ref;
     void *dec;
-    short dw, dh;
     GzHost gz;                  /* Mill's inflate, for PNG */
 } Run;
 
-static int run_size(void *ref, short w, short h, int photo)
+static int run_error(OSErr err) { return err == noErr ? 0 : err == memFullErr ? IMG_NO_MEMORY : IMG_BAD; }
+
+static int run_start(void *ref, short w, short h, int photo, short *dw, short *dh, int *kind)
 {
     Run *p = ref;
-    OSErr err = p->host->PictureSize(p->ref, w, h, (short)photo, &p->dw, &p->dh);
-    return err == noErr ? 0 : err == memFullErr ? IMG_NO_MEMORY : IMG_BAD;
+    MillPixelKind k = millPixelsGray;
+    OSErr err = p->host->ImageStart(p->ref, w, h, (short)photo, dw, dh, &k);
+    *kind = k == millPixelsRGB ? IMG_RGB : IMG_GRAY;
+    return run_error(err);
 }
 
-static void run_drawn(void *ref, short *w, short *h) { Run *p = ref; *w = p->dw; *h = p->dh; }
+static int run_scale(void *ref, short w, short h) { Run *p = ref; return run_error(p->host->ImageScale(p->ref, w, h)); }
 
-static void run_rect(void *ref, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque)
+static void run_rows(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
 {
     Run *p = ref;
-    p->host->PictureRect(p->ref, x, y, w, h, gray, opaque);
+    p->host->ImageRows(p->ref, x, y, w, h, (MillPixelKind)kind, px, opaque);
 }
 
 static void *run_alloc(void *ref, long n) { return ((Run *)ref)->host->NewMem(n); }
@@ -80,7 +83,7 @@ static int run_draw_pict(void *ref, const unsigned char *pic, long len, short w,
     for (y = 0; y < h; y++) {
         const unsigned char *row = (unsigned char *)bm.baseAddr + (long)y * rb;
         for (x = 0; x < w; x++) gray[x] = row[x >> 3] & (0x80 >> (x & 7)) ? 0 : 255;
-        p->host->PictureRect(p->ref, 0, y, w, 1, gray, NULL);
+        p->host->ImageRows(p->ref, 0, y, w, 1, millPixelsGray, gray, NULL);
     }
     DisposePtr(bm.baseAddr);
     p->host->FreeMem(gray);
@@ -98,8 +101,7 @@ static OSErr images_format(MillPlugIn *self, short selector, MillFormatParams *f
         if (!(p = self->host->NewMem(sizeof *p))) return memFullErr;
         p->host = self->host;
         p->ref = f->ref;
-        p->dw = p->dh = 0;
-        s.ref = p; s.size = run_size; s.drawn = run_drawn; s.rect = run_rect;
+        s.ref = p; s.start = run_start; s.scale = run_scale; s.rows = run_rows;
         s.alloc = run_alloc; s.release = run_release; s.draw_pict = run_draw_pict;
         gzhost_init(&p->gz, self->host, (MillReqRef)f->ref);
         s.gz = &p->gz.calls;
@@ -137,7 +139,7 @@ static void format(MillFormat *f, const char *key, const char *heading, const ch
     f->types = types;
     f->extensions = extensions;
     f->fileTypes = fileTypes;
-    f->gives = millGivesPicture;
+    f->gives = millGivesImage;
     f->settingCount = 0;
     f->settings = 0;
 }

@@ -6,7 +6,14 @@
    purgeable, and it, the letters' work area, and the open fonts are let go on millPurge.
    millFontOpen gives the lines' ascent, descent, and leading, from each outline's hhea.
    The engine (tt.h, parse.c, raster.c, glyph.c, strike.c) is written from Apple's TrueType
-   Reference Manual: no hinting, with dropout control. */
+   Reference Manual: no hinting, with dropout control.
+
+   Built with TT_SMOOTH, the same code is Smooth Fonts, MPlg 129 in the Web Fonts file, which
+   Mill loads in place of MPlg 128 when it draws in color. Its letters come from smooth.c, 4
+   bits a pixel, and are drawn in a ramp of colors from the color behind the text to the
+   text's (MillHost.ColorRamp), so their edges blend into what's behind them. It draws from
+   SMOOTH_FROM up, and the bitmaps stay below, since unhinted smooth letters are blurry at
+   smaller sizes. */
 #include <string.h>
 #include <Memory.h>
 #include <Files.h>
@@ -18,12 +25,20 @@
 
 #define FAMS 4          /* families in the index */
 #define FACES 8         /* outlines open at once (two families of three) */
+#ifdef TT_SMOOTH
+#define SMOOTH_FROM 14  /* the smallest size drawn smooth */
+#define STRIKES 8       /* sizes in the cache: text is smooth from 14 point up */
+#define CACHE_MAX 65535L    /* the cache's bytes, all sizes: a letter here takes 4 times the memory */
+#define RAMPS 4         /* pairs of colors whose ramps are kept */
+#else
 #define STRIKES 6       /* sizes in the cache */
 #define CACHE_MAX 24576L    /* the cache's bytes, all sizes */
+#endif
 #define RASTER_KEEP 8192    /* a larger work area is let go after each run */
 #define BAD_OFF 0xFFFFFFFFUL    /* TTChar.off of a character the font lacks (parse.c) */
 
-/* A letter in the cache: its ink, rows of rowBytes (even, for CopyBits), top row first */
+/* A letter in the cache: its ink, rows of rowBytes (even, for CopyBits), top row first. In
+   Smooth Fonts, rows of 4-bit pixels, (w + 1) / 2 bytes each. */
 typedef struct {
     signed char left, top;      /* the ink's left edge from the pen, its top above the baseline */
     unsigned char w, h;         /* 0 x 0: no ink (a space) */
@@ -50,6 +65,14 @@ typedef struct {
 #define STRIKE_HEAD ((TT_NCH + 1) * 2L)
 #define AT(h) ((unsigned short *)*(h))
 
+#ifdef TT_SMOOTH
+/* The screen's pixels for 16 colors from back to fore */
+typedef struct {
+    RGBColor fore, back;
+    unsigned long px[16];
+} Ramp;
+#endif
+
 typedef struct {
     MillPlugIn base;
     MillMethods methods;
@@ -62,6 +85,13 @@ typedef struct {
     TTRaster ras;
     Strike strikes[STRIKES];
     long clock;
+#ifdef TT_SMOOTH
+    Ramp ramps[RAMPS];
+    short nramps, next_ramp;
+    PixMap pm;                  /* a letter's pixels, as the main screen's */
+    unsigned char *scratch;     /* and their mask, made here to draw */
+    long scratch_size;
+#endif
 } Fonts;
 
 uint32_t tt_peak, tt_cur;
@@ -199,7 +229,11 @@ static unsigned short letter(Fonts *me, Strike *s, TTFont *f, unsigned short ci)
     if ((got = AT(s->h)[ci]) != NOT_YET) return got;
     HNoPurge(s->h);                                     /* (drawing it may need memory) */
     got = NONE;
+#ifdef TT_SMOOTH
+    if ((g = tt_smooth(f, &me->ras, ci, s->size)) != NULL) {
+#else
     if ((g = tt_glyph(f, &me->ras, ci)) != NULL) {
+#endif
         got = store(me, s, g);
         tt_free(g);
     }
@@ -214,7 +248,11 @@ static unsigned short store(Fonts *me, Strike *s, const TTGlyph *g)
     long at, rb, n;
     short r;
     Letter *l;
+#ifdef TT_SMOOTH
+    rb = g->rowBytes;
+#else
     rb = ((g->w + 15) >> 4) << 1;
+#endif
     n = (long)sizeof(Letter) + rb * g->h;
     cache_room(me, s, n);
     at = GetHandleSize(s->h);
@@ -280,6 +318,93 @@ static void faces_close(Fonts *me)
         if (me->faces[k].f) { tt_close(me->faces[k].f); DisposePtr((Ptr)me->faces[k].f); me->faces[k].f = NULL; }
 }
 
+/* ------------------------------------------------------------ smooth letters */
+
+#ifdef TT_SMOOTH
+static Boolean same_rgb(const RGBColor *a, const RGBColor *b)
+{
+    return a->red == b->red && a->green == b->green && a->blue == b->blue;
+}
+
+/* The screen's pixels for the run's ramp, looked up once for each pair of colors; NULL when
+   the letters are drawn solid: on a black-and-white screen (depth 0), and in a port that
+   isn't in color, such as a printer's */
+static const unsigned long *ramp_for(Fonts *me, const MillFontParams *p, GrafPtr port)
+{
+    Ramp *r;
+    short i;
+    if (p->depth < 2 || (port->portBits.rowBytes & 0xC000) != 0xC000) return NULL;
+    me->pm = **(*GetMainDevice())->gdPMap;
+    for (i = 0; i < me->nramps; i++)
+        if (same_rgb(&me->ramps[i].fore, &p->color) && same_rgb(&me->ramps[i].back, &p->back)) return me->ramps[i].px;
+    r = &me->ramps[me->next_ramp];
+    me->next_ramp = (me->next_ramp + 1) % RAMPS;
+    if (me->nramps < RAMPS) me->nramps++;
+    r->fore = p->color;
+    r->back = p->back;
+    me->base.host->ColorRamp(&p->color, &p->back, 16, (long *)r->px);
+    return r->px;
+}
+
+/* A letter with its top left at (left, top). With a ramp, each pixel it covers at all in the
+   ramp's color for how much it covers, through a mask of those pixels (CopyMask), so nothing
+   behind it is read. With none, the pixels at least half covered, in mode, as a 1-bit letter
+   is drawn. Made bold (smear), each pixel is as covered as it or the one to its left. */
+static void draw_letter(Fonts *me, const Letter *l, short left, short top, Boolean smear, const unsigned long *ramp,
+                        short mode, GrafPtr port)
+{
+    const unsigned char *src = (const unsigned char *)(l + 1);
+    short w = l->w + smear, h = l->h, depth = ramp ? me->pm.pixelSize : 0, x, y;
+    short mrb = ((w + 15) >> 4) << 1, prb = (short)((((long)w * depth + 31) >> 5) << 2);
+    long need = (long)(mrb + prb) * h;
+    unsigned char *mask, *px;
+    BitMap mb;
+    Rect from, to;
+    if (need > me->scratch_size) {
+        tt_free(me->scratch);
+        me->scratch_size = 0;
+        if (!(me->scratch = tt_alloc(need))) return;
+        me->scratch_size = need;
+    }
+    memset(me->scratch, 0, need);
+    mask = me->scratch;
+    px = mask + (long)mrb * h;
+    for (y = 0; y < h; y++, src += l->rowBytes) {
+        unsigned char *m = mask + (long)y * mrb, *d = px + (long)y * prb;
+        unsigned short n, v, left_of = 0;
+        for (x = 0; x < w; x++) {
+            unsigned long c;
+            n = x >= l->w ? 0 : x & 1 ? src[x >> 1] & 15 : src[x >> 1] >> 4;
+            v = smear && left_of > n ? left_of : n;
+            left_of = n;
+            if (ramp ? !v : v < 8) continue;
+            m[x >> 3] |= 0x80 >> (x & 7);
+            if (!ramp) continue;
+            c = ramp[v];
+            switch (depth) {
+            case 8: d[x] = (unsigned char)c; break;
+            case 16: ((unsigned short *)d)[x] = (unsigned short)c; break;
+            case 32: ((unsigned long *)d)[x] = c; break;
+            default: {
+                short bit = x * depth;
+                d[bit >> 3] |= (unsigned char)(c << (8 - depth - (bit & 7)));
+            }
+            }
+        }
+    }
+    SetRect(&from, 0, 0, w, h);
+    SetRect(&to, left, top, left + w, top + h);
+    mb.baseAddr = (Ptr)mask;
+    mb.rowBytes = mrb;
+    mb.bounds = from;
+    if (!ramp) { CopyBits(&mb, &port->portBits, &from, &to, mode, NULL); return; }
+    me->pm.baseAddr = (Ptr)px;
+    me->pm.rowBytes = prb | 0x8000;
+    me->pm.bounds = from;
+    CopyMask((BitMap *)&me->pm, &mb, &port->portBits, &from, &from, &to);
+}
+#endif
+
 /* ------------------------------------------------------------ millFont */
 
 static OSErr fonts_font(MillPlugIn *self, MillFontParams *p)
@@ -291,6 +416,10 @@ static OSErr fonts_font(MillPlugIn *self, MillFontParams *p)
     Strike *s = NULL;
     long i, w = 0;
     GrafPtr port;
+#ifdef TT_SMOOTH
+    const unsigned long *ramp;
+    RGBColor fore, back;
+#endif
     if (k < 0) return fnfErr;
     if (p->size < me->fonts[p->font].minSize || p->size > me->fonts[p->font].maxSize) return paramErr;
     if (!(f = face_open(me, k, p->size))) return memFullErr;
@@ -309,6 +438,15 @@ static OSErr fonts_font(MillPlugIn *self, MillFontParams *p)
     }
     if (p->what != millFontDraw) return millUnknown;
     GetPort(&port);
+#ifdef TT_SMOOTH
+    if ((ramp = ramp_for(me, p, port)) != NULL) {
+        /* CopyMask colors pixels with the port's colors unless they're black and white */
+        GetForeColor(&fore);
+        GetBackColor(&back);
+        ForeColor(blackColor);
+        BackColor(whiteColor);
+    }
+#endif
     for (i = 0; i < p->len; i++) {
         unsigned short ci = char_index(f, p->text[i]), at;
         short adv = tt_advance(f, ci);
@@ -316,12 +454,17 @@ static OSErr fonts_font(MillPlugIn *self, MillFontParams *p)
         at = s ? letter(me, s, f, ci) : NONE;
         if (s && s->h && *s->h && at != NONE) {
             Letter *l;
+#ifndef TT_SMOOTH
             BitMap bm;
             Rect from, to;
+#endif
             char state = HGetState(s->h);
             HLock(s->h);
             l = (Letter *)(*s->h + at);
             if (l->w && l->h) {
+#ifdef TT_SMOOTH
+                draw_letter(me, l, (short)(p->pen.h + w + l->left), (short)(p->pen.v - l->top), smear, ramp, p->mode, port);
+#else
                 bm.baseAddr = (Ptr)(l + 1);
                 bm.rowBytes = (short)l->rowBytes;
                 SetRect(&bm.bounds, 0, 0, l->w, l->h);
@@ -332,12 +475,17 @@ static OSErr fonts_font(MillPlugIn *self, MillFontParams *p)
                 from = bm.bounds;
                 CopyBits(&bm, &port->portBits, &from, &to, p->mode, NULL);
                 if (smear) { OffsetRect(&to, 1, 0); CopyBits(&bm, &port->portBits, &from, &to, p->mode, NULL); }
+#endif
             }
             HSetState(s->h, state);
         }
         w += adv + smear;
     }
     if (me->ras.size > RASTER_KEEP) tt_rfree(&me->ras);   /* a zoomed size's: not kept */
+#ifdef TT_SMOOTH
+    if (ramp) { RGBForeColor(&fore); RGBBackColor(&back); }
+    if (me->scratch_size > RASTER_KEEP) { tt_free(me->scratch); me->scratch = NULL; me->scratch_size = 0; }
+#endif
     p->width = w;
     return noErr;
 }
@@ -350,6 +498,12 @@ static long fonts_purge(MillPlugIn *self, long wanted)
     (void)wanted;
     for (i = 0; i < STRIKES; i++) strike_drop(&me->strikes[i]);
     tt_rfree(&me->ras);
+#ifdef TT_SMOOTH
+    freed += me->scratch_size;
+    tt_free(me->scratch);
+    me->scratch = NULL;
+    me->scratch_size = 0;
+#endif
     for (i = 0; i < me->nfaces; i++) if (me->faces[i].f) freed += sizeof(TTFont) + 4L * (me->faces[i].f->maxPts + 1) * 2;
     faces_close(me);
     return freed;
@@ -383,7 +537,11 @@ static void read_index(Fonts *me, short resFile)
         memcpy(me->names[me->nfonts], e + 1, len);
         me->names[me->nfonts][len] = 0;
         mf->name = me->names[me->nfonts];
+#ifdef TT_SMOOTH
+        mf->minSize = SMOOTH_FROM;
+#else
         mf->minSize = (short)be16(e + 32);
+#endif
         mf->maxSize = (short)be16(e + 34);
         mf->fixed = (short)be16(e + 36);
         for (st = 0; st < 4; st++) {

@@ -10,7 +10,7 @@
 #define FIND_FOLDER_PRESENT 1
 #define ON_SYSTEM_DISK ((short)0x8000)   /* kOnSystemDisk */
 
-Boolean sys_fsspec, sys_new_sf, sys_find_folder, sys_wne, sys_outlines;
+Boolean sys_fsspec, sys_new_sf, sys_find_folder, sys_wne, sys_outlines, sys_seven;
 
 /* ------------------------------------------------------------ files */
 
@@ -325,21 +325,33 @@ Boolean sys_next_event(EventRecord *ev, long sleep)
 
 static Handle reserve;
 static Boolean restoring;   /* the reserve itself is what the Memory Manager wants room for */
+static long (*release)(Handle busy);
 
-/* Called by the Memory Manager when it can't find room: the reserve goes, once */
+/* GZSaveHnd, the block the Memory Manager is making room for, which Retro68's interfaces
+   don't have: the low-memory global GZRootHnd at $328 (Inside Macintosh II) */
+#define GZ_SAVE_HND (*(Handle *)0x328)
+
+/* Called by the Memory Manager when it can't find room, after it has compacted the heap
+   and purged what it can. It calls again while this frees something and there still isn't
+   room. First a cached image goes, one each time; when none is left, the reserve goes,
+   once. It must not allocate, or move or free the block GZ_SAVE_HND names. */
 static pascal long grow_zone(Size needed)
 {
+    long freed;
     (void)needed;
-    if (!reserve || !*reserve || restoring) return 0;
+    if (restoring) return 0;
+    if (release && (freed = release(GZ_SAVE_HND)) > 0) return freed;
+    if (!reserve || !*reserve) return 0;
     EmptyHandle(reserve);
     return RESERVE;
 }
 
-void mem_init(void)
+void mem_init(long (*release_one)(Handle busy))
 {
     short i;
     for (i = 0; i < MASTERS; i++) MoreMasters();
     reserve = NewHandle(RESERVE);
+    release = release_one;
     SetGrowZone(NewGrowZoneUPP(grow_zone));
 }
 

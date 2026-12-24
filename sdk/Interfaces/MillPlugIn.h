@@ -13,7 +13,7 @@
    writes back a whole HTTP response, like a small web server or proxy.
 
    A format reads a kind of file as it arrives, a piece at a time, and gives Mill
-   a picture, HTML (elements), or a stream of other bytes (see Formats, below). It
+   an image, HTML (elements), or a stream of other bytes (see Formats, below). It
    has its own heading under Formats.
 
    Rules for every compiler (MPW and CodeWarrior):
@@ -155,7 +155,7 @@ typedef struct MillProtocol {
    and its first bytes (up to 512; fewer only when that is all of it), and the
    format answers what Mill is to do with it (MillFormatParams.answer):
    - millShowNow: Data follows for each piece, from the start (the first bytes
-     again), then End. A picture, HTML, a stream, or a member's bytes.
+     again), then End. An image, HTML, a stream, or a member's bytes.
    - millBrowseNow: Mill shows the listing, or the member the address names.
      With pull set, the stream ends and Mill calls millFormatPull once; the format
      reads with ReadAt and Size (only when seekable). Without it, Data and End
@@ -164,7 +164,7 @@ typedef struct MillProtocol {
      directory is at its end, from a stream).
      Mill offers to save it, then to browse the saved copy; reason, if set, says
      why (Mill says why when the source can't seek).
-   - millSaveOnly: Mill saves it (Save As); an inline picture shows broken.
+   - millSaveOnly: Mill saves it (Save As); an inline image shows broken.
    End follows every Begin that returned noErr, whatever the answer.
    Format Plug-Ins are loaded for a run and unloaded when it ends.
    What a format writes during Begin is kept, and sent on once Mill has its answer
@@ -178,20 +178,28 @@ typedef struct MillProtocol {
    replaced which.
 
    What a format gives (MillFormat.gives, one or more):
-   - millGivesPicture: when it knows the picture's own size it calls PictureSize,
+   - millGivesImage: when it knows the image's own size it calls ImageStart,
      and Mill answers with the size to draw at (both WIDTH and HEIGHT given: that;
-     one: the other kept in proportion; neither: its own size; reduced to fit
-     Mill's picture memory). It then gives pixels at its own size with
-     PictureRect, in any order; Mill scales them, and dithers the whole when the
-     data ends. Mill keeps the picture only at the size it's drawn.
+     one: the other kept in proportion; neither: its own size), or memFullErr if
+     there's no room for the image at that size. Mill also says which kind of
+     pixels it draws with now. It asks for millPixelsGray when it draws in black
+     and white and for millPixelsRGB when it draws in color. The format then gives pixels at the
+     image's own size with ImageRows, in any order, and each call says which kind
+     its pixels are. Mill takes either kind, but sending the kind it asks for
+     saves work, because Mill doesn't have to turn each pixel into the other
+     kind. An image that has only grays can always go as grays. On a
+     black-and-white screen Mill scales the pixels as grays and dithers the
+     whole when the data ends. On a color or gray screen it dithers each row to
+     the standard 256 colors as it comes. Mill keeps the image only at the size
+     it's drawn.
    - millGivesElements: HTML, written with Write as it goes. Begin may set outType
      to say its character set ("text/html; charset=macintosh"); Mill reads it so,
      where it would otherwise guess (a META tag, else UTF-8 if it is, else
      Latin-1). Mill shows it, but
      the original bytes stay the document (View Source, Save, Back, Reload), the
      HTML's relative addresses go by the original's, and it's never a page the
-     Plug-In made (PlugInPage). Where only a picture will do (IMG, BACKGROUND,
-     image maps), Mill asks for millGivesPicture only.
+     Plug-In made (PlugInPage). Where only an image will do (IMG, BACKGROUND,
+     image maps), Mill asks for millGivesImage only.
    - millGivesStream: other bytes, written with Write, whose type is
      MillFormatParams.outType, set by millFormatBegin. Mill passes them to the
      format for that type, and so on. Text a page shows takes its character set
@@ -213,7 +221,7 @@ typedef struct MillProtocol {
      is refused, never followed. */
 
 enum {
-    millGivesPicture  = 1L << 0,
+    millGivesImage    = 1L << 0,
     millGivesElements = 1L << 1,
     millGivesStream   = 1L << 2,
     millGivesMembers  = 1L << 3
@@ -236,6 +244,10 @@ typedef struct MillFormat {
 
 /* Identifies one run in calls to the host */
 typedef struct MillFormatRun *MillFormatRef;
+
+/* The kinds of pixels an image format gives (ImageStart and ImageRows) */
+typedef short MillPixelKind;
+enum { millPixelsGray = 0, millPixelsRGB = 1 };
 
 /* Why a run ended early (MillFormatParams.cut) */
 enum { millCutNone = 0, millCutStop = 1, millCutLimit = 2, millCutMemory = 3, millCutBroken = 4,
@@ -298,22 +310,28 @@ typedef struct MillEntry {
 
 /* ---- Fonts ----------------------------------------------------------------
    A font file (type 'FFIL' in the Plug-Ins folder, like Web Fonts) may also hold a
-   Plug-In ('MPlg' and 'MIfc' beside its fonts) that draws font families itself, from
+   Plug-In ('MPlg' 128 and 'MIfc' beside its fonts) that draws font families itself, from
    outlines of its own. Its MillInfo lists them (fontCount, fonts); a family of the same
    name in the file's FONDs gives the bitmaps. Mill opens it when a run of text first
    needs it and keeps it until Mill quits, or until memory is short. The font file's
    resources stay open all along: resFile is the font file's own. It draws only its own
    families, never the System's fonts, TrueType or not.
 
+   The file may hold a second Plug-In, 'MPlg' 129, that Mill loads in place of the first
+   when it draws in color, and whose MillInfo it reads then. Web Fonts' Smooth Fonts is
+   one, and it smooths the letters' edges from 14 point up.
+
    Mill picks what draws each run of text, a size and a style at a time. In a font
-   file's family (Mill Serif, Mill Mono): its bitmaps at their sizes; the Plug-In from
-   minSize to maxSize, in every style; any other size, the nearest of those. A run the
+   file's family (Mill Serif, Mill Mono): the Plug-In from minSize to maxSize, in every
+   style; its bitmaps at their other sizes; any other size, the nearest of those. A run the
    Plug-In draws is measured and drawn with millFont in place of QuickDraw's text calls:
    - millFontOpen: get ready to draw font at size in face. An error if it can't (no
      memory): Mill uses the nearest bitmap then.
    - millFontWidth: text's width in pixels, as Draw would advance.
    - millFontDraw: draw text in the current port from pen, on the baseline, in mode
-     (srcOr; srcBic for white text on a dark background), and give its width.
+     (srcOr; srcBic for white text on a dark background at 1 bit), and give its
+     width. In color it's given the text's color, the color behind it (the page's,
+     or a table cell's), and the screen's depth.
    A face without outlines is the Plug-In's to make (Web Fonts: bold italic is the
    italic made bold, as QuickDraw makes it: one pixel wider). Mill draws underlines.
    millFontOpen also gives the size's ascent, descent, and leading, which Mill makes
@@ -341,6 +359,12 @@ typedef struct MillFontParams {
     short mode;             /* Draw: srcOr or srcBic */
     long width;             /* out: Width and Draw */
     short ascent, descent, leading; /* out: Open, in pixels, as FontInfo's */
+    /* Draw, when Mill draws in color: the text's color and the color behind it, and the
+       main screen's depth in bits a pixel. Mill has set the port's foreground color to
+       color, so a 1-bit letter drawn with srcOr (mode, then) comes out in it. On a
+       black-and-white screen depth is 0, and mode says black or white. */
+    RGBColor color, back;
+    short depth;
 } MillFontParams;
 
 /* Flags in MillInfo */
@@ -508,18 +532,29 @@ typedef struct MillHost {
        so no server can forge it. */
     pascal void (*PlugInPage)(MillReqRef r);
 
-    /* Formats (millGivesPicture): the picture's own size, and whether it's a
-       photo (its tones are stretched before dithering); the size Mill will draw
-       it at comes back in *drawW, *drawH. memFullErr if there's no room. A format
-       that can shrink as it decodes (JPEG) calls it again with the size it'll
-       give pixels at; the drawn size stays. A format's run may also call Write,
-       Status, Progress, and Busy, with its MillFormatRef as the MillReqRef. */
-    pascal OSErr (*PictureSize)(MillFormatRef f, short w, short h, short photo, short *drawW, short *drawH);
-    /* Pixels at the picture's own size: rows of w grays (0 black, 255 white) at
-       x, y; opaque, if not NULL, is 0 where the page shows through (give it from
-       the first call on, or never) */
-    pascal void (*PictureRect)(MillFormatRef f, short x, short y, short w, short h,
-                               const unsigned char *gray, const unsigned char *opaque);
+    /* A format's run may also call Write, Status, Progress, and Busy, with its
+       MillFormatRef as the MillReqRef. */
+    /* Formats (millGivesImage): start the image. w and h are its own size in
+       pixels. photo is 1 for a photograph, whose tones Mill stretches before
+       dithering on a black-and-white screen. Mill makes room for the image and
+       gives back the size it will draw it at in *drawW and *drawH. *kind comes
+       back as the pixels Mill draws with now, millPixelsGray or millPixelsRGB. A
+       format may send either kind, but sending the one Mill asks for saves work.
+       Returns memFullErr if there's no room. Call it once, before any rows. */
+    pascal OSErr (*ImageStart)(MillFormatRef f, short w, short h, short photo,
+                               short *drawW, short *drawH, MillPixelKind *kind);
+    /* Formats: the rows will come at w by h instead of the image's own size.
+       This is for a format that can shrink as it decodes, as JPEG can to a half,
+       a quarter or an eighth. The drawn size stays the same. Call it after
+       ImageStart and before any rows. */
+    pascal OSErr (*ImageScale)(MillFormatRef f, short w, short h);
+    /* Formats: rows of w pixels at x, y, of the given kind (a byte each for
+       gray, 0 black and 255 white, or three bytes each for RGB). opaque, if not
+       NULL, is 0 where the page shows through. Give it from the first call on,
+       or never. */
+    pascal void (*ImageRows)(MillFormatRef f, short x, short y, short w, short h,
+                             MillPixelKind kind, const unsigned char *pixels,
+                             const unsigned char *opaque);
     /* Formats (millGivesMembers): a member, listed or about to be given (see Formats).
        Returns noErr to go on, or userCanceledErr to stop. Moves memory. */
     pascal OSErr (*Entry)(MillFormatRef f, const MillEntry *e);
@@ -604,6 +639,12 @@ typedef struct MillHost {
     pascal short (*GzData)(MillGzRef gz, const void *data, long len);
     pascal long (*GzUnused)(MillGzRef gz);
     pascal void (*GzEnd)(MillGzRef gz);
+
+    /* Colors: the main screen's pixel values for count colors evenly between back
+       (the first) and fore (the last), for drawing letters smoothed into what's
+       behind them. At 1 bit the first half are back's and the rest fore's, each 0
+       (white) or 1 (black). */
+    pascal void (*ColorRamp)(const RGBColor *fore, const RGBColor *back, short count, long *pixels);
 } MillHost;
 
 /* millGzOut: inflated bytes for the ref given to GzBegin. Return noErr to go on,
@@ -614,11 +655,14 @@ typedef struct MillGzOutParams {
     long len;
 } MillGzOutParams;
 
-/* Mill's shared listing icons: 'ics#' resources (a 16x16 picture and its mask)
-   in Mill, so every Plug-In can show them as
-   <IMG SRC="plugin://NAME/rsrc?type=ics%23&id=64" WIDTH=16 HEIGHT=16>.
-   IDs 64 to 79 are Mill's; a Plug-In's own resources are 128 and up, and one of
-   its own with the same type and ID is found first. */
+/* Mill's shared listing icons, for every Plug-In's pages:
+   <IMG SRC="mill://icon/64" WIDTH=16 HEIGHT=16>. On System 7 and later Mill shows
+   the System's own icon where it has one (a folder, a document, an application, a
+   disk), as the Finder does, and otherwise its own. They show even when images
+   are off. Mill's own are 'ics#' resources (a 16x16 image and its mask), IDs 64 to
+   79, and plugin://NAME/rsrc?type=ics%23&id=64 gives those. A Plug-In's own
+   resources are 128 and up, and one of its own with the same type and ID is found
+   first there. */
 enum {
     kMillIconFolder = 64,
     kMillIconDocument = 65,
@@ -629,7 +673,8 @@ enum {
     kMillIconParent = 70,
     kMillIconDisk = 71,
     kMillIconSearch = 72,
-    kMillIconLink = 73
+    kMillIconLink = 73,
+    kMillIconFloppy = 74
 };
 
 /* For ToMacRoman, and MillEntry.charset (millMacRoman and millCP437 there only) */

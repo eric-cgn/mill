@@ -44,7 +44,7 @@ static void icon(GopherPlugIn *me, short id)
 {
     long a[1];
     a[0] = id;
-    H->Printf(me->r, "<IMG SRC=\"plugin://internet-services/rsrc?type=ics%%23&id=%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP> ", a);
+    H->Printf(me->r, "<IMG SRC=\"mill://icon/%d\" WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> ", a);
 }
 
 static void header(GopherPlugIn *me, const char *type)
@@ -91,7 +91,7 @@ static void menu_line(GopherPlugIn *me, char *l)
     if (me->images && ic != kMillIconLink && ic != kMillIconFolder && ic != kMillIconSearch &&
         (type == 'g' || type == 'I' ||
          (H->TypeForName(f[1], me->work, sizeof me->work) > 6 && !memcmp(me->work, "image/", 6)))) {
-        /* the picture itself, a link to it, on a line of its own above the item's */
+        /* the image itself, a link to it, on a line of its own above the item's */
         out_s(me, "    <A HREF=\"");
         out_s(me, sel);
         out_s(me, "\"><IMG SRC=\"");

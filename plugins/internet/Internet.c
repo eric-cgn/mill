@@ -395,16 +395,18 @@ static void show_time(Inet *me, unsigned long secs, char *out, long size)
 }
 
 /* the server's time, seconds since 1900. If port 37 won't do and the address names no port,
-   *daytime is set and the server's answer on port 13 (RFC 867) is in me->line. */
+   *daytime is set and the server's answer on port 13 (RFC 867) is in me->line. If port 13
+   won't answer either, or says nothing, the error is port 37's. */
 static OSErr read_server_time(Inet *me, MillRequest *r, const char *host, unsigned long *srv, short *daytime)
 {
     const MillHost *h = me->base.host;
     MillConn c;
-    OSErr err;
+    OSErr err, first;
     long got = 0, n;
     unsigned char t[4];
     *daytime = 0;
     err = h->TcpOpen(r->ref, host, r->port ? r->port : 37, &c);
+    first = err;
     if (err == noErr) {
         while (got < 4) {
             n = 4 - got;
@@ -419,7 +421,7 @@ static OSErr read_server_time(Inet *me, MillRequest *r, const char *host, unsign
         }
     }
     if (err == -128 || r->port) return err ? err : -1;
-    if ((err = h->TcpOpen(r->ref, host, 13, &c)) != noErr) return err;
+    if (h->TcpOpen(r->ref, host, 13, &c) != noErr) return first ? first : -1;
     got = 0;
     for (;;) {
         n = LINE - 1 - got;
@@ -427,6 +429,8 @@ static OSErr read_server_time(Inet *me, MillRequest *r, const char *host, unsign
         got += n;
     }
     h->TcpClose(c);
+    /* If the daytime service says nothing, Mill reports why port 37 failed. */
+    if (got == 0) return first ? first : -1;
     me->line[got] = 0;
     *daytime = 1;
     return noErr;
@@ -584,7 +588,7 @@ static OSErr do_about(Inet *me)
     about_form(me, "finger", 0, "user", "Finger");
     about_form(me, "whois", "whois.iana.org", "query", "Look up");
     about_form(me, "dict", "dict.org", "word", "Define");
-    about_form(me, "time", "time.nist.gov", 0, "Check");
+    about_form(me, "time", "time-a-wwv.nist.gov", 0, "Check");
     put(me, "</BODY></HTML>\n");
     return noErr;
 }
@@ -696,7 +700,7 @@ MillPlugIn *PlugInNew(const MillHost *host, short resFile, MillInfo *info)
     me->base.methods = &me->methods;
     setting(&me->whoisSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "whois.iana.org", 0, 0);
     setting(&me->dictSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "dict.org", 0, 0);
-    setting(&me->timeSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "time.nist.gov", 0, 0);
+    setting(&me->timeSet[0], "server", "Default server", "Fills in the form on plugin://internet-services/about", millText, "time-a-wwv.nist.gov", 0, 0);
     protocol(&me->protocol[kFinger], "finger", "Finger", "Finger User Information Protocol (RFC 1288)", 0, 0);
     protocol(&me->protocol[kWhois], "whois", "Whois", "Whois (RFC 954)", 1, me->whoisSet);
     protocol(&me->protocol[kDict], "dict", "Dict", "Dictionary Server Protocol (RFC 2229)", 1, me->dictSet);

@@ -1,0 +1,86 @@
+# Every push to prerelease, which takes only dev, by pull request: the host tests and a
+# build, published as the "prerelease" pre-release on GitHub. Each one replaces the last.
+# Its version is src/version.h's with "-pre" on the end, such as 3.0.0-pre, in its file
+# names and on the Mac. Then the site is rebuilt: the main page from main, as a release
+# makes it, and the pre-release page (mill.1in1e6.com/prerelease/) from this build.
+name: Pre-release
+
+on:
+  push:
+    branches: [prerelease]
+
+# Only the newest build matters
+concurrency:
+  group: prerelease
+  cancel-in-progress: true
+
+jobs:
+  prerelease:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Version
+        run: |
+          v=$(sed -n 's/^#define MILL_VERSION "\(.*\)"/\1/p' src/version.h)-pre
+          sed -i "s/^#define MILL_VERSION \".*\"/#define MILL_VERSION \"$v\"/" src/version.h
+          sed -i 's/MILL_VERS_MINOR, release,/MILL_VERS_MINOR, development,/' src/mill.r
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+      - name: Test
+        run: tests/run.sh
+      - name: Build
+        run: ./build.sh
+      - name: Disk image
+        run: ./build.sh disk
+      - name: Installer
+        run: ./build.sh installer
+      - name: Own the build output
+        run: sudo chown -R "$(id -u):$(id -g)" build dist   # the builds' containers run as root
+      - name: Release files
+        run: python3 tools/release.py
+      - name: Pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete prerelease --cleanup-tag --yes || true
+          gh release create prerelease dist/* --prerelease --target "$GITHUB_SHA" --title "Mill $VERSION" \
+            --notes "These have not been tested. Install with caution."
+
+  site:
+    needs: prerelease
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          path: main
+      - name: The main page, from main, with the three newest releases' files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site/download
+          gh release list --limit 100 --exclude-pre-releases --json tagName,createdAt -q 'map(select(.tagName | test("^v[0-9]"))) | sort_by(.createdAt) | reverse | .[:3][] | .tagName' | while read -r tag; do
+            gh release download "$tag" --dir site/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
+          done
+          python3 main/tools/site.py site site
+      - name: The pre-release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site/prerelease/download
+          gh release download prerelease --dir site/prerelease/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
+          python3 tools/site.py prerelease site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

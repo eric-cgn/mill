@@ -16,7 +16,7 @@
 #include "../src/core/image.h"
 #include "../src/core/inflate.h"
 #include "../src/core/macenc.h"
-#include "../src/core/picture.h"
+#include "../src/core/pixels.h"
 #include "../src/core/resume.h"
 #include "../src/core/refresh.h"
 #include "../src/core/layout.h"
@@ -131,7 +131,7 @@ static void test_disabled(void)
     CHECK(html_parse(&d, html, strlen(html)) == 0);
     CHECK(forms_build(&F, &d) == 0 && F.n == 4);
     CHECK(!F.fields[0].disabled && F.fields[1].disabled && F.fields[2].disabled);
-    forms_click(&F, 3);
+    forms_click(&F, &d, 3);
     CHECK(!F.fields[3].checked);
     CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0);
     if (strcmp(sub.data, "a=1")) { printf("FAIL disabled form data: %s\n", sub.data); failures++; }
@@ -149,10 +149,10 @@ static void test_parse(void)
     CHECK(html_parse(&d, html, strlen(html)) == 0);
     CHECK(!strcmp(d.title, "Caf\x8E News"));
     for (i = 0; i < d.nnodes; i++) {
-        if (d.nodes[i].tag == TAG_P) { ps++; CHECK(d.nodes[d.nodes[i].parent].tag != TAG_P); }
-        if (d.nodes[i].tag == TAG_LI) lis++;
-        if (d.nodes[i].tag == TAG_TEXT && memchr(d.text + d.nodes[i].text, '(', d.nodes[i].len)) scripts_text++;
-        if (d.nodes[i].tag == TAG_A) CHECK(!strcmp(html_attr(&d, &d.nodes[i], "href"), "/a.html") && !strcmp(html_attr(&d, &d.nodes[i], "name"), "top"));
+        if (NODE(&d, i)->tag == TAG_P) { ps++; CHECK(NODE(&d, NODE(&d, i)->parent)->tag != TAG_P); }
+        if (NODE(&d, i)->tag == TAG_LI) lis++;
+        if (NODE(&d, i)->tag == TAG_TEXT && memchr(d.text + NODE(&d, i)->text, '(', NODE(&d, i)->len)) scripts_text++;
+        if (NODE(&d, i)->tag == TAG_A) CHECK(!strcmp(html_attr(&d, NODE(&d, i), "href"), "/a.html") && !strcmp(html_attr(&d, NODE(&d, i), "name"), "top"));
     }
     CHECK(ps == 2 && lis == 2 && scripts_text == 0);
     html_free(&d);
@@ -160,6 +160,146 @@ static void test_parse(void)
     CHECK(html_parse_charset(&d, "<TITLE>Caf\x8E &eacute;</TITLE>", 29, 1) == 0);
     CHECK(!strcmp(d.title, "Caf\x8E \x8E"));
     html_free(&d);
+}
+
+/* The parse makes room for the page's text once, at html_text_bound, and stops if the
+   text would need more. Every fixture page, pages made to need the most for their length,
+   and random pages, in each charset, parse whole and make no more text than that. */
+static int parse_room_ok(const char *src, long len)
+{
+    static const int charsets[] = { CHARSET_GUESS, CHARSET_MAC, CHARSET_LATIN1, CHARSET_UTF8 };
+    long bound = html_text_bound(src, len);
+    int c, ok = 1;
+    Doc d;
+    for (c = 0; c < 4; c++) {
+        if (html_parse_charset(&d, src, len, charsets[c]) || d.text_len > bound) ok = 0;
+        html_free(&d);
+    }
+    return ok;
+}
+
+static void test_parse_room(void)
+{
+    static const char *const pages[] = {
+        "tests/fixtures/colors.html", "tests/fixtures/front.html", "tests/fixtures/html32.html", "tests/fixtures/story.html",
+        "tests/fixtures/tables-config.html", "tests/fixtures/tables-forum.html", "tests/fixtures/tables-nested.html",
+        "tests/fixtures/tables-portal.html", "tests/fixtures/weather.html", "tests/fixtures/torture-nodes.html",
+        "tests/fixtures/torture-attrs.html", "tests/fixtures/torture-edges.html",
+    };
+    static const char *const worst[] = {
+        "<isindex>", "<ISINDEX PROMPT=\"&lt;&gt;\">x", "<a b c d e f g h>", "<a/b/c/d>", "<a b=\"\"c=\"\"d=''e>",
+        "<a b= c= d=>", "<p =a = b>", "<a b=\"x>y\"c>", "<a b=\"unended", "<textarea>no end", "<title>x", "<<<<a<b<",
+        "<!-- <a b=\" --><p c=\"x>y\">", "<a b=&amp;&lt;&#65;>", "<body a b><body c d>", "</a b c>", "<a\tb\nc\rd>", "<isindex a b c d><ISINDEX prompt=\"\">",
+        "plain text and nothing else", "<", "a<", "a < b > c", "<1>2<", "<script>a<b \"</script>hello world",
+        "<style>a<b '</style>more text here", "<title>a<b \"</title>the text after", "<textarea>x<y \"</textarea>more",
+        "<textarea>\r\nall of this</textarea>", "<TEXTAREA>a</TEXTAREA b=\">\">c", "</script>text<script x='>'>s</SCRIPT>t",
+        "<isindex prompt=\"" "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+        "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+        "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\">",
+        "<isindex><isindex><isindex><isindex><isindex><isindex>", "<scripts>x</scripts>y", "<!--x--y-->z<!-->w", "<!x>y<?z>w",
+        "&amp;&lt;&gt;&eacute;\xC3\xA9\xE2\x80\x99", "<a href='x'\"y\">z", "<title>no end", "<script>no end",
+    };
+    static const char *const pieces[] = {
+        "<", ">", "/", "!", "?", "-", "--", "=", "\"", "'", " ", "\t", "\r\n", "a", "b", "p", "x", "&", ";", "&amp;", "&lt",
+        "#", "\xC3\xA9", "\xE2\x80", "<script>", "</script>", "<style>", "</STYLE>", "<title>", "</title>", "<textarea>",
+        "</textarea>", "<isindex>", "<ISINDEX prompt=", "<!--", "-->", "<a ", "<p>", "</a>", "<input ", "<br>",
+    };
+    static const char alphabet[] = "<<<>>/!?-=\"' \tabpIi&;#x";
+    char page[400];
+    unsigned long seed = 1;
+    long i, k, len;
+    int all = 1;
+    for (i = 0; i < (long)(sizeof pages / sizeof pages[0]); i++) {
+        char *src = slurp(pages[i], &len);
+        CHECK(src != NULL);
+        if (!src) continue;
+        CHECK(parse_room_ok(src, len));
+        free(src);
+    }
+    for (i = 0; i < (long)(sizeof worst / sizeof worst[0]); i++)
+        if (!parse_room_ok(worst[i], strlen(worst[i]))) { printf("FAIL parse room: %s\n", worst[i]); failures++; }
+    for (i = 0; i < 20000; i++) {
+        len = 1 + i % 199;
+        for (k = 0; k < len; k++) {
+            seed = seed * 1103515245UL + 12345UL;
+            page[k] = alphabet[(seed >> 16) % (sizeof alphabet - 1)];
+        }
+        if (!parse_room_ok(page, len)) all = 0;
+    }
+    /* pages made of pieces of tags, so the raw text tags and ISINDEX come up too */
+    for (i = 0; i < 20000; i++) {
+        long want = 1 + i % 60;
+        len = 0;
+        for (k = 0; k < want; k++) {
+            const char *pc;
+            long n;
+            seed = seed * 1103515245UL + 12345UL;
+            pc = pieces[(seed >> 16) % (sizeof pieces / sizeof pieces[0])];
+            n = strlen(pc);
+            if (len + n > (long)sizeof page) break;
+            memcpy(page + len, pc, n);
+            len += n;
+        }
+        if (!parse_room_ok(page, len)) all = 0;
+    }
+    CHECK(all);
+}
+
+/* Nodes and attributes go in chunks: many of them, attributes that fill a chunk to its
+   end, and attributes too long for one, all read back as they were written */
+static void test_parse_chunks(void)
+{
+    long n = 3000, i, len = 0, big = ATTR_CHUNK * 3;
+    char *page = malloc(n * 40 + big + 100), v[16];
+    Doc d;
+    long tags = 0, ok = 1;
+    CHECK(page != NULL);
+    if (!page) return;
+    for (i = 0; i < n; i++) {
+        if (i == n / 2) {
+            /* one tag whose value is longer than a chunk */
+            len += sprintf(page + len, "<a href=\"");
+            memset(page + len, 'x', big);
+            len += big;
+            len += sprintf(page + len, "\" name=big>t");
+        }
+        len += sprintf(page + len, "<a href=\"%ld\" NAME='n%ld'>t", i, i % 7);
+    }
+    CHECK(html_parse(&d, page, len) == 0);
+    CHECK(d.nnodes > 2 * n && d.attr_chunks > 1);
+    for (i = 0; i < d.nnodes; i++) {
+        const char *h, *nm;
+        if (NODE(&d, i)->tag != TAG_A) continue;
+        h = html_attr(&d, NODE(&d, i), "href");
+        nm = html_attr(&d, NODE(&d, i), "name");
+        if (!h || !nm) { ok = 0; continue; }
+        if (!strcmp(nm, "big")) { if ((long)strlen(h) != big || h[0] != 'x') ok = 0; continue; }
+        sprintf(v, "%ld", tags);
+        if (strcmp(h, v)) ok = 0;
+        sprintf(v, "n%ld", tags % 7);
+        if (strcmp(nm, v)) ok = 0;
+        tags++;
+    }
+    CHECK(ok && tags == n);
+    html_free(&d);
+    free(page);
+    /* pages whose nodes end just before, on, and just after the end of a chunk */
+    {
+        static const long counts[] = { 1, 2, 127, 128, 129, 255, 256, 257, 383, 384, 385, 1023, 1024, 1025 };
+        char *p = malloc(1025 * 5);
+        for (i = 0; p && i < (long)(sizeof counts / sizeof counts[0]); i++) {
+            long k, len = 0;
+            /* the root, then a text and a BR for each pair */
+            for (k = 1; k < counts[i]; k++) len += sprintf(p + len, k % 2 ? "x" : "<BR>");
+            CHECK(html_parse(&d, p, len) == 0 && d.nnodes == counts[i]);
+            for (k = 1, ok = 1; k < d.nnodes; k++)
+                if (NODE(&d, k)->tag != (k % 2 ? TAG_TEXT : TAG_BR) || NODE(&d, k)->parent != 0 ||
+                    (k + 1 < d.nnodes && NODE(&d, k)->next != k + 1)) ok = 0;
+            CHECK(ok && (d.nnodes < 2 || NODE(&d, 0)->last == d.nnodes - 1));
+            html_free(&d);
+        }
+        free(p);
+    }
 }
 
 static void test_layout(void)
@@ -338,7 +478,7 @@ static void test_zoom(void)
         CHECK(img4->width == 88 && img4->size == 48);
     }
     CHECK(L2.height > L0.height && L4.height > L2.height);
-    /* only the text: sizes scale, distances and pictures don't */
+    /* only the text: sizes scale, distances and images don't */
     layout_free(&L4);
     m.text_only = 1;
     CHECK(layout_doc(&L4, &d, &m, 400) == 0);
@@ -481,6 +621,99 @@ static void test_floats(void)
         const Run *beside_r = find(&L, &d, "beside"), *after = find(&L, &d, "after");
         CHECK(beside_r && after && run_y(&L, after) >= 8 + 40 && run_y(&L, beside_r) < 8 + 40);
         for (i = 0; i < L.nruns; i++) if (L.runs[i].kind == RUN_IMAGE) CHECK(L.runs[i].x + L.runs[i].width == 300 - 8);
+    }
+    layout_free(&L);
+    html_free(&d);
+}
+
+/* The line a run is on, or NULL */
+static const MLine *line_of(const Layout *L, const Run *r)
+{
+    long i, k = r - L->runs;
+    for (i = 0; i < L->nlines; i++) if (k >= L->lines[i].first && k < L->lines[i].first + L->lines[i].count) return &L->lines[i];
+    return NULL;
+}
+
+/* The page's first image, or NULL */
+static const Run *first_image(const Layout *L)
+{
+    long i;
+    for (i = 0; i < L->nruns; i++) if (L->runs[i].kind == RUN_IMAGE) return &L->runs[i];
+    return NULL;
+}
+
+/* An inline image's VSPACE: ALIGN places the image with that much room above and below it,
+   and its line grows to hold it. The text is 9 pixels above the baseline and 3 below, with 1
+   of leading, and the image is 10 by 20. */
+static void test_vspace(void)
+{
+    static const struct { const char *align; short font, ascent, height; } want[] = {
+        { "", 23, 26, 30 },             /* the image's bottom 3 above the baseline */
+        { " ALIGN=BOTTOM", 23, 26, 30 },
+        { " ALIGN=TOP", 6, 9, 27 },      /* its top 3 below the text's top */
+        { " ALIGN=TEXTTOP", 6, 9, 27 },
+        { " ALIGN=MIDDLE", 14, 17, 27 }, /* centered where it was, with 3 above and below */
+        { " ALIGN=ABSMIDDLE", 14, 17, 27 },
+    };
+    Doc d;
+    Layout L;
+    Metrics m = M;
+    char html[160];
+    int k;
+    for (k = 0; k < (int)(sizeof want / sizeof want[0]); k++) {
+        const Run *img, *x;
+        const MLine *ln;
+        sprintf(html, "<P>x<IMG SRC=a WIDTH=10 HEIGHT=20 VSPACE=3%s>y", want[k].align);
+        CHECK(html_parse(&d, html, strlen(html)) == 0);
+        CHECK(layout_doc(&L, &d, &M, 300) == 0);
+        img = first_image(&L);
+        x = find(&L, &d, "x");
+        ln = img ? line_of(&L, img) : NULL;
+        CHECK(img && x && ln && line_of(&L, x) == ln);
+        if (img && ln && (img->font != want[k].font || ln->ascent != want[k].ascent || ln->height != want[k].height))
+            printf("vspace%s: image %d above the baseline, line %d above and %d tall\n", want[k].align, img->font, ln->ascent, ln->height);
+        CHECK(img && ln && img->font == want[k].font && ln->ascent == want[k].ascent && ln->height == want[k].height);
+        CHECK(img && img->size == 20 && img->width == 10);      /* VSPACE doesn't change the image itself */
+        layout_free(&L);
+        html_free(&d);
+    }
+    /* Rows of icons with VSPACE=1, the way a listing writes them, have 2 pixels between them.
+       The made-up font's pixel of leading adds one more. */
+    strcpy(html, "<IMG SRC=a WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> one<BR><IMG SRC=b WIDTH=16 HEIGHT=16 ALIGN=TOP VSPACE=1> two<BR>");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L, &d, &M, 300) == 0);
+    {
+        const Run *one = find(&L, &d, "one"), *two = find(&L, &d, "two");
+        const MLine *l1 = one ? line_of(&L, one) : NULL, *l2 = two ? line_of(&L, two) : NULL;
+        CHECK(l1 && l2 && l1->count == 2 && l2->count == 2);
+        if (l1 && l2) {
+            const Run *i1 = &L.runs[l1->first], *i2 = &L.runs[l2->first];
+            long top1 = l1->y + l1->ascent - i1->font, top2 = l2->y + l2->ascent - i2->font;
+            CHECK(i1->kind == RUN_IMAGE && i2->kind == RUN_IMAGE);
+            CHECK(top1 == l1->y + 1 && top2 - (top1 + 16) == 2 + 1);
+        }
+    }
+    layout_free(&L);
+    html_free(&d);
+    /* zoom scales it like HSPACE, and a VSPACE out of range counts as none */
+    m.zoom = 18;
+    strcpy(html, "<P>x<IMG SRC=a WIDTH=10 HEIGHT=20 VSPACE=3>y");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L, &d, &m, 300) == 0);
+    {
+        const Run *img = first_image(&L);
+        const MLine *ln = img ? line_of(&L, img) : NULL;
+        CHECK(img && ln && img->size == 40 && img->font == 46 && ln->ascent == 52);
+    }
+    layout_free(&L);
+    html_free(&d);
+    strcpy(html, "<P>x<IMG SRC=a WIDTH=10 HEIGHT=20 VSPACE=100>y");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L, &d, &M, 300) == 0);
+    {
+        const Run *img = first_image(&L);
+        const MLine *ln = img ? line_of(&L, img) : NULL;
+        CHECK(img && ln && img->font == 20 && ln->ascent == 20 && ln->height == 24);
     }
     layout_free(&L);
     html_free(&d);
@@ -698,57 +931,67 @@ static void test_html32(void)
     CHECK(html_parse(&d, h, strlen(h)) == 0);
     {
         const char *txt = NULL;
-        for (i = 0; i < d.nnodes; i++) if (d.nodes[i].tag == TAG_TEXT) { txt = d.text + d.nodes[i].text; break; }
+        for (i = 0; i < d.nnodes; i++) if (NODE(&d, i)->tag == TAG_TEXT) { txt = d.text + NODE(&d, i)->text; break; }
         CHECK(txt && !strncmp(txt, "&<>\"", 4) && (unsigned char)txt[4] == 0xCA && (unsigned char)txt[5] == 0xA9 &&
               (unsigned char)txt[6] == 0xA8 && (unsigned char)txt[7] == 0x8E && (unsigned char)txt[8] == 0xA7 &&
-              (unsigned char)txt[9] == 0xD8 && d.nodes[i].len == 11);
+              (unsigned char)txt[9] == 0xD8 && NODE(&d, i)->len == 11);
     }
     html_free(&d);
 }
 
 /* Write a 1-bit bitmap as a PBM, for looking at */
-static void save_pbm(const Bitmap1 *b, const char *path)
+static void save_pbm(const Image *b, const char *path)
 {
     FILE *f = fopen(path, "wb");
     short y;
     if (!f) return;
     fprintf(f, "P4\n%d %d\n", b->w, b->h);
-    for (y = 0; y < b->h; y++) fwrite(b->bits + (long)y * b->row_bytes, 1, (b->w + 7) / 8, f);
+    for (y = 0; y < b->h; y++) fwrite(*b->bits_h + (long)y * b->row_bytes, 1, (b->w + 7) / 8, f);
     fclose(f);
 }
 
-/* The streaming decoders (picture.h) fed a few bytes at a time, into Mill's canvas: what
+/* The streaming decoders (pixels.h) fed a few bytes at a time, into Mill's canvas: what
    Mill's format Plug-Ins do, piece by piece */
-typedef struct { short w, h, sw, sh; ImageCanvas *c; int photo; } TestPic;
-
-static int tp_size(void *ref, short w, short h, int photo)
-{
-    TestPic *t = ref;
-    int err;
-    t->photo = photo;
-    if (t->c) return canvas_source(t->c, w, h);
-    t->sw = w; t->sh = h;
-    if (t->w <= 0 || t->h <= 0) image_fit(w, h, t->w, t->h, &t->w, &t->h);
-    err = canvas_new(&t->c, t->w, t->h, w, h);
-    return err;
-}
-static void tp_drawn(void *ref, short *w, short *h) { TestPic *t = ref; *w = t->w; *h = t->h; }
-static void tp_rect(void *ref, short x, short y, short w, short h, const unsigned char *gray, const unsigned char *opaque)
-{
-    TestPic *t = ref;
-    if (t->c) canvas_rect(t->c, x, y, w, h, gray, opaque);
-}
+typedef struct { short w, h, sw, sh; ImageCanvas *c; int photo, starts, kind; } TestImage;
 
 static int piece = 7;   /* bytes fed at a time */
+static int want_rgb;    /* the sink asks for RGB, as Mill's color stage does, not grays */
 
-/* 0, -1 (not a picture, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
-static int image_decode(const unsigned char *d, long len, short w, short h, Bitmap1 *out,
+static int ti_start(void *ref, short w, short h, int photo, short *dw, short *dh, int *kind)
+{
+    TestImage *t = ref;
+    int err;
+    *kind = want_rgb ? PIX_RGB : PIX_GRAY;
+    t->starts++;
+    if (t->c) return -1;    /* once only */
+    t->photo = photo;
+    t->sw = w; t->sh = h;
+    if ((t->w <= 0 || t->h <= 0) && image_fit(w, h, t->w, t->h, &t->w, &t->h)) return -1;
+    err = canvas_new(&t->c, t->w, t->h, w, h);
+    *dw = t->w; *dh = t->h;
+    return err;
+}
+static int ti_scale(void *ref, short w, short h)
+{
+    TestImage *t = ref;
+    return t->c ? canvas_source(t->c, w, h) : -1;
+}
+static void ti_rows(void *ref, short x, short y, short w, short h, int kind, const unsigned char *px, const unsigned char *opaque)
+{
+    TestImage *t = ref;
+    t->kind |= 1 << kind;   /* which kinds came */
+    if (t->c) canvas_rect(t->c, x, y, w, h, (short)kind, px, opaque);
+}
+static int last_kinds;  /* the kinds image_decode's last image came in, a bit for each */
+
+/* 0, -1 (not an image, or stopped), or IMAGE_NO_MEMORY; w or h 0: its own size */
+static int image_decode(const unsigned char *d, long len, short w, short h, Image *out,
                         int (*progress)(void *, int), void *ref)
 {
-    TestPic t;
-    PicSink s;
+    TestImage t;
+    ImageSink s;
     void *dec;
-    void *(*begin)(const PicSink *);
+    void *(*begin)(const ImageSink *);
     int (*data)(void *, const unsigned char *, long);
     void (*end)(void *);
     long pos = 0;
@@ -756,7 +999,7 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Bitm
     memset(out, 0, sizeof *out);
     memset(&t, 0, sizeof t);
     t.w = w; t.h = h;
-    s.ref = &t; s.size = tp_size; s.drawn = tp_drawn; s.rect = tp_rect;
+    s.ref = &t; s.start = ti_start; s.scale = ti_scale; s.rows = ti_rows;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { begin = gif_begin; data = gif_data; end = gif_end; }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { begin = jpeg_begin; data = jpeg_data; end = jpeg_end; }
     else return -1;
@@ -769,6 +1012,8 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Bitm
     }
     if (r == 0) r = data(dec, d + pos, 0);
     end(dec);
+    last_kinds = t.kind;
+    if (t.starts > 1) r = -1;
     if (r == -3 || r == -1 || !t.c) { canvas_free(t.c); return r == -2 ? IMAGE_NO_MEMORY : -1; }
     if (r < 0 && r != -2) r = -1;
     if (r == -2 || r == IMAGE_NO_MEMORY) { canvas_free(t.c); return IMAGE_NO_MEMORY; }
@@ -778,15 +1023,22 @@ static int image_decode(const unsigned char *d, long len, short w, short h, Bitm
     return r;
 }
 
-/* A picture's own size, from its decoder */
-static int dims_size(void *ref, short w, short h, int photo) { short *d = ref; (void)photo; d[0] = w; d[1] = h; return 9; }
+/* An image's own size, from its decoder */
+static int dims_start(void *ref, short w, short h, int photo, short *dw, short *dh, int *kind)
+{
+    short *d = ref;
+    (void)photo;
+    d[0] = *dw = w; d[1] = *dh = h;
+    *kind = PIX_RGB;
+    return 9;
+}
 static int image_dims(const unsigned char *d, long len, short *w, short *h)
 {
     short got[2] = { 0, 0 };
-    PicSink s;
+    ImageSink s;
     void *dec;
     int r;
-    s.ref = got; s.size = dims_size; s.drawn = tp_drawn; s.rect = tp_rect;
+    s.ref = got; s.start = dims_start; s.scale = ti_scale; s.rows = ti_rows;
     if (len >= 4 && !memcmp(d, "GIF8", 4)) { dec = gif_begin(&s); r = gif_data(dec, d, len); gif_end(dec); }
     else if (len >= 2 && d[0] == 0xFF && d[1] == 0xD8) { dec = jpeg_begin(&s); r = jpeg_data(dec, d, len); jpeg_end(dec); }
     else return -1;
@@ -903,16 +1155,16 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
     long len, i, black = 0;
     unsigned char *src;
     short nw, nh;
-    Bitmap1 b;
+    Image b;
     snprintf(path, sizeof path, "tests/fixtures/%s", name);
     if (!(src = (unsigned char *)slurp(path, &len))) { printf("skip %s\n", name); return; }
     CHECK(image_dims(src, len, &nw, &nh) == 0 && nw == want_w && nh == want_h);
     reports = last_pct = 0; stop_at = 100;
     CHECK(image_decode(src, len, w, h, &b, count_progress, NULL) == 0);
     CHECK(reports > 0);
-    if (b.bits) {
+    if (b.bits_h) {
         CHECK(b.w == w && b.h == h && b.row_bytes % 2 == 0);
-        for (i = 0; i < (long)b.row_bytes * h; i++) { unsigned char v = b.bits[i]; while (v) { black += v & 1; v >>= 1; } }
+        for (i = 0; i < (long)b.row_bytes * h; i++) { unsigned char v = (*b.bits_h)[i]; while (v) { black += v & 1; v >>= 1; } }
         printf("%-14s %dx%d -> %dx%d, %ld%% black\n", name, nw, nh, w, h, black * 100 / ((long)w * h));
         CHECK(black > 0 && black < (long)w * h);
         snprintf(path, sizeof path, "/tmp/out-%s-%dx%d.pbm", name, w, h);
@@ -921,13 +1173,32 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
             /* the same however the data comes: a byte at a time, or all at once */
             int sizes[2] = { 1, 1 << 20 }, k;
             for (k = 0; k < 2; k++) {
-                Bitmap1 c;
+                Image c;
                 piece = sizes[k];
-                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits &&
-                      !memcmp(c.bits, b.bits, (long)b.row_bytes * h) && !c.mask == !b.mask);
+                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits_h &&
+                      !memcmp(*c.bits_h, *b.bits_h, (long)b.row_bytes * h) && !c.mask_h == !b.mask_h);
+                CHECK(last_kinds == 1 << PIX_GRAY);     /* grays, as the sink asked */
                 image_free(&c);
             }
             piece = 7;
+            /* RGB made into grays by the canvas: for a GIF, the same as the grays it looks
+               up itself; for a JPEG, its Y and the gray of its RGB differ only in rounding */
+            {
+                Image c;
+                long cb = 0;
+                want_rgb = 1;
+                CHECK(image_decode(src, len, w, h, &c, NULL, NULL) == 0 && c.bits_h && !c.mask_h == !b.mask_h);
+                CHECK(last_kinds == 1 << PIX_RGB || (src[0] != 'G' && last_kinds == 1 << PIX_GRAY));
+                if (c.bits_h && src[0] == 'G')
+                    CHECK(!memcmp(*c.bits_h, *b.bits_h, (long)b.row_bytes * h) &&
+                          (!b.mask_h || !memcmp(*c.mask_h, *b.mask_h, (long)b.row_bytes * h)));
+                else if (c.bits_h) {
+                    for (i = 0; i < (long)c.row_bytes * h; i++) { unsigned char v = (*c.bits_h)[i]; while (v) { cb += v & 1; v >>= 1; } }
+                    CHECK(labs(cb - black) * 50 <= black);
+                }
+                image_free(&c);
+                want_rgb = 0;
+            }
         }
         image_free(&b);
     }
@@ -935,7 +1206,7 @@ static void test_image(const char *name, short want_w, short want_h, short w, sh
     /* stopping partway gives nothing */
     if (len > 4096) {
         reports = last_pct = 0; stop_at = 10;
-        CHECK(image_decode(src, len, w, h, &b, count_progress, NULL) == -1 && !b.bits);
+        CHECK(image_decode(src, len, w, h, &b, count_progress, NULL) == -1 && !b.bits_h);
     }
     free(src);
 }
@@ -962,8 +1233,8 @@ static void test_forms(void)
     q = r1 = r2 = text = area = sel = go = -1;
     for (i = 0; i < F.n; i++) {
         Field *f = &F.fields[i];
-        if (f->type == FIELD_TEXT && f->name && !strcmp(f->name, "q")) text = i;
-        if (f->type == FIELD_RADIO && f->name && !strcmp(f->name, "r")) { if (r1 < 0) r1 = i; else r2 = i; }
+        if (f->type == FIELD_TEXT && forms_name(&d, f) && !strcmp(forms_name(&d, f), "q")) text = i;
+        if (f->type == FIELD_RADIO && forms_name(&d, f) && !strcmp(forms_name(&d, f), "r")) { if (r1 < 0) r1 = i; else r2 = i; }
         if (f->type == FIELD_TEXTAREA) area = i;
         if (f->type == FIELD_SELECT) sel = i;
         if (f->type == FIELD_SUBMIT) go = i;
@@ -974,7 +1245,7 @@ static void test_forms(void)
     CHECK(forms_find(&F, F.fields[3].node) == 3);
 
     /* radio buttons switch within their name only */
-    forms_click(&F, r2);
+    forms_click(&F, &d, r2);
     CHECK(!F.fields[r1].checked && F.fields[r2].checked && F.fields[4].checked);
     CHECK(forms_changed(&F, &d));
     forms_set_value(&F.fields[text], "M\x8Ell\xD5s & co\rnext");  /* Mac Roman, a curly quote, a CR */
@@ -996,7 +1267,7 @@ static void test_forms(void)
     F.fields[sel].selected[1] = 0;
     CHECK(forms_changed(&F, &d));
     forms_reset(&F, &d, F.fields[sel].form);
-    forms_click(&F, 5);   /* the checkbox */
+    forms_click(&F, &d, 5);   /* the checkbox */
     CHECK(forms_changed(&F, &d));
     forms_reset(&F, &d, F.fields[5].form);
     CHECK(!forms_changed(&F, &d));
@@ -1157,10 +1428,23 @@ static void test_cookies(void)
 static const char *map_at(const Doc *d, short x, short y)
 {
     long i, map, area;
-    for (i = 0; i < d->nnodes && d->nodes[i].tag != TAG_IMG; i++) {}
+    for (i = 0; i < d->nnodes && NODE(d, i)->tag != TAG_IMG; i++) {}
     if (i == d->nnodes || (map = imagemap_for(d, i)) < 0) return "(no map)";
     area = imagemap_hit(d, map, x, y);
-    return area < 0 ? "" : html_attr(d, &d->nodes[area], "href");
+    return area < 0 ? "" : html_attr(d, NODE(d, area), "href");
+}
+
+/* image_fit gives the size the page asks for, or its own, and never makes an image smaller */
+static void test_image_fit(void)
+{
+    short w = 0, h = 0;
+    CHECK(image_fit(640, 480, 0, 0, &w, &h) == 0 && w == 640 && h == 480);
+    CHECK(image_fit(640, 480, 320, 0, &w, &h) == 0 && w == 320 && h == 240);
+    CHECK(image_fit(640, 480, 0, 120, &w, &h) == 0 && w == 160 && h == 120);
+    CHECK(image_fit(2048, 2048, 0, 0, &w, &h) == 0 && w == 2048 && h == 2048);   /* no limit on the pixels in all */
+    CHECK(image_fit(2049, 100, 0, 0, &w, &h) == -1);                            /* too wide: refused, not shrunk */
+    CHECK(image_fit(100, 100, 100, 3000, &w, &h) == -1);                        /* the page asks for too tall */
+    CHECK(image_fit(4000, 3000, 400, 0, &w, &h) == 0 && w == 400 && h == 300);  /* a large file drawn small is fine */
 }
 
 static void test_imagemaps(void)
@@ -1198,8 +1482,8 @@ static void test_isindex(void)
     const char *html = "<TITLE>Search</TITLE><ISINDEX PROMPT=\"Find:\">";
     CHECK(html_parse(&d, html, strlen(html)) == 0);
     for (i = 0; i < d.nnodes; i++) {
-        if (d.nodes[i].tag == TAG_HR) hrs++;
-        if (d.nodes[i].tag == TAG_TEXT && d.nodes[i].len == 5 && !memcmp(d.text + d.nodes[i].text, "Find:", 5)) prompt = 1;
+        if (NODE(&d, i)->tag == TAG_HR) hrs++;
+        if (NODE(&d, i)->tag == TAG_TEXT && NODE(&d, i)->len == 5 && !memcmp(d.text + NODE(&d, i)->text, "Find:", 5)) prompt = 1;
     }
     CHECK(hrs == 2 && prompt);
     CHECK(forms_build(&F, &d) == 0 && F.n == 1);
@@ -1463,7 +1747,7 @@ static void test_urls(void)
     CHECK(url_host_in("256.1.1.1", "256.1.1.1"));  /* not an address: a name, and it matches as one */
 }
 
-/* The layout as a picture: text as bars, rules, borders, and image boxes */
+/* The layout as an image: text as bars, rules, borders, and image boxes */
 static void save_layout(const Layout *L, const char *name, long rows)
 {
     long w = L->width, i, k, y, x;
@@ -1663,7 +1947,7 @@ static void test_referer(void)
 }
 
 /* A GIF made here: 4 colors (white, black, gray, red), red transparent when transparent
-   is set, the picture's index at (x, y) from at(). Its LZW data is a clear code before
+   is set, the image's index at (x, y) from at(). Its LZW data is a clear code before
    every two pixels, so the codes stay 3 bits wide. */
 static long make_gif(unsigned char *g, short w, short h, int transparent, int (*at)(int x, int y))
 {
@@ -1716,42 +2000,42 @@ static void test_transparent(void)
 {
     unsigned char gif[8192];
     long len;
-    Bitmap1 b;
+    Image b;
     int x, y, ok;
     short scale;
     /* at its own size and twice it, each pixel's mask follows its source pixel */
     len = make_gif(gif, 8, 4, 1, checks);
     for (scale = 1; scale <= 2; scale++) {
-        CHECK(image_decode(gif, len, 8 * scale, 4 * scale, &b, NULL, NULL) == 0 && b.mask);
-        if (!b.mask) continue;
+        CHECK(image_decode(gif, len, 8 * scale, 4 * scale, &b, NULL, NULL) == 0 && b.mask_h);
+        if (!b.mask_h) continue;
         ok = 1;
         for (y = 0; y < b.h; y++)
             for (x = 0; x < b.w; x++) {
                 int covered = checks(x / scale, y / scale) != 3;
-                if (bit_at(b.mask, b.row_bytes, x, y) != covered || bit_at(b.bits, b.row_bytes, x, y) != covered) ok = 0;
+                if (bit_at(*b.mask_h, b.row_bytes, x, y) != covered || bit_at(*b.bits_h, b.row_bytes, x, y) != covered) ok = 0;
             }
         CHECK(ok);
         image_free(&b);
-        CHECK(!b.bits && !b.mask);
+        CHECK(!b.bits_h && !b.mask_h);
     }
     /* half size: each target pixel is its nearest source pixel, in the mask and the bits */
-    CHECK(image_decode(gif, len, 4, 2, &b, NULL, NULL) == 0 && b.mask);
-    if (b.mask) {
+    CHECK(image_decode(gif, len, 4, 2, &b, NULL, NULL) == 0 && b.mask_h);
+    if (b.mask_h) {
         ok = 1;
         for (y = 0; y < b.h; y++)
             for (x = 0; x < b.w; x++) {
                 int covered = checks(2 * x, 2 * y) != 3;
-                if (bit_at(b.mask, b.row_bytes, x, y) != covered || (!covered && bit_at(b.bits, b.row_bytes, x, y))) ok = 0;
+                if (bit_at(*b.mask_h, b.row_bytes, x, y) != covered || (!covered && bit_at(*b.bits_h, b.row_bytes, x, y))) ok = 0;
             }
         CHECK(ok);
     }
     image_free(&b);
     /* no transparent color, or one no pixel uses: no mask */
     len = make_gif(gif, 8, 4, 0, checks);
-    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits && !b.mask);
+    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits_h && !b.mask_h);
     image_free(&b);
     len = make_gif(gif, 8, 4, 1, all_black);
-    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits && !b.mask);
+    CHECK(image_decode(gif, len, 8, 4, &b, NULL, NULL) == 0 && b.bits_h && !b.mask_h);
     image_free(&b);
 }
 
@@ -1760,8 +2044,9 @@ static int doc_whole(const Doc *d)
 {
     long i;
     for (i = 0; i < d->nnodes; i++) {
-        const Node *n = &d->nodes[i];
-        if (n->parent >= d->nnodes || n->first >= d->nnodes || n->next >= d->nnodes || n->attrs >= d->attrs_len) return 0;
+        const Node *n = NODE(d, i);
+        if (n->parent >= d->nnodes || n->first >= d->nnodes || n->next >= d->nnodes ||
+            (n->attrs >= 0 && (n->attrs >> ATTR_SHIFT) >= d->attr_chunks)) return 0;
         if (n->tag == TAG_TEXT && (n->text < 0 || n->len < 0 || n->text + n->len > d->text_len)) return 0;
     }
     return 1;
@@ -1797,7 +2082,7 @@ static void test_out_of_memory(void)
     Doc d;
     Layout L;
     Forms F;
-    Bitmap1 b;
+    Image b;
     if (!src) { printf("skip out of memory\n"); return; }
     allocs = 0;
     CHECK(html_parse(&d, src, len) == 0 && layout_doc(&L, &d, &M, 496) == 0);
@@ -1835,15 +2120,15 @@ static void test_out_of_memory(void)
     }
     CHECK(forms_ok);
 
-    /* pictures: nothing made, and IMAGE_NO_MEMORY rather than bad data */
+    /* images: nothing made, and IMAGE_NO_MEMORY rather than bad data */
     gif_len = make_gif(gif, 8, 4, 1, checks);
     allocs = 0;
-    CHECK(image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) == 0 && b.mask);
+    CHECK(image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) == 0 && b.mask_h);
     image_free(&b);
     total = allocs;
     for (k = 0; k < total; k++) {
         allocs = 0; fail_at = k; fail_rest = 1;
-        if (image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) != IMAGE_NO_MEMORY || b.bits || b.mask) image_ok = 0;
+        if (image_decode(gif, gif_len, 16, 8, &b, NULL, NULL) != IMAGE_NO_MEMORY || b.bits_h || b.mask_h) image_ok = 0;
         fail_at = -1;
         image_free(&b);
     }
@@ -1874,8 +2159,8 @@ static void test_form_state(void)
     forms_set_value(&F.fields[1], "secret");
     forms_set_value(&F.fields[9], "Disk:Folder:file");
     forms_set_value(&F.fields[10], "can't");
-    forms_click(&F, 3);
-    forms_click(&F, 5);
+    forms_click(&F, &d, 3);
+    forms_click(&F, &d, 5);
     F.fields[6].selected[0] = 0; F.fields[6].selected[2] = 1;
     F.fields[7].selected[0] = 1;
     forms_set_value(&F.fields[8], "new\rtext");
@@ -2215,6 +2500,7 @@ static void test_resume(void)
 int main(void)
 {
     test_nearest_size();
+    test_image_fit();
     test_mill_sizes();
     test_format();
     test_macenc();
@@ -2224,6 +2510,8 @@ int main(void)
     test_disabled();
     test_utf8();
     test_parse();
+    test_parse_room();
+    test_parse_chunks();
     test_layout();
     test_faces();
     test_zoom();
@@ -2233,6 +2521,7 @@ int main(void)
     test_lists();
     test_progress();
     test_floats();
+    test_vspace();
     test_bgcolor();
     test_filetypes();
     test_imagemaps();
