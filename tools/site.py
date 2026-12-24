@@ -7,9 +7,10 @@ how to make one (SYSTEM_DISK). The disks carry their part numbers (tools/disk.py
 Program Disk; SYSTEM_PARTS for the System Disk's two editions).
 Only the newest few releases are listed (SHOWN).
 python3 tools/site.py site <site dir>     writes <site dir>/index.html, changes.html, latest.txt, and icon.gif
-python3 tools/site.py dev <site dir>      writes <site dir>/dev/index.html, the pre-release page, from
-                                          the dev build's files in <site dir>/dev/download (not linked
-                                          from the main page)
+python3 tools/site.py prerelease <site dir>
+                                          writes <site dir>/prerelease/index.html, the pre-release page,
+                                          from the pre-release's files in <site dir>/prerelease/download
+                                          (not linked from the main page)
 python3 tools/site.py notes VERSION       prints a version's change log entries as text'''
 
 import html, os, re, shutil, sys
@@ -99,13 +100,13 @@ def site(out):
     shutil.copy(os.path.join(here, '..', 'src', 'changes.html'), os.path.join(out, 'changes.html'))
 
 
-def dev(out):
-    '''The pre-release page: the dev build's files, VERSION-dev-COMMIT, newest only'''
-    download = os.path.join(out, 'dev', 'download')
+def prerelease(out):
+    '''The pre-release page: the pre-release's files, VERSION-pre'''
+    download = os.path.join(out, 'prerelease', 'download')
     files = sorted(os.listdir(download)) if os.path.isdir(download) else []
     what = {}
     for f in files:
-        m = re.match(r'(?:Install-)?Mill-([0-9.]+-dev-[0-9a-f]+)\.(hqx|bin|image|image\.bin)$', f)
+        m = re.match(r'(?:Install-)?Mill-([0-9.]+-pre)\.(hqx|bin|image|image\.bin)$', f)
         if m:
             what.setdefault(m.group(1), []).append(f)
     p = ['<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 3.2 Final//EN">',
@@ -119,7 +120,7 @@ def dev(out):
             f, f, kinds.get(f, f), (os.path.getsize(os.path.join(download, f)) + 1023) // 1024)
             for pat, _ in KINDS for f in [pat % v] if f in what[v]) + '</UL>')
     p.append('</BODY></HTML>')
-    open(os.path.join(out, 'dev', 'index.html'), 'w', encoding='latin-1', errors='xmlcharrefreplace').write('\n'.join(p) + '\n')
+    open(os.path.join(out, 'prerelease', 'index.html'), 'w', encoding='latin-1', errors='xmlcharrefreplace').write('\n'.join(p) + '\n')
 
 
 def latest(out, v):
@@ -136,7 +137,7 @@ if __name__ == '__main__':
         print('\n'.join('- ' + c for c in changes(sys.argv[2])))
     elif sys.argv[1:2] == ['site']:
         site(sys.argv[2])
-    elif sys.argv[1:2] == ['dev']:
-        dev(sys.argv[2])
+    elif sys.argv[1:2] == ['prerelease']:
+        prerelease(sys.argv[2])
     else:
         sys.exit(__doc__)

@@ -1,21 +1,21 @@
-# Every push to dev: the host tests and a build, published as the "dev" pre-release on
-# GitHub. Each build replaces the last one. Its files are named for the version in
-# src/version.h, "-dev-", and the commit, such as Mill-1.7.2-dev-46a0304.hqx, and the
-# Mac shows the same version. Then the site is rebuilt: the main page from main, as a release
-# makes it, and the pre-release page (mill.1in1e6.com/dev/) from this build.
-name: Dev build
+# Every push to prerelease, which takes only dev, by pull request: the host tests and a
+# build, published as the "prerelease" pre-release on GitHub. Each one replaces the last.
+# Its version is src/version.h's with "-pre" on the end, such as 3.0.0-pre, in its file
+# names and on the Mac. Then the site is rebuilt: the main page from main, as a release
+# makes it, and the pre-release page (mill.1in1e6.com/prerelease/) from this build.
+name: Pre-release
 
 on:
   push:
-    branches: [dev]
+    branches: [prerelease]
 
 # Only the newest build matters
 concurrency:
-  group: dev
+  group: prerelease
   cancel-in-progress: true
 
 jobs:
-  dev:
+  prerelease:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Version
         run: |
-          v=$(sed -n 's/^#define MILL_VERSION "\(.*\)"/\1/p' src/version.h)-dev-$(git rev-parse --short=7 HEAD)
+          v=$(sed -n 's/^#define MILL_VERSION "\(.*\)"/\1/p' src/version.h)-pre
           sed -i "s/^#define MILL_VERSION \".*\"/#define MILL_VERSION \"$v\"/" src/version.h
           sed -i 's/MILL_VERS_MINOR, release,/MILL_VERS_MINOR, development,/' src/mill.r
           echo "VERSION=$v" >> "$GITHUB_ENV"
@@ -43,12 +43,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete dev --cleanup-tag --yes || true
-          gh release create dev dist/* --prerelease --target "$GITHUB_SHA" --title "Mill $VERSION" \
-            --notes "A build of the dev branch, not a release. It is replaced by every change to dev."
+          gh release delete prerelease --cleanup-tag --yes || true
+          gh release create prerelease dist/* --prerelease --target "$GITHUB_SHA" --title "Mill $VERSION" \
+            --notes "These have not been tested. Install with caution."
 
   site:
-    needs: dev
+    needs: prerelease
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -76,9 +76,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p site/dev/download
-          gh release download dev --dir site/dev/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
-          python3 tools/site.py dev site
+          mkdir -p site/prerelease/download
+          gh release download prerelease --dir site/prerelease/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
+          python3 tools/site.py prerelease site
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
           path: site

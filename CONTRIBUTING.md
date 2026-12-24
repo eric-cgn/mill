@@ -34,6 +34,8 @@ which a black-and-white Mac never loads.
 
 - Branch from `dev` and open a pull request into `dev`. The checks build Mill and run
   `tests/run.sh`; they must pass.
+- `dev` goes into `prerelease` by pull request to make a pre-release, which is published on
+  GitHub and at mill.1in1e6.com/prerelease/.
 - `dev` goes into `main` only by pull request, and that makes a release.
 - A user-visible change adds a line to `src/changes.html`: short and plain, like the lines
   already there. Changing that file changes the layout checksums in
