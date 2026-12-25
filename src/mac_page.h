@@ -33,7 +33,7 @@ enum { IMAGE_WAITING, IMAGE_SHOWN, IMAGE_FAILED };
 enum { SCROLL_WINDOW, SCROLL_AUTO, SCROLL_YES, SCROLL_NO };
 
 /* Page.targets: a link, AREA, or form has a TARGET (or BASE does); it's a FRAMESET; it has an IFRAME */
-enum { TARGET_LINKS = 1, TARGET_FRAMESET = 2, TARGET_IFRAME = 4, TARGET_AREAS = 8 };   /* (8: a text area, for mac_areas.c) */
+enum { TARGET_LINKS = 1, TARGET_FRAMESET = 2, TARGET_IFRAME = 4 };
 
 struct Frame;
 

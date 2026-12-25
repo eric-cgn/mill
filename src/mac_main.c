@@ -983,7 +983,6 @@ static Boolean images_collect(void)
         if (n->tag != TAG_IMG) {
             /* a FRAMESET or an IFRAME, or a link or form that names a frame, needs the frames' code */
             if (n->tag == TAG_IFRAME) pg->targets |= TARGET_IFRAME;
-            else if (n->tag == TAG_TEXTAREA) pg->targets |= TARGET_AREAS;
             else if (n->tag == TAG_FRAMESET) pg->targets |= TARGET_FRAMESET;
             else if ((n->tag == TAG_A || n->tag == TAG_AREA || n->tag == TAG_FORM || n->tag == TAG_BASE) && html_attr(&pg->doc, n, "target"))
                 pg->targets |= TARGET_LINKS;
@@ -4139,7 +4138,7 @@ static Boolean save_url(const char *url, const char *from, Boolean browse);
 static void arm_refresh(long secs, Boolean back);
 static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Boolean resume, Boolean browse);
 
-/* A segment's code (frames', or text areas'), moved high before it's first called, so it doesn't split the free memory
+/* A segment's code (the frames'), moved high before it's first called, so it doesn't split the free memory
    below it. The jump table then finds it loaded and locks it there (as plugin_load does for a
    built-in). */
 static void seg_high(const unsigned char *name, short in_use)
@@ -4333,7 +4332,6 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     if (record) remember(shown_url, referrer);
     set_title(pg->doc.title[0] ? pg->doc.title : shown_url);
     if (!images_collect()) out_of_memory();
-    if (pg->targets & TARGET_AREAS) seg_high(SEGMENT_mac_areas, areas_in_use);
     pg->scroll_x = 0;
     if ((pg->targets & (TARGET_FRAMESET | TARGET_IFRAME)) && !source) {
         /* a FRAMESET becomes its frames, and its own document goes; an IFRAME is a frame in the page */
