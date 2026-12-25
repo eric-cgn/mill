@@ -225,13 +225,16 @@ static void draw_page(short only);
 
 static void status_box(Rect *r)
 {
-    short w;
+    short w, room;
     const Rect *v = br->root.kids ? &frames_status_page()->view_r : &br->top.view_r;    /* the bottom left page's */
     TextFont(kFontIDGeneva);
     TextSize(9);
     TextFace(0);
     w = TextWidth(br->status_text, 0, strlen(br->status_text)) + 9;
-    if (w > v->right - v->left) w = v->right - v->left;
+    /* with frames it starts in the bottom left frame but may run across the frames beside it,
+       as far as the window's own scroll bar column, so a narrow frame doesn't cut it off */
+    room = br->root.kids ? br->root.r.right - SCROLL + 1 - v->left : v->right - v->left;
+    if (w > room) w = room;
     SetRect(r, v->left, v->bottom - 13, v->left + w, v->bottom);
 }
 
@@ -280,6 +283,7 @@ static void hide_status(void)
     GetPort(&old);
     SetPort(br->win);
     draw_page_area(&br->status_r);
+    if (br->root.kids) frames_draw_chrome(&br->root);
     SetPort(old);
 }
 
@@ -301,6 +305,7 @@ void set_status(const char *msg)
         /* the part a longer message covered */
         was.left = br->status_r.right;
         draw_page_area(&was);
+        if (br->root.kids) frames_draw_chrome(&br->root);
     }
     draw_status();
     SetPort(old);

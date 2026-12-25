@@ -155,6 +155,7 @@ Page *frames_page_at(Point p, ControlHandle *c, short *part);
 Page *frames_status_page(void);
 void frames_draw(Frame *f);
 void frames_redraw_page(void);
+void frames_draw_chrome(Frame *f);
 void frames_activate(Boolean on);
 void frames_set_bar(ControlHandle c, short max, short value);
 Boolean frames_clip(const Page *p, RgnHandle *save);

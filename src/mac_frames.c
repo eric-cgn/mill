@@ -246,6 +246,17 @@ void frames_draw(Frame *f)
     pg = was;
 }
 
+/* The borders and scroll bars of a frame and the frames in it, drawn again without their
+   pages, for after the status message has covered some of them */
+void frames_draw_chrome(Frame *f)
+{
+    short i;
+    if (f->kids) {
+        frames_draw_borders(f);
+        for (i = 0; i < f->nkids; i++) frames_draw_chrome(&f->kids[i]);
+    } else if (f->page) bars_draw(f->page);
+}
+
 /* redraw_page, for a frame's page: just its frame */
 void frames_redraw_page(void)
 {
