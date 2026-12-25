@@ -65,12 +65,14 @@ static void move_bar(ControlHandle c, short left, short top, short right, short 
 
 /* Where a frame's page's view and its scroll bars are in its frame. A scroll bar's outer edges
    lie on the lines around the frame (a border's, the toolbar's, or the window's own, off the
-   screen), as a Mac window's do. The page at the grow box leaves its corner to it. */
+   screen), as a Mac window's do. The page at the grow box leaves its corner to it: without a
+   vertical scroll bar, it leaves that bar's column empty, as the window's own page does, so
+   its width is the same with the bar or without. */
 static void page_geometry(void)
 {
     Rect o = pg->frame->r, v = o;
     Boolean corner = in_corner(pg);
-    if (pg->vbar) v.right -= SCROLL - 1;
+    if (pg->vbar || corner) v.right -= SCROLL - 1;
     if (pg->hbar) v.bottom -= SCROLL - 1;
     if (v.right < v.left) v.right = v.left;
     if (v.bottom < v.top) v.bottom = v.top;
