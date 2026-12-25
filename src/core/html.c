@@ -525,10 +525,8 @@ __attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src
            skipped too, unless the end tag is missing, and then just the tag is. */
         if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA ||
                          tag == TAG_IFRAME || tag == TAG_NOFRAMES)) {
-            char end_with[12] = "</";
-            long end;
-            strcpy(end_with + 2, TAG_NAMES[tag]);
-            end = find_ci(src, i, len, end_with);
+            long end = find_ci(src, i, len, tag == TAG_SCRIPT ? "</SCRIPT" : tag == TAG_STYLE ? "</STYLE" : tag == TAG_TITLE ? "</TITLE" :
+                               tag == TAG_TEXTAREA ? "</TEXTAREA" : tag == TAG_IFRAME ? "</IFRAME" : "</NOFRAMES");
             if (end == len && tag >= TAG_NOFRAMES) { end_tag(&p, tag); continue; }
             if (tag == TAG_TITLE) set_title(doc, src + i, end - i);
             if (tag == TAG_TEXTAREA) {

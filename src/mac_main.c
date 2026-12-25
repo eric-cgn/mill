@@ -24,6 +24,7 @@
 #include "mac_login.h"
 #include "mac_net.h"
 #include "mac_page.h"
+#include "segments.h"
 #include "mac_memreport.h"
 #include "mac_plugin.h"
 #include "mac_save.h"
@@ -156,12 +157,24 @@ static RgnHandle clip_to(const Rect *r)
     return save;
 }
 
+/* An IFRAME's page (p) draws its scroll bars only where its frame shows in the page it's in:
+   true if the clip was cut to that, with the clip to put back in *save */
+static Boolean clip_iframe(const Page *p, RgnHandle *save)
+{
+    Rect cut;
+    if (!p->frame->holder) return false;
+    SectRect(&p->frame->r, &p->frame->holder->shown_r, &cut);
+    *save = keep_clip();
+    ClipRect(&cut);
+    return true;
+}
+
 /* The page at the bottom left of the window, where the status message goes */
 static Page *status_page(void)
 {
     Frame *f = &br->root;
     while (f->kids) f = f->cols ? &f->kids[0] : &f->kids[f->nkids - 1];
-    return f->page;
+    return f->page ? f->page : &br->top;
 }
 
 /* Each page of a window's frames, and of their IFRAMEs, outer ones first: fn is called with
@@ -1756,17 +1769,13 @@ static long max_scroll(void)
    its frame shows in its page. */
 static void set_bar(ControlHandle c, short max, short value)
 {
-    RgnHandle save = NULL;
+    RgnHandle save;
+    Boolean cut;
     if (!c) return;
-    if (pg->frame->holder) {
-        Rect cut;
-        SectRect(&pg->frame->r, &pg->frame->holder->shown_r, &cut);
-        save = keep_clip();
-        ClipRect(&cut);
-    }
+    cut = clip_iframe(pg, &save);
     if (max >= 0) SetControlMaximum(c, max);
     SetControlValue(c, value);
-    if (save) unclip(save);
+    if (cut) unclip(save);
 }
 
 static void update_scroll(void)
@@ -1919,16 +1928,11 @@ static void draw_grow(void)
 /* A page's own scroll bars (pg is p). An IFRAME's are drawn only where it shows in its page. */
 void page_bars_draw(Page *p)
 {
-    RgnHandle save = NULL;
-    if (p->frame->holder) {
-        Rect cut;
-        SectRect(&p->frame->r, &p->frame->holder->shown_r, &cut);
-        save = keep_clip();
-        ClipRect(&cut);
-    }
+    RgnHandle save;
+    Boolean cut = clip_iframe(p, &save);
     if (p->vscroll) Draw1Control(p->vscroll);
     if (p->hscroll) Draw1Control(p->hscroll);
-    if (save) unclip(save);
+    if (cut) unclip(save);
 }
 
 /* A frame and everything in it: its page and scroll bars, or its rows or columns and the
@@ -2028,13 +2032,14 @@ static Boolean activating;
 static void hilite_page(void)
 {
     long i;
-    RgnHandle save = keep_clip();
-    Rect cut = pg->frame->r;
-    if (pg->frame->holder) { SectRect(&cut, &pg->frame->holder->shown_r, &cut); ClipRect(&cut); }
+    RgnHandle save;
+    Boolean cut = clip_iframe(pg, &save);
     if (pg->vscroll) HiliteControl(pg->vscroll, activating ? 0 : 255);
     if (pg->hscroll) HiliteControl(pg->hscroll, activating ? 0 : 255);
-    ClipRect(&pg->shown_r);
-    for (i = 0; pg->area_bars && i < pg->forms.n; i++) if (pg->area_bars[i]) HiliteControl(pg->area_bars[i], activating ? 0 : 255);
+    if (cut) unclip(save);
+    if (!pg->area_bars) return;
+    save = clip_to(&pg->shown_r);
+    for (i = 0; i < pg->forms.n; i++) if (pg->area_bars[i]) HiliteControl(pg->area_bars[i], activating ? 0 : 255);
     unclip(save);
 }
 
@@ -2580,22 +2585,17 @@ static Boolean leaves_page(Point p, const EventRecord *ev);
    gray is held */
 static void track_scroll(ControlHandle c, short part, Point p)
 {
-    RgnHandle save = NULL;
-    if (pg->frame->holder) {    /* an IFRAME's: only where it shows */
-        Rect cut;
-        SectRect(&pg->frame->r, &pg->frame->holder->shown_r, &cut);
-        save = keep_clip();
-        ClipRect(&cut);
-    }
+    RgnHandle save;
+    Boolean cut = clip_iframe(pg, &save);
     if (part == inThumb) {
         TrackControl(c, p, NULL);
-        if (save) { unclip(save); save = NULL; }
+        if (cut) { unclip(save); cut = false; }
         if (c == pg->hscroll) scroll_x_to(GetControlValue(c));
         else scroll_to((long)GetControlValue(c) * pg->scroll_scale);
     } else {
         TrackControl(c, p, (ControlActionUPP)scroll_action);
     }
-    if (save) unclip(save);
+    if (cut) unclip(save);
 }
 
 /* The page whose frame holds p, or an IFRAME's in it; NULL for a border or the toolbar. A
@@ -4346,6 +4346,15 @@ static Boolean save_url(const char *url, const char *from, Boolean browse);
 static void arm_refresh(long secs, Boolean back);
 static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Boolean resume, Boolean browse);
 
+/* The frames' code, moved high before it's first called, so it doesn't split the free memory
+   below it. The jump table then finds it loaded and locks it there (as plugin_load does for a
+   built-in). */
+static void frames_high(void)
+{
+    Handle h;
+    if (!frames_in_use && (h = GetNamedResource('CODE', SEGMENT_mac_frames)) != NULL) MoveHHi(h);
+}
+
 /* Whether the last load showed a page without an error: all of a 2xx reply */
 static Boolean page_whole;
 
@@ -4534,6 +4543,7 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     pg->scroll_x = 0;
     if ((pg->targets & (TARGET_FRAMESET | TARGET_IFRAME)) && !source) {
         /* a FRAMESET becomes its frames, and its own document goes; an IFRAME is a frame in the page */
+        frames_high();
         if ((pg->targets & TARGET_FRAMESET) && (framed = frames_build())) {
             redraw_page();
             set_status("");

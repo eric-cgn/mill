@@ -15,6 +15,7 @@
 #define BORDER 4        /* a frame border's width, unless the FRAMESET says: a line each side, gray between */
 #define FRAME_MIN 16    /* how small dragging a border can make a frame */
 #define ITEMS 48        /* the most frames a FRAMESET page has */
+#define DEPTH 3         /* how deep frames go in frames, for the stack: a page that names itself as a frame stops there */
 
 short frames_in_use;
 
@@ -97,6 +98,17 @@ static int make_kids(Frame *f, const Doc *d, const FrameItem *items, int at, int
     return next;
 }
 
+/* How many frames f is in */
+static short depth_of(const Frame *f)
+{
+    short n = 0;
+    while (f) {
+        n++;
+        f = f->parent ? f->parent : f->holder ? f->holder->frame : NULL;
+    }
+    return n;
+}
+
 /* The largest page in f, which the keys scroll first */
 static Page *largest(Frame *f, long *area)
 {
@@ -134,7 +146,7 @@ Boolean frames_build(void)
     int n;
     Boolean chosen;
     frames_in_use = 1;
-    if ((fs = frameset_of(&pg->doc)) < 0) return false;
+    if (depth_of(f) > DEPTH || (fs = frameset_of(&pg->doc)) < 0) return false;
     if (!(items = malloc(ITEMS * sizeof(FrameItem)))) return false;
     n = frameset_items(&pg->doc, fs, items, ITEMS);
     chosen = within(f, br->cur);
@@ -417,6 +429,7 @@ void frames_find_iframes(void)
     long i, n = 0;
     short k = 0;
     frames_in_use = 1;
+    if (depth_of(pg->frame) > DEPTH) return;
     for (i = 0; i < pg->doc.nnodes; i++) if (NODE(&pg->doc, i)->tag == TAG_IFRAME) n++;
     if (!n || n > 100 || !(pg->iframes = calloc(n, sizeof(Frame)))) return;
     for (i = 0; i < pg->doc.nnodes && k < n; i++) {

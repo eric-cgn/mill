@@ -14,7 +14,7 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/segments.h
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/segments.py ${CMAKE_CURRENT_SOURCE_DIR}/mill.segmap ${CMAKE_CURRENT_BINARY_DIR}/segments.h
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/segments.py ${CMAKE_CURRENT_SOURCE_DIR}/mill.segmap)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
-set_source_files_properties(src/mac_plugin.c PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/segments.h)
+set_source_files_properties(src/mac_plugin.c src/mac_main.c PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/segments.h)
 add_application(Mill
     src/mac_start.c src/mac_main.c src/mac_net.c src/mac_local.c src/mac_save.c src/mac_sys.c src/mac_login.c
     src/mac_init.c src/mac_memreport.c src/mac_upload.c src/mac_events.c src/mac_color.c src/mac_frames.c src/mac_screen.c src/mac_pages.c src/mac_plugin.c src/plug_http.c src/plug_https.c src/plug_file.c
