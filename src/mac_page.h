@@ -88,7 +88,7 @@ typedef struct Frame {
     short border;               /* the width of the borders between its kids */
     Boolean noresize;           /* NORESIZE: its borders can't be dragged */
     Boolean no_border;          /* FRAMEBORDER=0 */
-    char *name;                 /* NAME, for TARGET, or NULL */
+    char *name;                 /* NAME, for TARGET, or NULL; a window's root frame's is the window's own */
     char *src;                  /* SRC, as the FRAMESET gave it, resolved; Back comes back to it */
 } Frame;
 
@@ -117,6 +117,7 @@ typedef struct Browser {
     Rect focus_clip;            /* and where */
 } Browser;
 
+extern Browser *browsers;  /* every window, front or not */
 extern Browser *br;     /* the window being worked on */
 extern Page *pg;        /* the page being worked on, in br */
 extern Boolean stopped; /* loading was stopped */

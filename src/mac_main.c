@@ -52,7 +52,7 @@ enum { BM_ADD = 1, BM_FIRST = 3, BM_EDIT = BM_FIRST + BOOKMARKS + 1 };  /* the s
 enum { UNSENT_STAY = 1, UNSENT_LEAVE };
 
 
-static Browser *browsers;       /* every window, front or not */
+Browser *browsers;              /* every window, front or not */
 Browser *br;                    /* the one being worked on */
 Page *pg;                       /* its page being worked on: the chosen frame's, or one being drawn or loaded */
 static Boolean quitting = false;
@@ -6188,6 +6188,7 @@ static void close_browser(Browser *x)
     plugin_drop(x->top.held);
     for (i = 0; i < x->hist_len; i++) free(x->history[i]);
     free(x->hist_where);
+    free(x->root.name);     /* the name a TARGET gave it */
     TEDispose(x->url_te);
     TEDispose(x->field_te);
     DisposeWindow(x->win);  /* and its scroll bars */

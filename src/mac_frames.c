@@ -893,12 +893,11 @@ static long link_node(const Doc *d, const Run *r)
 
 /* Where a link (run r) or a form or an AREA (node) on the page being worked on loads, by its
    TARGET or else the page's BASE TARGET: the page of the frame it names (pg for its own),
-   or NULL for a new window, for _blank or a name no frame has */
-static Page *target(const Run *r, long node)
+   or NULL for _blank or a name no frame in this window has, which is left in name */
+static Page *target(const Run *r, long node, char *name)
 {
     const Doc *d = &pg->doc;
     const char *t = NULL;
-    char name[64];
     Frame *f = pg->frame, *to;
     long i;
     if (r) node = link_node(d, r);
@@ -906,7 +905,7 @@ static Page *target(const Run *r, long node)
     for (i = 0; !t && i < d->nnodes; i++)
         if (NODE(d, i)->tag == TAG_BASE) t = html_attr(d, NODE(d, i), "target");
     if (!t || !*t) return pg;
-    snprintf(name, sizeof name, "%s", t);
+    snprintf(name, 64, "%s", t);
     if (!strcmp(name, "_self")) return pg;
     if (!strcmp(name, "_top")) return &br->top;
     if (!strcmp(name, "_blank")) return NULL;
@@ -918,16 +917,37 @@ static Page *target(const Run *r, long node)
     return NULL;
 }
 
+/* A window other than this one that took the name, or that has a frame of that name: it's
+   worked on from here, in front, and the page to load into is returned. NULL if there's none. */
+static Page *elsewhere(const char *name)
+{
+    Browser *x;
+    Frame *f;
+    for (x = browsers; x; x = x->next) {
+        if (x == br || !(f = named(&x->root, name))) continue;
+        br = x;
+        SelectWindow(x->win);
+        SetPort(x->win);
+        return page_of(f);
+    }
+    return NULL;
+}
+
 /* Open url from a link (run r), or a form or AREA (node), on the page being worked on, in the
-   frame its TARGET names: a GET, or with content_type, a form's (a POST if there's a body) */
+   frame its TARGET names: a GET, or with content_type, a form's (a POST if there's a body).
+   A name no frame has is a window's: the one that took it, or else a new one that takes it,
+   as its root frame's name, so the next link with that TARGET loads there too. */
 void frames_go(const char *url, const Run *r, long node, const char *content_type, struct Body *body)
 {
-    char from[300];
+    char from[300], name[64];
     Page *to;
     frames_in_use = 1;
     strcpy(from, pg->page_url);
-    if (!(to = target(r, node))) { if (!new_window()) return; }
-    else pg = to;
+    if ((to = target(r, node, name)) || (strcmp(name, "_blank") && (to = elsewhere(name)))) pg = to;
+    else {
+        if (!new_window()) return;
+        if (strcmp(name, "_blank")) br->root.name = copy_of(name);
+    }
     if (content_type) load(url, true, from, content_type[0] ? content_type : NULL, body);
     else go(url, true, from);
     pg = br->cur;
