@@ -25,31 +25,47 @@ static int count_sizes(const char *spec)
     return n > FRAMESET_MAX ? FRAMESET_MAX : n;
 }
 
-static const char *split_of(const Doc *d, const Node *n, char *cols)
+static void item(FrameItem *it, long node, short parent, char cols)
 {
-    const char *rows = html_attr(d, n, "rows"), *c = html_attr(d, n, "cols");
-    *cols = !rows && c;
-    return rows ? rows : c;
+    it->node = node;
+    it->parent = parent;
+    it->nkids = 0;
+    it->cols = cols;
+    it->grid = 0;
 }
 
 static int items(const Doc *d, long node, short parent, FrameItem *out, int at, int max)
 {
     const Node *n = NODE_AT(d, node);
     long k;
-    int me = at, room;
+    int me = at, rows, cols, room, row = -1;
     if (at >= max) return at;
-    out[me].node = node;
-    out[me].parent = parent;
-    out[me].nkids = 0;
-    out[me].cols = 0;
+    item(&out[me], node, parent, 0);
     at++;
     if (n->tag != TAG_FRAMESET) return at;
-    room = count_sizes(split_of(d, n, &out[me].cols));
-    for (k = n->first; k >= 0 && out[me].nkids < room && at < max; k = NODE_AT(d, k)->next) {
+    rows = count_sizes(html_attr(d, n, "rows"));
+    cols = count_sizes(html_attr(d, n, "cols"));
+    out[me].grid = rows > 1 && cols > 1;
+    out[me].cols = rows == 1 && cols > 1;
+    room = out[me].cols ? cols : rows;
+    for (k = n->first; k >= 0 && at < max; k = NODE_AT(d, k)->next) {
         short t = NODE_AT(d, k)->tag;
         if (t != TAG_FRAMESET && t != TAG_FRAME) continue;
-        out[me].nkids++;
-        at = items(d, k, (short)me, out, at, max);
+        if (out[me].grid) {
+            /* a grid: a new row once the last one is full */
+            if (row < 0 || out[row].nkids == cols) {
+                if (out[me].nkids == rows || at + 1 >= max) break;
+                row = at++;
+                item(&out[row], node, (short)me, 1);
+                out[me].nkids++;
+            }
+            out[row].nkids++;
+            at = items(d, k, (short)row, out, at, max);
+        } else {
+            if (out[me].nkids == room) break;
+            out[me].nkids++;
+            at = items(d, k, (short)me, out, at, max);
+        }
     }
     return at;
 }

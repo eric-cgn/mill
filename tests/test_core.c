@@ -1543,6 +1543,56 @@ static void check_sizes(const char *spec, long total, const char *want)
     if (strcmp(got, want)) { printf("FAIL frameset_sizes(\"%s\", %ld): %s, not %s\n", spec ? spec : "(null)", total, got, want); failures++; }
 }
 
+/* The items of the page's FRAMESET, as "kind parent nkids" each, with a FRAME's NAME for its kind
+   and G, R, or C for a FRAMESET that's a grid, divides into rows, or into columns */
+static void check_items(const char *html, int max, const char *want)
+{
+    Doc d;
+    FrameItem it[40];
+    char got[400];
+    int n, i, o = 0;
+    if (html_parse(&d, html, strlen(html))) { printf("FAIL parse %s\n", html); failures++; return; }
+    n = frameset_items(&d, frameset_of(&d), it, max);
+    for (i = 0; i < n; i++) {
+        const Node *nd = NODE(&d, it[i].node);
+        const char *name = nd->tag == TAG_FRAME ? html_attr(&d, nd, "name") : it[i].grid ? "G" : it[i].cols ? "C" : "R";
+        o += sprintf(got + o, "%s%s %d %d", i ? ", " : "", name ? name : "?", it[i].parent, it[i].nkids);
+    }
+    got[o] = 0;
+    if (strcmp(got, want)) { printf("FAIL frameset_items(%s): %s, not %s\n", html, got, want); failures++; }
+    html_free(&d);
+}
+
+/* A FRAMESET with both ROWS and COLS is a grid, filled a row at a time, unless one of them has
+   just one size */
+static void test_frame_grids(void)
+{
+    const char *grid = "<FRAMESET ROWS=\"50%,50%\" COLS=\"100,*\"><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c></FRAMESET>";
+    Doc d;
+    FrameItem it[10];
+    check_items(grid, 40, "G -1 2, C 0 2, a 1 0, b 1 0, C 0 1, c 4 0");
+    /* each row is an item for the grid's own node, which has the COLS */
+    CHECK(html_parse(&d, grid, strlen(grid)) == 0);
+    CHECK(frameset_items(&d, frameset_of(&d), it, 10) == 6);
+    CHECK(it[1].node == it[0].node && it[4].node == it[0].node && !it[1].grid && !it[0].cols);
+    html_free(&d);
+    /* more frames than the grid has places for: the rest are left out */
+    check_items("<FRAMESET ROWS=*,* COLS=*,*><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c><FRAME NAME=d><FRAME NAME=e></FRAMESET>", 40,
+                "G -1 2, C 0 2, a 1 0, b 1 0, C 0 2, c 4 0, d 4 0");
+    /* a grid of three columns, a FRAMESET in one of its places */
+    check_items("<FRAMESET ROWS=40,* COLS=*,*,*><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c>"
+                "<FRAMESET ROWS=*,*><FRAME NAME=d><FRAME NAME=e></FRAMESET><FRAME NAME=f></FRAMESET>", 40,
+                "G -1 2, C 0 3, a 1 0, b 1 0, c 1 0, C 0 2, R 5 2, d 6 0, e 6 0, f 5 0");
+    /* ROWS with COLS="*" is just rows (www.ezone.com's), and ROWS="*" with COLS just columns */
+    check_items("<FRAMESET ROWS=\"88,*\" COLS=\"*\" BORDER=0><FRAME NAME=top><FRAME NAME=main></FRAMESET>", 40, "R -1 2, top 0 0, main 0 0");
+    check_items("<FRAMESET ROWS=* COLS=120,*><FRAME NAME=nav><FRAME NAME=main></FRAMESET>", 40, "C -1 2, nav 0 0, main 0 0");
+    check_items("<FRAMESET COLS=120,*><FRAME NAME=nav><FRAME NAME=main><FRAME NAME=x></FRAMESET>", 40, "C -1 2, nav 0 0, main 0 0");
+    /* no more than there's room for, a row's item counted */
+    check_items(grid, 3, "G -1 1, C 0 1, a 1 0");
+    check_items(grid, 5, "G -1 1, C 0 2, a 1 0, b 1 0");
+    check_items(grid, 1, "G -1 0");
+}
+
 static void test_frames(void)
 {
     const char *html = "<HTML><HEAD><TITLE>Site</TITLE></HEAD>"
@@ -1611,6 +1661,7 @@ static void test_frames(void)
     CHECK(frames == 1 && words == 0);
     layout_free(&L);
     html_free(&d);
+    test_frame_grids();
     /* a frame's margins */
     plain = "<P>x";
     CHECK(html_parse(&d, plain, strlen(plain)) == 0);

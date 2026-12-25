@@ -84,6 +84,7 @@ typedef struct Frame {
     Rect r;                     /* where it is in the window */
     char *sizes;                /* a FRAMESET's ROWS or COLS */
     Boolean cols;               /* ...it divides into columns */
+    Boolean grid;               /* ...it has both ROWS and COLS: its kids are rows, and their kids the columns */
     short border;               /* the width of the borders between its kids */
     Boolean noresize;           /* NORESIZE: its borders can't be dragged */
     Boolean no_border;          /* FRAMEBORDER=0 */

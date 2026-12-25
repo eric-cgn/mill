@@ -326,6 +326,7 @@ static int make_kids(Frame *f, const Doc *d, const FrameItem *items, int at, int
     short k;
     int next = at + 1;
     f->cols = it->cols;
+    f->grid = it->grid;
     f->sizes = copy_of(html_attr(d, n, it->cols ? "cols" : "rows"));
     /* the borders: BORDER (Netscape's) or FRAMESPACING (Microsoft's), none with FRAMEBORDER=0, else the parent's */
     f->border = f->parent ? f->parent->border : BORDER;
@@ -585,11 +586,19 @@ static void relayout_all(Frame *f)
     if (f->page) relayout_page(f->page);
 }
 
-/* A gray bar where a border being dragged would go */
+/* The rows of a grid, if f is one of them, else just f */
+static void grid_rows(Frame *f, Frame **first, short *n)
+{
+    if (f->parent && f->parent->grid) { *first = f->parent->kids; *n = f->parent->nkids; }
+    else { *first = f; *n = 1; }
+}
+
+/* A gray bar where a border being dragged would go, down the whole of a grid */
 static void drag_bar(Frame *f, short at, short w)
 {
     Rect r;
     slot_rect(f, at, w < 2 ? 2 : w, &r);
+    if (f->parent && f->parent->grid) { r.top = f->parent->r.top; r.bottom = f->parent->r.bottom; }
     PenMode(patXor);
     PenPat(&qd.gray);
     PaintRect(&r);
@@ -597,10 +606,12 @@ static void drag_bar(Frame *f, short at, short w)
 }
 
 /* A click on a border: dragged, unless a frame beside it has NORESIZE, and the frames on
-   both sides laid out again for their new sizes. True if p was on a border. */
+   both sides laid out again for their new sizes. In a grid, a column's border moves in every
+   row. True if p was on a border. */
 Boolean frames_border_click(Frame *f, Point p)
 {
-    short at[FRAMESET_MAX], size[FRAMESET_MAX], n, i, k, low, high, now, start;
+    short at[FRAMESET_MAX], size[FRAMESET_MAX], n, i, k, low, high, now, start, nrows;
+    Frame *rows;
     Rect r;
     frames_in_use = 1;
     if (!f->kids) return false;
@@ -615,7 +626,12 @@ Boolean frames_border_click(Frame *f, Point p)
         if (PtInRect(p, &r)) break;
     }
     if (i + 1 >= n || i + 1 >= f->nkids) return false;
-    if (f->kids[i].noresize || f->kids[i + 1].noresize || !f->border || (f->kids[i].no_border && f->kids[i + 1].no_border)) return true;
+    if (!f->border) return true;
+    grid_rows(f, &rows, &nrows);
+    for (k = 0; k < nrows; k++) {
+        Frame *row = &rows[k];
+        if (i + 1 < row->nkids && (row->kids[i].noresize || row->kids[i + 1].noresize || (row->kids[i].no_border && row->kids[i + 1].no_border))) return true;
+    }
     low = at[i] + FRAME_MIN;
     high = at[i + 1] + size[i + 1] - FRAME_MIN - f->border;
     if (high < low) return true;
@@ -645,13 +661,18 @@ Boolean frames_border_click(Frame *f, Point p)
         char spec[FRAMESET_MAX * 7];
         long o = 0;
         for (k = 0; k < n; k++) o += sprintf(spec + o, "%s%d", k ? "," : "", size[k]);
-        free(f->sizes);
-        f->sizes = copy_of(spec);
+        for (k = 0; k < nrows; k++) {
+            free(rows[k].sizes);
+            rows[k].sizes = copy_of(spec);
+        }
     }
-    frames_place(f, &f->r);
-    relayout_all(&f->kids[i]);
-    relayout_all(&f->kids[i + 1]);
-    InvalRect(&f->r);
+    for (k = 0; k < nrows; k++) {
+        Frame *row = &rows[k];
+        frames_place(row, &row->r);
+        if (i < row->nkids) relayout_all(&row->kids[i]);
+        if (i + 1 < row->nkids) relayout_all(&row->kids[i + 1]);
+        InvalRect(&row->r);
+    }
     return true;
 }
 
