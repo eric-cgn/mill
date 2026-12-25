@@ -1600,12 +1600,13 @@ static void test_frames(void)
         "<FRAMESET COLS=\"25%,*\"><FRAME SRC=nav.html NAME=nav><FRAME SRC=main.html NAME=main></FRAMESET>"
         "<FRAME SRC=foot.html NAME=foot><FRAME SRC=extra.html NAME=extra></FRAMESET>"
         "<NOFRAMES><BODY>This site uses <B>frames</B>.</BODY></NOFRAMES></HTML>";
-    const char *plain = "<P>An <IFRAME SRC=x.html WIDTH=120>Fallback <B>text</B></IFRAME> in text.<NOFRAMES>no</NOFRAMES>";
+    const char *plain = "<P>An <IFRAME SRC=x.html WIDTH=120>Fallback <B>text</B><P>Fallback paragraph</IFRAME> in text."
+                        "<P>Before <NOFRAMES><P>no</NOFRAMES> after.";
     Doc d;
     Layout L;
     FrameItem it[20];
     long i, fs;
-    int n, frames = 0, words = 0;
+    int n, frames = 0, words = 0, kept = 0;
     check_sizes("60,*,40", 300, "60,200,40");
     check_sizes("25%,*", 400, "100,300");
     check_sizes("*,2*", 300, "100,200");
@@ -1644,9 +1645,12 @@ static void test_frames(void)
     for (i = 0; i < L.nruns; i++) {
         const Run *r = &L.runs[i];
         if (r->kind == RUN_FRAME) { frames++; CHECK(r->width == 122 && r->size == 152 && r->face == 1 && NODE(&d, r->text)->tag == TAG_IFRAME); }
-        if (r->kind == RUN_TEXT && (!memcmp(d.text + r->text, "Fallback", 8) || !memcmp(d.text + r->text, "no", 2))) words++;
+        if (r->kind == RUN_TEXT && ((r->len >= 8 && !memcmp(d.text + r->text, "Fallback", 8)) ||
+                                    (r->len == 2 && !memcmp(d.text + r->text, "no", 2)))) words++;
+        if (r->kind == RUN_TEXT && ((r->len >= 8 && !memcmp(d.text + r->text, "in text.", 8)) ||
+                                    (r->len >= 6 && !memcmp(d.text + r->text, "after.", 6)))) kept++;
     }
-    CHECK(frames == 1 && words == 0);
+    CHECK(frames == 1 && words == 0 && kept == 2);
     layout_free(&L);
     html_free(&d);
     /* an IFRAME without its end tag holds the rest of the page, which doesn't show */
