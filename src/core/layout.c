@@ -359,10 +359,10 @@ __attribute__((optimize("O2"))) static void finish_line(State *S, int force, con
         short a, d, l, up_by;
         MStyle s;
         if (r->kind == RUN_RULE) { short m = ZS(S, 4), up = (r->size + 1) / 2, dn = r->size / 2; if (asc < m) asc = m; if (desc < m) desc = m; if (asc < up) asc = up; if (desc < dn) desc = dn; continue; }
-        if (r->kind == RUN_IMAGE || r->kind == RUN_CONTROL) {
+        if (r->kind == RUN_IMAGE || r->kind == RUN_CONTROL || r->kind == RUN_FRAME) {
             /* An image keeps its VSPACE clear above and below it. A control keeps a pixel of
                white below it, so the next line doesn't touch it. */
-            short above = r->kind == RUN_IMAGE ? space_attr(S, r->text, "vspace") : 0, below = r->kind == RUN_IMAGE ? above : 1;
+            short above = r->kind != RUN_CONTROL ? space_attr(S, r->text, "vspace") : 0, below = r->kind != RUN_CONTROL ? above : 1;
             if (r->font + above > asc) asc = r->font + above;
             if (r->size - r->font + below > desc) desc = r->size - r->font + below;
             continue;
@@ -740,7 +740,8 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
     const Node *n = NODE(d, node);
     const char *alt = html_attr(d, n, "alt"), *v;
     short w = -1, h = -1, nw = 0, nh = 0, a, de, l;
-    int known = S->m->image_size && S->m->image_size(S->m->ctx, node, &nw, &nh);
+    int frame = n->tag == TAG_IFRAME;
+    int known = !frame && S->m->image_size && S->m->image_size(S->m->ctx, node, &nw, &nh);
     MStyle s = style_of(S, c);
 
     if ((v = html_attr(d, n, "width"))) {
@@ -757,6 +758,11 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
         else if (h < 0) h = nw ? (short)((long)nh * w / nw) : nh;
     }
     line_metrics(S, &s, &a, &de, &l);
+    if (frame) {
+        /* an IFRAME's size is its own, not its page's */
+        if (w < 0) w = ZS(S, 300);
+        if (h < 0) h = ZS(S, 150);
+    }
     if (w < 0 || h < 0) {
         /* not here yet and no size given: a frame around the placeholder icon (11 x 9)
            and the ALT text, or a small square */
@@ -770,8 +776,9 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
     }
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    v = html_attr(d, n, "border");
-    *border = v ? (short)atol(v) : (c->link ? 1 : 0);
+    v = html_attr(d, n, frame ? "frameborder" : "border");
+    if (frame) *border = v && (!strcmp(v, "0") || (v[0] | 32) == 'n') ? 0 : 1;
+    else *border = v ? (short)atol(v) : (c->link ? 1 : 0);
     if (*border < 0 || *border > 8) *border = 1;
     *border = ZS(S, *border);
     *total_w = w + 2 * *border;
@@ -811,7 +818,7 @@ static void image(State *S, long node, const Ctx *c)
 
     sp = make_room(S, c, &s, total_w + 2 * hspace);
     if (!(r = add_run(S, c))) return;
-    r->kind = RUN_IMAGE;
+    r->kind = NODE(d, node)->tag == TAG_IFRAME ? RUN_FRAME : RUN_IMAGE;
     r->text = node;
     r->x = S->x + (short)sp + hspace;
     r->width = total_w;
@@ -841,7 +848,7 @@ static void place_float(State *S, long node, const Ctx *c)
     y = S->y;
     x = right ? line_right(S) - hspace - total_w : line_left(S) + hspace;
     if (!(r = add_run(S, c))) return;
-    r->kind = RUN_IMAGE;
+    r->kind = NODE(d, node)->tag == TAG_IFRAME ? RUN_FRAME : RUN_IMAGE;
     r->text = node;
     r->x = x;
     r->width = total_w;
@@ -1383,7 +1390,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
 
     switch (n->tag) {
     case TAG_TITLE: case TAG_SCRIPT: case TAG_STYLE: case TAG_META: case TAG_BASE: case TAG_LINK:
-    case TAG_MAP: case TAG_HEAD:
+    case TAG_MAP: case TAG_HEAD: case TAG_FRAMESET: case TAG_FRAME: case TAG_NOFRAMES:
         return;
     case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA:
         control(S, node, &c);
@@ -1478,7 +1485,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
         }
         block_break(S, gap_for(S, &c) / 2, &c);
         return;
-    case TAG_IMG:
+    case TAG_IMG: case TAG_IFRAME:
         image(S, node, &c);
         return;
     case TAG_P: case TAG_DIV: case TAG_ADDRESS:
@@ -1705,6 +1712,7 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     LayoutRoom r;
     long i, *want = r.n;
     int k;
+    short mw, mh;
     memset(L, 0, sizeof *L);
     memset(&S, 0, sizeof S);
     memset(&sh, 0, sizeof sh);
@@ -1725,9 +1733,11 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     S.lstyle = 'd';
     S.zt = m->zoom ? m->zoom : 9;
     S.zn = m->text_only ? 9 : S.zt;
-    S.left = S.x = ZS(&S, MARGIN);
-    S.right = width - ZS(&S, MARGIN);
-    S.y = S.top = ZS(&S, MARGIN);
+    mw = ZS(&S, m->margins ? m->margin_w : MARGIN);
+    mh = ZS(&S, m->margins ? m->margin_h : MARGIN);
+    S.left = S.x = mw;
+    S.right = width - mw;
+    S.y = S.top = mh;
     memset(&c, 0, sizeof c);
     c.font = FONT_PROP;
     c.size_index = 3;
@@ -1748,7 +1758,7 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     L->height = S.y;
     for (i = 0; i < L->nlines; i++)
         if (L->lines[i].y + L->lines[i].height > L->height) L->height = L->lines[i].y + L->lines[i].height;
-    L->height += ZS(&S, MARGIN);
+    L->height += mh;
     if (L->nlines) qsort(L->lines, L->nlines, sizeof(MLine), by_y);
     for (k = 0; k < 6; k++) {
         L->used.n[k] = *LIST_N(L, k);

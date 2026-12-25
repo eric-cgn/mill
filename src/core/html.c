@@ -17,6 +17,7 @@ static const char *const TAG_NAMES[TAG_COUNT] = {
     "TABLE", "CAPTION", "TR", "TD", "TH",
     "FORM", "INPUT", "SELECT", "OPTION", "TEXTAREA",
     "BASE", "LINK", "NOSCRIPT", "ISINDEX",
+    "FRAMESET", "FRAME", "NOFRAMES", "IFRAME",
 };
 
 static int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
@@ -37,7 +38,7 @@ static int is_void(int t)
 {
     switch (t) {
     case TAG_BR: case TAG_HR: case TAG_IMG: case TAG_META: case TAG_BASE: case TAG_LINK:
-    case TAG_INPUT: case TAG_AREA: case TAG_BASEFONT: return 1;
+    case TAG_INPUT: case TAG_AREA: case TAG_BASEFONT: case TAG_FRAME: return 1;
     }
     return 0;
 }
@@ -518,6 +519,18 @@ __attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src
             }
         }
         i = text_start = j < len ? j + 1 : len;
+        /* What's inside an IFRAME or NOFRAMES is for browsers without frames, which Mill
+           isn't: it's skipped, as SCRIPT's is. Without its end tag, the tag is ignored. */
+        if (!closing && (tag == TAG_IFRAME || tag == TAG_NOFRAMES)) {
+            long end = find_ci(src, i, len, tag == TAG_IFRAME ? "</IFRAME" : "</NOFRAMES");
+            if (end < len) {
+                end_tag(&p, tag);
+                j = end;
+                while (j < len && src[j] != '>') j++;
+                i = text_start = j < len ? j + 1 : len;
+            } else end_tag(&p, tag);
+            continue;
+        }
         /* Raw text: SCRIPT and STYLE contents are skipped, TITLE's kept as the title, and
            a TEXTAREA's kept as its text (less the line break after the tag) */
         if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA)) {
