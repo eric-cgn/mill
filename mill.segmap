@@ -30,6 +30,9 @@ SEGMENT Events
 *mac_events.c.obj
 SEGMENT Color
 *mac_color.c.obj
+SEGMENT Frames
+*mac_frames.c.obj
+*frameset.c.obj
 SEGMENT Pixels
 *pixels.c.obj
 SEGMENT Mill

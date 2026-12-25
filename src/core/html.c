@@ -519,23 +519,17 @@ __attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src
             }
         }
         i = text_start = j < len ? j + 1 : len;
-        /* What's inside an IFRAME or NOFRAMES is for browsers without frames, which Mill
-           isn't: it's skipped, as SCRIPT's is. Without its end tag, the tag is ignored. */
-        if (!closing && (tag == TAG_IFRAME || tag == TAG_NOFRAMES)) {
-            long end = find_ci(src, i, len, tag == TAG_IFRAME ? "</IFRAME" : "</NOFRAMES");
-            if (end < len) {
-                end_tag(&p, tag);
-                j = end;
-                while (j < len && src[j] != '>') j++;
-                i = text_start = j < len ? j + 1 : len;
-            } else end_tag(&p, tag);
-            continue;
-        }
         /* Raw text: SCRIPT and STYLE contents are skipped, TITLE's kept as the title, and
-           a TEXTAREA's kept as its text (less the line break after the tag) */
-        if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA)) {
-            long end = find_ci(src, i, len, tag == TAG_SCRIPT ? "</SCRIPT" : tag == TAG_STYLE ? "</STYLE" :
-                               tag == TAG_TITLE ? "</TITLE" : "</TEXTAREA");
+           a TEXTAREA's kept as its text (less the line break after the tag). What's inside
+           an IFRAME or NOFRAMES is for browsers without frames, which Mill isn't: it's
+           skipped too, unless the end tag is missing, and then just the tag is. */
+        if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA ||
+                         tag == TAG_IFRAME || tag == TAG_NOFRAMES)) {
+            char end_with[12] = "</";
+            long end;
+            strcpy(end_with + 2, TAG_NAMES[tag]);
+            end = find_ci(src, i, len, end_with);
+            if (end == len && tag >= TAG_NOFRAMES) { end_tag(&p, tag); continue; }
             if (tag == TAG_TITLE) set_title(doc, src + i, end - i);
             if (tag == TAG_TEXTAREA) {
                 long from = i;
