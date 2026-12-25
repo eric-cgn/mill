@@ -11,6 +11,7 @@
 #include "core/frameset.h"
 #include "core/url.h"
 #include "mac_page.h"
+#include "mac_screen.h"
 
 #define BORDER 4        /* a frame border's width, unless the FRAMESET says: a line each side, gray between */
 #define FRAME_MIN 16    /* how small dragging a border can make a frame */
@@ -558,7 +559,15 @@ static void frames_draw_borders(Frame *f)
         if (i == n - 1 || !f->border) continue;
         slot_rect(f, at[i] + size[i], f->border, &r);
         if (i + 1 < f->nkids && f->kids[i].no_border && f->kids[i + 1].no_border) { EraseRect(&r); continue; }  /* FRAMEBORDER=0 on both */
-        FillRect(&r, &qd.gray);
+        if (painter != &mono_paint) {
+            /* in color, a light gray like the System's own; RGBForeColor needs Color QuickDraw,
+               which the color paint is only ever set up with */
+            RGBColor gray = { 0xC000, 0xC000, 0xC000 }, black = { 0, 0, 0 };
+            RGBForeColor(&gray);
+            PaintRect(&r);
+            RGBForeColor(&black);
+        } else
+            FillRect(&r, &qd.gray);
         if (f->cols) {
             MoveTo(r.left, r.top); LineTo(r.left, r.bottom - 1);
             MoveTo(r.right - 1, r.top); LineTo(r.right - 1, r.bottom - 1);
