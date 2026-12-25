@@ -207,7 +207,7 @@ void frames_place(Frame *f, const Rect *r)
     pg = was;
 }
 
-/* Each page of the window's frames, and of their IFRAMEs, outer ones first, with pg set to it */
+/* Each page of frame f, and of the frames and IFRAMEs in it, outer ones first, with pg set to it */
 static void each(Frame *f, void (*fn)(void))
 {
     short i;
@@ -218,9 +218,11 @@ static void each(Frame *f, void (*fn)(void))
     for (i = 0; i < f->page->niframes; i++) each(&f->page->iframes[i], fn);
 }
 
-void frames_each(void (*fn)(void))
+void frames_each(Frame *f, void (*fn)(void))
 {
-    each(&br->root, fn);
+    Page *was = pg;
+    each(f, fn);
+    pg = was;
 }
 
 /* The page at the bottom left of the window, where the status message goes */

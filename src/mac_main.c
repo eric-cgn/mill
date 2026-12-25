@@ -134,7 +134,7 @@ RgnHandle clip_to(const Rect *r)
 static void each_page_of(void (*fn)(void))
 {
     Page *was = pg;
-    if (br->root.kids || br->top.niframes) frames_each(fn);
+    if (br->root.kids || br->top.niframes) frames_each(&br->root, fn);
     else { pg = &br->top; fn(); }
     pg = was;
 }
@@ -4399,13 +4399,10 @@ done:
     return shown;
 }
 
-/* A page with a form that's been changed and not sent: ask before what (such as "Leave
-   this page?") happens. True to go ahead. */
-static Boolean forms_unsent(void)
+/* Whether the page being worked on has a form that's been changed and not sent */
+static Boolean page_unsent(void)
 {
-    if (!br || !pg->have_page || !pg->forms.n) return false;
-    keep_typing();
-    if (!forms_changed(&pg->forms, &pg->doc)) return false;
+    if (!pg->have_page || !pg->forms.n || !forms_changed(&pg->forms, &pg->doc)) return false;
     if (pg->form_base) {
         /* brought back by Back as it was sent, and not changed since */
         char *now = forms_save(&pg->forms, &pg->doc);
@@ -4414,6 +4411,22 @@ static Boolean forms_unsent(void)
         if (same) return false;
     }
     return true;
+}
+
+static Boolean unsent;
+static void unsent_in(void) { if (page_unsent()) unsent = true; }
+
+/* The page being worked on, or a frame or IFRAME in it, has a form that's been changed and
+   not sent: ask before what (such as "Leave this page?") happens. The window's own page is
+   all of its frames. True to go ahead. */
+static Boolean forms_unsent(void)
+{
+    if (!br) return false;
+    keep_typing();
+    if (!pg->frame->kids && !pg->niframes) return page_unsent();
+    unsent = false;
+    frames_each(pg->frame, unsent_in);
+    return unsent;
 }
 
 static Boolean may_leave(const char *what)
@@ -4438,6 +4451,16 @@ __attribute__((noinline)) Boolean go(const char *url, Boolean record, const char
     shown = load(url, record, from, NULL, NULL);
     if (!from) pg = br->cur;
     return shown;
+}
+
+/* Ask before closing the window, if any of its frames has a form not sent */
+static Boolean may_close(void)
+{
+    Boolean ok;
+    pg = &br->top;
+    ok = may_leave("Close this window?");
+    pg = br->cur;
+    return ok;
 }
 
 static Boolean same_kind(const char *url)
@@ -4472,7 +4495,9 @@ static void go_typed(void)
 static void go_history(short delta)
 {
     short to = br->hist_pos + delta;
-    if (to < 0 || to >= br->hist_len || !may_leave("Leave this page?")) return;
+    if (to < 0 || to >= br->hist_len) return;
+    pg = &br->top;      /* any of its frames may go */
+    if (!may_leave("Leave this page?")) { pg = br->cur; return; }
     keep_form_state(false);     /* while hist_pos is still this page's */
     forms_kept = true;
     if (br->hist_where) {
@@ -5479,8 +5504,8 @@ static Boolean may_quit(void)
     Browser *x;
     for (x = browsers; x; x = x->next) {
         use(x);
-        keep_typing();
-        if (pg->have_page && pg->forms.n && forms_changed(&pg->forms, &pg->doc)) {
+        pg = &x->top;
+        if (forms_unsent()) {
             if (x != full) leave_full();    /* another window comes in front to ask */
             SelectWindow(x->win);
             redraw();
@@ -5860,7 +5885,7 @@ static void do_menu(long choice)
         if (item == FILE_OPEN) open_file();
         if (item == FILE_CLOSE) {
             if (w && ((WindowPeek)w)->windowKind < 0) CloseDeskAcc(((WindowPeek)w)->windowKind);
-            else if (br && may_leave("Close this window?")) close_browser(br);
+            else if (br && may_close()) close_browser(br);
         }
         if (item == FILE_PAGE_SETUP) page_setup();
         if (item == FILE_PRINT && br) print_page();
@@ -6210,7 +6235,7 @@ static void do_mouse(EventRecord *ev)
     use(browser_of(w));
     if (br == full && part == inGrow) part = inContent;    /* no grow box: that corner is page */
     switch (part) {
-    case inGoAway: if (TrackGoAway(w, ev->where) && may_leave("Close this window?")) close_browser(br); break;
+    case inGoAway: if (TrackGoAway(w, ev->where) && may_close()) close_browser(br); break;
     case inGrow: {
         Rect limits;
         long size;

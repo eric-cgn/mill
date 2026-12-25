@@ -152,7 +152,7 @@ Boolean frames_parsed(void);
 void frames_load_more(Boolean framed);
 void frames_free(Frame *f);
 void frames_place(Frame *f, const Rect *r);
-void frames_each(void (*fn)(void));
+void frames_each(Frame *f, void (*fn)(void));
 Page *frames_page_at(Point p, ControlHandle *c, short *part);
 Page *frames_status_page(void);
 void frames_draw(Frame *f);
