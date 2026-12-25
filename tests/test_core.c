@@ -1586,9 +1586,6 @@ static void test_frames(void)
     }
     CHECK(frameset_items(&d, fs, it, 3) == 3);      /* no more than there's room for */
     CHECK(!strcmp(d.title, "Site"));
-    /* NOFRAMES's content is skipped */
-    for (i = 0; i < d.nnodes; i++) if (NODE(&d, i)->tag == TAG_TEXT && NODE(&d, i)->len && strstr(d.text + NODE(&d, i)->text, "frames")) words++;
-    CHECK(words == 0);
     html_free(&d);
     /* an IFRAME is placed as an image is, 300 by 150 unless it says, its own content hidden */
     CHECK(html_parse(&d, plain, strlen(plain)) == 0);
@@ -1602,7 +1599,7 @@ static void test_frames(void)
     CHECK(frames == 1 && words == 0);
     layout_free(&L);
     html_free(&d);
-    /* an IFRAME without its end tag is an empty one, and what follows it shows */
+    /* an IFRAME without its end tag holds the rest of the page, which doesn't show */
     plain = "<IFRAME SRC=x.html FRAMEBORDER=0 HEIGHT=40>After";
     CHECK(html_parse(&d, plain, strlen(plain)) == 0);
     CHECK(layout_doc(&L, &d, &M, 480) == 0);
@@ -1611,7 +1608,7 @@ static void test_frames(void)
         if (L.runs[i].kind == RUN_FRAME) { frames++; CHECK(L.runs[i].width == 300 && L.runs[i].size == 40 && L.runs[i].face == 0); }
         if (L.runs[i].kind == RUN_TEXT && !memcmp(d.text + L.runs[i].text, "After", 5)) words++;
     }
-    CHECK(frames == 1 && words == 1);
+    CHECK(frames == 1 && words == 0);
     layout_free(&L);
     html_free(&d);
     /* a frame's margins */

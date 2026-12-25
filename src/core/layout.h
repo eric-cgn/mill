@@ -61,7 +61,7 @@ enum { MARK_DISC, MARK_CIRCLE, MARK_SQUARE };
 
 /* RUN_FRAME is an IFRAME, placed as an image is: WIDTH and HEIGHT, 300 by 150 if they're not
    given, and a border of 1 unless FRAMEBORDER is 0. Its own page shows in it, so what's inside
-   the tag isn't laid out.
+   the tag (for browsers without IFRAMEs) isn't laid out, and neither is NOFRAMES's.
    RUN_IMAGE and RUN_CONTROL: text is the IMG (or INPUT, SELECT, TEXTAREA) node, size its
    height, font its height above the baseline, and face an image's border width.
    color is the run's FONT COLOR, an index into Layout.col, or 0 for the page's text color,

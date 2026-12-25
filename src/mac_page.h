@@ -33,7 +33,7 @@ enum { IMAGE_WAITING, IMAGE_SHOWN, IMAGE_FAILED };
 enum { SCROLL_WINDOW, SCROLL_AUTO, SCROLL_YES, SCROLL_NO };
 
 /* Page.targets: a link, AREA, or form has a TARGET (or BASE does); it's a FRAMESET; it has an IFRAME */
-enum { TARGET_LINKS = 1, TARGET_FRAMESET = 2, TARGET_IFRAME = 4 };
+enum { TARGET_LINKS = 1, TARGET_FRAMESET = 2, TARGET_IFRAME = 4, TARGET_AREAS = 8 };   /* (8: a text area, for mac_areas.c) */
 
 struct Frame;
 
@@ -108,6 +108,7 @@ typedef struct Browser {
     Page top;                   /* the window's own page, root's */
     Page *cur;                  /* the frame chosen last, by a click: the keys, Find, and Print act on its page */
     char *history[HISTORY];     /* see remember */
+    char (*hist_where)[8];      /* with frames, the frame each entry went to (frames_where), else NULL */
     short hist_len, hist_pos;
     long focus;                 /* the field being typed in, -1 for the address, or -2 for the page */
     long sel_a, sel_b;          /* with -2, the page's text selected: Doc.text offsets, either order */
@@ -120,40 +121,60 @@ extern Page *pg;        /* the page being worked on, in br */
 extern Boolean stopped; /* loading was stopped */
 extern Boolean printing;       /* draw_page is drawing on paper */
 extern Boolean coming_back;    /* load: Back or Forward, so the page's forms come back too */
+extern short drawing_page;     /* an IFRAME's page is being drawn in its own */
 extern short frames_in_use;    /* the frames' code has run since its segment last went (mac_frames.c) */
+extern short areas_in_use;     /* the same, for the text areas' (mac_areas.c) */
+extern Browser *full;          /* the window in full screen, or NULL */
+extern Boolean full_bars;      /* ...with its scroll bars */
 
-/* mac_main.c, for mac_frames.c */
+/* mac_main.c, for mac_frames.c and mac_areas.c */
 Boolean load(const char *url, Boolean record, const char *from, const char *content_type, struct Body *body);
-Page *page_new(Frame *f);
+Boolean go(const char *url, Boolean record, const char *from);
 void page_drop(void);
-void page_free(Page *p);
-void place_frame(Frame *f, const Rect *r);
 void relayout_page(Page *p);
 void draw_page_in(Page *p);
-void page_bars_draw(Page *p);
-void page_geometry(void);
-ControlHandle new_bar(void);
-void show_scroll_bar(ControlHandle c, Boolean on);
-const char *entry_where(const char *e);
+void update_scroll(void);
+long max_scroll(void);
+long max_scroll_x(void);
+void top_place(void);
+void draw_grow(void);
+void set_status(const char *msg);
+Browser *new_window(void);
+void focus_field(long i, const Point *click, Boolean shift);
+RgnHandle keep_clip(void);
+void unclip(RgnHandle save);
+RgnHandle clip_to(const Rect *r);
 
-/* mac_frames.c */
-Boolean frames_build(void);
+/* mac_frames.c: a window's frames */
+Boolean frames_parsed(void);
+void frames_load_more(Boolean framed);
 void frames_free(Frame *f);
-void frames_split(Frame *f);
-void frames_draw_borders(Frame *f);
+void frames_place(Frame *f, const Rect *r);
+void frames_each(void (*fn)(void));
+Page *frames_page_at(Point p, ControlHandle *c, short *part);
+Page *frames_status_page(void);
+void frames_draw(Frame *f);
+void frames_redraw_page(void);
+void frames_activate(Boolean on);
+void frames_set_bar(ControlHandle c, short max, short value);
+Boolean frames_clip(const Page *p, RgnHandle *save);
+void frames_fit_hbar(void);
+Boolean frames_rebar(void);
 Boolean frames_border_click(Frame *f, Point p);
-void frames_load_kids(Frame *f);
-void frames_find_iframes(void);
-void frames_load_iframes(void);
 void frames_place_iframes(void);
 void frames_draw_iframe(const Run *r, short top);
 void frames_park_iframes(Page *p);
-Page *frames_target(const Run *r, long node);
-void frames_where(char *out, int size);
-Page *frames_page_of(const char *where);
+void frames_go(const char *url, const Run *r, long node, const char *content_type, struct Body *body);
+void frames_remember(const char *url, const char *from);
+Boolean frames_here(void);
+Page *frames_entry_page(void);
 void frames_history(short to);
-Page *frames_page_at(Point p);
-Boolean frames_rebar(void);
-void frames_fixed_bars(void);
+
+/* mac_areas.c: text areas' scroll bars */
+void areas_draw(long i, const Rect *box, long top, long height, long view, short line);
+void areas_park(void);
+void areas_hilite(Boolean on);
+void areas_dispose(void);
+Boolean areas_click(Point p);
 
 #endif

@@ -19,6 +19,9 @@
 
 short frames_in_use;
 
+static void frames_split(Frame *f);
+static void frames_draw_borders(Frame *f);
+
 static char *copy_of(const char *s)
 {
     char *c;
@@ -38,6 +41,241 @@ static short number(const char *v, short none)
     if (!v || *v < '0' || *v > '9') return none;
     n = atol(v);
     return (short)(n > 100 ? 100 : n);
+}
+
+/* ------------------------------------------------------------ frames' pages */
+
+/* Whether a page is at the window's bottom right, where the grow box is */
+static Boolean in_corner(const Page *p)
+{
+    return br != full && p->frame->r.right == br->win->portRect.right && p->frame->r.bottom == br->win->portRect.bottom &&
+           !p->frame->holder;
+}
+
+/* Move a frame's scroll bar, if it isn't there. An IFRAME's moves as its page scrolls, and
+   its page draws it. */
+static void move_bar(ControlHandle c, short left, short top, short right, short bottom)
+{
+    Rect *now = &(*c)->contrlRect;
+    if (pg->frame->holder) { SetRect(now, left, top, right, bottom); return; }
+    if (now->left != left || now->top != top) MoveControl(c, left, top);
+    if (now->right - now->left != right - left || now->bottom - now->top != bottom - top) SizeControl(c, right - left, bottom - top);
+}
+
+/* Where a frame's page's view and its scroll bars are in its frame. A scroll bar's outer edges
+   lie on the lines around the frame (a border's, the toolbar's, or the window's own, off the
+   screen), as a Mac window's do. The page at the grow box leaves its corner to it. */
+static void page_geometry(void)
+{
+    Rect o = pg->frame->r, v = o;
+    Boolean corner = in_corner(pg);
+    if (pg->vbar) v.right -= SCROLL - 1;
+    if (pg->hbar) v.bottom -= SCROLL - 1;
+    if (v.right < v.left) v.right = v.left;
+    if (v.bottom < v.top) v.bottom = v.top;
+    pg->view_r = v;
+    if (!pg->frame->holder) pg->shown_r = v;
+    if (pg->vscroll) move_bar(pg->vscroll, o.right - SCROLL + 1, o.top - 1, o.right + 1, corner || pg->hbar ? o.bottom - SCROLL + 2 : o.bottom + 1);
+    if (pg->hscroll) move_bar(pg->hscroll, o.left - 1, o.bottom - SCROLL + 1, corner || pg->vbar ? o.right - SCROLL + 2 : o.right + 1, o.bottom + 1);
+}
+
+/* A frame's scroll bar, made when it's first needed, hidden; NULL if there's no memory */
+static ControlHandle new_bar(void)
+{
+    Rect t;
+    SetRect(&t, -32000, -32000, -32000 + SCROLL, -32000 + 32);
+    return NewControl(br->win, &t, "\p", false, 0, 0, 0, scrollBarProc, 0);
+}
+
+/* Show or hide one of a frame's scroll bars. An IFRAME's shows when its page draws it. */
+static void show_bar(ControlHandle c, Boolean on)
+{
+    if (!c || (*c)->contrlVis == (on ? 255 : 0)) return;
+    if (pg->frame->holder) (*c)->contrlVis = on ? 255 : 0;
+    else if (on) ShowControl(c);
+    else HideControl(c);
+}
+
+/* An IFRAME's page (p) draws its scroll bars only where its frame shows in the page it's in:
+   true if the clip was cut to that, with the clip to put back in *save */
+Boolean frames_clip(const Page *p, RgnHandle *save)
+{
+    Rect cut;
+    if (!p->frame->holder) return false;
+    SectRect(&p->frame->r, &p->frame->holder->shown_r, &cut);
+    *save = keep_clip();
+    ClipRect(&cut);
+    return true;
+}
+
+void frames_set_bar(ControlHandle c, short max, short value)
+{
+    RgnHandle save;
+    Boolean cut = frames_clip(pg, &save);
+    if (max >= 0) SetControlMaximum(c, max);
+    SetControlValue(c, value);
+    if (cut) unclip(save);
+}
+
+/* A frame's page's own scroll bars, drawn */
+static void bars_draw(Page *p)
+{
+    RgnHandle save;
+    Boolean cut = frames_clip(p, &save);
+    if (p->vscroll) Draw1Control(p->vscroll);
+    if (p->hscroll) Draw1Control(p->hscroll);
+    if (cut) unclip(save);
+}
+
+/* fit_hbar, for a frame's page: its horizontal scroll bar when the page is wider than it
+   and it may scroll */
+void frames_fit_hbar(void)
+{
+    Boolean need = pg->have_page && pg->scrolling != SCROLL_NO && !(br == full && !full_bars) &&
+                   (pg->scrolling == SCROLL_YES || pg->page_w > pg->view_r.right - pg->view_r.left);
+    if (need != pg->hbar) {
+        pg->hbar = need;
+        if (need && !pg->hscroll) pg->hscroll = new_bar();
+        page_geometry();
+        show_bar(pg->hscroll, pg->hbar);
+        if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
+        update_scroll();
+    }
+    if (pg->scroll_x > max_scroll_x()) pg->scroll_x = max_scroll_x();
+    if (pg->hscroll) frames_set_bar(pg->hscroll, (short)max_scroll_x(), (short)pg->scroll_x);
+}
+
+/* A frame's page, empty, scrolling only when it must; NULL if there's no memory */
+static Page *page_new(Frame *f)
+{
+    Page *p = calloc(1, sizeof(Page));
+    if (!p) return NULL;
+    p->frame = f;
+    p->scroll_scale = 1;
+    p->scrolling = SCROLL_AUTO;
+    f->page = p;
+    return p;
+}
+
+/* Let go of a frame's page and everything in it: its frames and its scroll bars */
+static void page_free(Page *p)
+{
+    Page *was = pg;
+    pg = p;
+    if (p->frame->kids || p->niframes) frames_free(p->frame);
+    page_drop();
+    plugin_drop(p->held);
+    if (br->cur == p) br->cur = &br->top;
+    if (p->vscroll) DisposeControl(p->vscroll);
+    if (p->hscroll) DisposeControl(p->hscroll);
+    p->frame->page = NULL;
+    free(p);
+    pg = was == p ? NULL : was;
+}
+
+/* A frame placed at r, and its page or its rows or columns in it */
+void frames_place(Frame *f, const Rect *r)
+{
+    Page *was = pg;
+    frames_in_use = 1;
+    f->r = *r;
+    if (f->kids) {
+        if ((pg = f->page)) {   /* its page's scroll bars give way to its frames' */
+            show_bar(pg->vscroll, false);
+            show_bar(pg->hscroll, false);
+            pg->hbar = false;
+        }
+        frames_split(f);
+    } else if (f == &br->root) {
+        top_place();
+    } else if ((pg = f->page)) {
+        if (pg->scrolling >= SCROLL_YES) {
+            /* SCROLLING=YES: both scroll bars always; NO: neither */
+            pg->vbar = pg->hbar = pg->scrolling == SCROLL_YES;
+            if (pg->vbar && !pg->vscroll) pg->vscroll = new_bar();
+            if (pg->hbar && !pg->hscroll) pg->hscroll = new_bar();
+            show_bar(pg->hscroll, pg->hbar);
+        }
+        if (!pg->vscroll) pg->vbar = false;
+        if (!pg->hscroll) pg->hbar = false;
+        page_geometry();
+        show_bar(pg->vscroll, pg->vbar);
+    }
+    pg = was;
+}
+
+/* Each page of the window's frames, and of their IFRAMEs, outer ones first, with pg set to it */
+static void each(Frame *f, void (*fn)(void))
+{
+    short i;
+    if (f->kids) { for (i = 0; i < f->nkids; i++) each(&f->kids[i], fn); return; }
+    if (!f->page) return;
+    pg = f->page;
+    fn();
+    for (i = 0; i < f->page->niframes; i++) each(&f->page->iframes[i], fn);
+}
+
+void frames_each(void (*fn)(void))
+{
+    each(&br->root, fn);
+}
+
+/* The page at the bottom left of the window, where the status message goes */
+Page *frames_status_page(void)
+{
+    Frame *f = &br->root;
+    while (f->kids) f = f->cols ? &f->kids[0] : &f->kids[f->nkids - 1];
+    return f->page ? f->page : &br->top;
+}
+
+/* A frame and everything in it: its page and scroll bars, or its rows or columns and the
+   borders between them */
+void frames_draw(Frame *f)
+{
+    Page *was = pg;
+    short i;
+    if (f->kids) {
+        frames_draw_borders(f);
+        for (i = 0; i < f->nkids; i++) frames_draw(&f->kids[i]);
+        return;
+    }
+    if (!f->page) return;
+    pg = f->page;
+    draw_page_in(pg);
+    bars_draw(pg);
+    pg = was;
+}
+
+/* redraw_page, for a frame's page: just its frame */
+void frames_redraw_page(void)
+{
+    SetPort(br->win);
+    if (pg->frame->holder) { draw_page_in(pg); bars_draw(pg); return; }
+    EraseRect(&pg->frame->r);
+    frames_draw(pg->frame);
+    draw_grow();
+}
+
+static Boolean activating;
+
+static void hilite_page(void)
+{
+    RgnHandle save;
+    Boolean cut;
+    if (pg == &br->top) return;     /* (mac_main.c's) */
+    cut = frames_clip(pg, &save);
+    if (pg->vscroll) HiliteControl(pg->vscroll, activating ? 0 : 255);
+    if (pg->hscroll) HiliteControl(pg->hscroll, activating ? 0 : 255);
+    if (cut) unclip(save);
+    if (pg->area_bars) areas_hilite(activating);
+}
+
+/* The window's frames' scroll bars, and their text areas', active or not */
+void frames_activate(Boolean on)
+{
+    activating = on;
+    each(&br->root, hilite_page);
+    if (br->top.area_bars) { pg = &br->top; areas_hilite(on); }
 }
 
 /* ------------------------------------------------------------ making frames */
@@ -136,8 +374,8 @@ static Boolean within(Frame *f, Page *p)
 }
 
 /* The page just read (pg) is a FRAMESET: its frames take its place in its frame, empty for
-   now (frames_load_kids loads them), and its own document goes. False if it isn't one. */
-Boolean frames_build(void)
+   now (load_kids loads them), and its own document goes. False if it isn't one. */
+static Boolean build(void)
 {
     FrameItem *items;
     Frame *f = pg->frame;
@@ -158,7 +396,7 @@ Boolean frames_build(void)
     page_drop();
     strcpy(pg->doc.title, title);
     pg->scroll_x = pg->scroll_y = 0;
-    place_frame(f, &f->r);
+    frames_place(f, &f->r);
     if (chosen) {
         long a;
         Page *p = largest(f, &a);
@@ -199,14 +437,14 @@ void frames_free(Frame *f)
         p->niframes = 0;
     }
     if (gone) br->cur = f->page ? f->page : &br->top;
-    if (f->page) place_frame(f, &f->r);
+    if (f->page) frames_place(f, &f->r);
 }
 
 /* ------------------------------------------------------------ where frames are */
 
 /* The page whose frame holds p, or an IFRAME's in it; NULL for a border or the toolbar. A
    frame's scroll bars reach a pixel past it, onto the line around it. */
-Page *frames_page_at(Point p)
+static Page *page_at(Point p)
 {
     Frame *f = &br->root;
     Page *at;
@@ -235,6 +473,20 @@ Page *frames_page_at(Point p)
     return at;
 }
 
+/* page_at (mac_main.c), in a window with frames: the page at p, and its scroll bar there */
+Page *frames_page_at(Point p, ControlHandle *c, short *part)
+{
+    Page *at = page_at(p);
+    ControlHandle b[2];
+    short i;
+    if (!at) return NULL;
+    b[0] = at->vscroll;
+    b[1] = at->hscroll;
+    for (i = 0; i < 2; i++)
+        if (b[i] && (*b[i])->contrlVis && PtInRect(p, &(*b[i])->contrlRect) && (*part = TestControl(b[i], p))) { *c = b[i]; break; }
+    return at;
+}
+
 /* A frame that scrolls only when it must (SCROLLING=AUTO), just laid out: a scroll bar if its
    page is taller than it, or none if it's shorter now. True if that changed, and the page has
    to be laid out again for its new width. */
@@ -244,16 +496,8 @@ Boolean frames_rebar(void)
     if (!pg->vbar && !pg->vscroll && !(pg->vscroll = new_bar())) return false;
     pg->vbar = !pg->vbar;
     page_geometry();
-    show_scroll_bar(pg->vscroll, pg->vbar);
+    show_bar(pg->vscroll, pg->vbar);
     return true;
-}
-
-/* SCROLLING=YES: both scroll bars always; NO: neither */
-void frames_fixed_bars(void)
-{
-    pg->vbar = pg->hbar = pg->scrolling == SCROLL_YES;
-    if (pg->vbar && !pg->vscroll) pg->vscroll = new_bar();
-    if (pg->hbar && !pg->hscroll) pg->hscroll = new_bar();
 }
 
 /* Where each of a FRAMESET's rows or columns starts, across or down, and its size; n of them */
@@ -281,19 +525,19 @@ static void slot_rect(Frame *f, short at, short size, Rect *r)
 }
 
 /* A FRAMESET's rows or columns, placed in it */
-void frames_split(Frame *f)
+static void frames_split(Frame *f)
 {
     short at[FRAMESET_MAX], size[FRAMESET_MAX], n, i;
     slots(f, at, size, &n);
     for (i = 0; i < f->nkids && i < n; i++) {
         Rect r;
         slot_rect(f, at[i], size[i], &r);
-        place_frame(&f->kids[i], &r);
+        frames_place(&f->kids[i], &r);
     }
 }
 
 /* The borders between a FRAMESET's rows or columns, and any of them it has no frame for */
-void frames_draw_borders(Frame *f)
+static void frames_draw_borders(Frame *f)
 {
     short at[FRAMESET_MAX], size[FRAMESET_MAX], n, i;
     slots(f, at, size, &n);
@@ -384,7 +628,7 @@ Boolean frames_border_click(Frame *f, Point p)
         free(f->sizes);
         f->sizes = copy_of(spec);
     }
-    place_frame(f, &f->r);
+    frames_place(f, &f->r);
     relayout_all(&f->kids[i]);
     relayout_all(&f->kids[i + 1]);
     InvalRect(&f->r);
@@ -412,7 +656,7 @@ static Boolean load_leaves(Frame *f, const char *from)
 
 /* Each frame's page of the FRAMESET just shown in f, one after another, each with its images
    and IFRAMEs before the next. Stop stops them all. */
-void frames_load_kids(Frame *f)
+static void load_kids(Frame *f)
 {
     Page *was = pg;
     char from[300];
@@ -424,7 +668,7 @@ void frames_load_kids(Frame *f)
 /* ------------------------------------------------------------ IFRAMEs */
 
 /* The page's IFRAMEs, each a frame with a page of its own, empty for now */
-void frames_find_iframes(void)
+static void find_iframes(void)
 {
     long i, n = 0;
     short k = 0;
@@ -463,7 +707,7 @@ static void inside(const Run *r, short top, Rect *in)
 static void place_iframe(Frame *f, const Rect *in)
 {
     Page *holder = f->holder;
-    place_frame(f, in);
+    frames_place(f, in);
     if (f->page) SectRect(&f->page->view_r, &holder->shown_r, &f->page->shown_r);
 }
 
@@ -521,14 +765,17 @@ void frames_draw_iframe(const Run *r, short top)
     }
     if (!f || !f->page || printing) return;
     place_iframe(f, &in);
+    if (EmptyRect(&f->page->shown_r)) return;
     pg = f->page;
+    drawing_page++;
     draw_page_in(pg);
-    page_bars_draw(pg);
+    drawing_page--;
+    bars_draw(pg);
     pg = holder;
 }
 
 /* The page's IFRAMEs' pages, one after another, after its own images */
-void frames_load_iframes(void)
+static void load_iframes(void)
 {
     Page *holder = pg;
     char from[300];
@@ -543,6 +790,27 @@ void frames_load_iframes(void)
         load(url, false, from, NULL, NULL);
         pg = holder;
     }
+}
+
+/* The page just read (pg) has a FRAMESET or an IFRAME (Page.targets): a FRAMESET becomes its
+   frames, and its own document goes (true), and an IFRAME is a frame in the page. */
+Boolean frames_parsed(void)
+{
+    frames_in_use = 1;
+    if ((pg->targets & TARGET_FRAMESET) && build()) {
+        frames_redraw_page();
+        set_status("");
+        return true;
+    }
+    if (pg->targets & TARGET_IFRAME) find_iframes();
+    return false;
+}
+
+/* Once a page is shown: the FRAMESET's frames, or the page's IFRAMEs, one after another */
+void frames_load_more(Boolean framed)
+{
+    if (framed) load_kids(pg->frame);
+    else load_iframes();
 }
 
 /* ------------------------------------------------------------ TARGET */
@@ -583,14 +851,13 @@ static long link_node(const Doc *d, const Run *r)
 /* Where a link (run r) or a form or an AREA (node) on the page being worked on loads, by its
    TARGET or else the page's BASE TARGET: the page of the frame it names (pg for its own),
    or NULL for a new window, for _blank or a name no frame has */
-Page *frames_target(const Run *r, long node)
+static Page *target(const Run *r, long node)
 {
     const Doc *d = &pg->doc;
     const char *t = NULL;
     char name[64];
     Frame *f = pg->frame, *to;
     long i;
-    frames_in_use = 1;
     if (r) node = link_node(d, r);
     if (node >= 0) t = html_attr(d, NODE(d, node), "target");
     for (i = 0; !t && i < d->nnodes; i++)
@@ -608,17 +875,32 @@ Page *frames_target(const Run *r, long node)
     return NULL;
 }
 
+/* Open url from a link (run r), or a form or AREA (node), on the page being worked on, in the
+   frame its TARGET names: a GET, or with content_type, a form's (a POST if there's a body) */
+void frames_go(const char *url, const Run *r, long node, const char *content_type, struct Body *body)
+{
+    char from[300];
+    Page *to;
+    frames_in_use = 1;
+    strcpy(from, pg->page_url);
+    if (!(to = target(r, node))) { if (!new_window()) return; }
+    else pg = to;
+    if (content_type) load(url, true, from, content_type[0] ? content_type : NULL, body);
+    else go(url, true, from);
+    pg = br->cur;
+}
+
 /* ------------------------------------------------------------ Back and Forward */
 
-/* Where the page being worked on is, for its history entries: a byte for each step from the
-   window's frame to its own, a FRAMESET's row or column (1 on), or a page's IFRAME (0x81 on) */
-void frames_where(char *out, int size)
+/* Where the page being worked on is, for the history: a byte for each step from the window's
+   frame to its own, a FRAMESET's row or column (1 on), or a page's IFRAME (0x81 on); "" for
+   the window's own page */
+static void where_now(char *out)
 {
-    char rev[20];
+    char rev[8];
     short n = 0, i;
     Frame *f = pg->frame;
-    frames_in_use = 1;
-    while (f && f != &br->root && n < (short)sizeof rev) {
+    while (f && f != &br->root && n < 7) {
         if (f->holder) {
             rev[n++] = (char)(0x81 + (f - f->holder->iframes));
             f = f->holder->frame;
@@ -627,9 +909,43 @@ void frames_where(char *out, int size)
             f = f->parent;
         } else break;
     }
-    if (n >= size) n = size - 1;
     for (i = 0; i < n; i++) out[i] = rev[n - 1 - i];
     out[n] = 0;
+}
+
+/* remember, once a window has frames: each entry with the frame it went to beside it */
+void frames_remember(const char *url, const char *from)
+{
+    short i, keep = history_size();
+    char *e, where[8];
+    frames_in_use = 1;
+    if (!br->hist_where && !(br->hist_where = calloc(HISTORY, sizeof *br->hist_where))) return;
+    where_now(where);
+    if (br->hist_pos >= 0 && !strcmp(br->history[br->hist_pos], url) && !strcmp(br->hist_where[br->hist_pos], where)) return;
+    for (i = br->hist_pos + 1; i < br->hist_len; i++) free(br->history[i]);
+    br->hist_len = br->hist_pos + 1;
+    while (br->hist_len >= keep) {
+        free(br->history[0]);
+        memmove(br->history, br->history + 1, (br->hist_len - 1) * sizeof(char *));
+        memmove(br->hist_where, br->hist_where + 1, (br->hist_len - 1) * sizeof *br->hist_where);
+        br->hist_len--;
+    }
+    br->hist_pos = br->hist_len - 1;
+    if (!(e = malloc(strlen(url) + strlen(from) + 3))) return;
+    strcpy(e, url);
+    strcpy(e + strlen(url) + 1, from);
+    e[strlen(url) + 1 + strlen(from) + 1] = 0;
+    br->history[br->hist_len] = e;
+    strcpy(br->hist_where[br->hist_len], where);
+    br->hist_pos = br->hist_len++;
+}
+
+/* Whether the current history entry went to the page being worked on */
+Boolean frames_here(void)
+{
+    char where[8];
+    where_now(where);
+    return !strcmp(br->hist_where[br->hist_pos], where);
 }
 
 static Frame *frame_of(const char *where)
@@ -648,18 +964,21 @@ static Frame *frame_of(const char *where)
     return f;
 }
 
-/* The page of the frame where says, or NULL if there's no such frame now */
-Page *frames_page_of(const char *where)
+/* The page the current history entry went to, for Reload: its frame's, or the window's own if
+   there's no such frame now */
+Page *frames_entry_page(void)
 {
-    Frame *f;
-    frames_in_use = 1;
-    return (f = frame_of(where)) ? page_of(f) : NULL;
+    Frame *f = frame_of(br->hist_where[br->hist_pos]);
+    Page *p = f ? page_of(f) : NULL;
+    return p ? p : &br->top;
 }
+
+#define WHERE(i) br->hist_where[i]
 
 /* The last history entry at or before i that went to the whole window, or -1 */
 static short whole(short i)
 {
-    while (i >= 0 && *entry_where(br->history[i])) i--;
+    while (i >= 0 && *WHERE(i)) i--;
     return i;
 }
 
@@ -669,13 +988,13 @@ static void replay(short from, short to, short at, short top)
 {
     short i, k;
     for (i = from + 1; i <= to && !stopped; i++) {
-        const char *where = entry_where(br->history[i]), *url = NULL;
+        const char *where = WHERE(i), *url = NULL;
         Frame *f;
         Page *p;
         char go_to[300];
-        for (k = from + 1; k < i; k++) if (!strcmp(entry_where(br->history[k]), where)) break;
+        for (k = from + 1; k < i; k++) if (!strcmp(WHERE(k), where)) break;
         if (k < i || !*where) continue;    /* that frame's done already */
-        for (k = at; k > top; k--) if (!strcmp(entry_where(br->history[k]), where)) { url = br->history[k]; break; }
+        for (k = at; k > top; k--) if (!strcmp(WHERE(k), where)) { url = br->history[k]; break; }
         if (!(f = frame_of(where)) || !(p = page_of(f))) continue;
         if (!url) url = f->src;
         if (!url) continue;
@@ -686,8 +1005,8 @@ static void replay(short from, short to, short at, short top)
     }
 }
 
-/* Back or Forward to history entry to, when a frame went somewhere between: each frame that
-   changed loads again as it was then. Going back past a page of the whole window loads it,
+/* Back or Forward to history entry to, once the window has had frames: each frame that
+   changed loads again as it was then. Going to another page of the whole window loads it,
    and then its frames as they were. */
 void frames_history(short to)
 {

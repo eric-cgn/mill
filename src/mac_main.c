@@ -61,9 +61,9 @@ static Jar jar;         /* cookies, while Mill runs */
 
 /* Full screen (see full_screen): the front window covers the whole screen, the menu bar
    hidden; just the page, and its scroll bars if the setting says so */
-static Browser *full;           /* that window, or NULL */
+Browser *full;                  /* that window, or NULL */
 static Rect full_was;           /* its content before, in global coordinates */
-static Boolean full_bars;       /* the setting, as it was when full screen began */
+Boolean full_bars;              /* the setting, as it was when full screen began */
 static short bar_height;        /* the menu bar's height while it's hidden, else 0 */
 static RgnHandle bar_rgn;       /* the menu bar's rectangle, added to the desktop while it's hidden */
 static long loaded_tick;        /* when loading last ended: an Escape from before then was a Stop */
@@ -71,69 +71,41 @@ static long loaded_tick;        /* when loading last ended: an Escape from befor
 
 /* ------------------------------------------------------------ geometry */
 
-/* The toolbar's buttons, and the window's view below it: the root frame's rectangle */
+/* The toolbar's buttons, and the window's own page's view below it, which is the root frame's
+   rectangle less the scroll bars */
 static void geometry(void)
 {
     Rect r = br->win->portRect;
+    Page *t = &br->top;
     if (br == full) {   /* no toolbar: its buttons are nowhere */
         SetRect(&br->back_r, 0, 0, 0, 0);
         br->fwd_r = br->reload_r = br->mill_r = br->back_r;
         SetRect(&br->root.r, 0, 0, r.right, r.bottom);
-        return;
+        SetRect(&t->view_r, 0, 0, r.right - (full_bars ? SCROLL - 1 : 0), r.bottom - (t->hbar ? SCROLL - 1 : 0));
+    } else {
+        SetRect(&br->back_r, 3, 3, 3 + TOOL_ICON, 3 + TOOL_ICON);  /* level with the address's text */
+        br->fwd_r = br->back_r;
+        OffsetRect(&br->fwd_r, 13, 0);
+        br->reload_r = br->fwd_r;
+        OffsetRect(&br->reload_r, 13, 0);
+        SetRect(&br->mill_r, r.right - SCROLL + 1, 0, r.right - SCROLL + 1 + MILL_ICON, MILL_H);  /* above the scroll bar */
+        SetRect(&br->root.r, 0, BAR + 1, r.right, r.bottom);
+        SetRect(&t->view_r, 0, BAR + 1, r.right - SCROLL + 1, r.bottom - (t->hbar ? SCROLL - 1 : 0));
     }
-    SetRect(&br->back_r, 3, 3, 3 + TOOL_ICON, 3 + TOOL_ICON);  /* level with the address's text */
-    br->fwd_r = br->back_r;
-    OffsetRect(&br->fwd_r, 13, 0);
-    br->reload_r = br->fwd_r;
-    OffsetRect(&br->reload_r, 13, 0);
-    SetRect(&br->mill_r, r.right - SCROLL + 1, 0, r.right - SCROLL + 1 + MILL_ICON, MILL_H);  /* above the scroll bar */
-    SetRect(&br->root.r, 0, BAR + 1, r.right, r.bottom);
-}
-
-/* Whether a page is at the window's bottom right, where the grow box is */
-static Boolean in_corner(const Page *p)
-{
-    return br != full && p->frame && p->frame->r.right == br->win->portRect.right && p->frame->r.bottom == br->win->portRect.bottom &&
-           !p->frame->holder;
-}
-
-/* Move a frame's scroll bar to r, if it isn't there */
-static void move_bar(ControlHandle c, short left, short top, short right, short bottom)
-{
-    Rect *now = &(*c)->contrlRect;
-    if (pg->frame->holder) { SetRect(now, left, top, right, bottom); return; }  /* an IFRAME's: moved as its page scrolls, drawn by it */
-    if (now->left != left || now->top != top) MoveControl(c, left, top);
-    if (now->right - now->left != right - left || now->bottom - now->top != bottom - top) SizeControl(c, right - left, bottom - top);
-}
-
-/* Where a page's view and its scroll bars are in its frame. A scroll bar's outer edges lie
-   on the lines around the frame (the toolbar's, a border's, or the window's own, off the
-   screen), as a Mac window's do. The page at the grow box leaves its corner to it. */
-void page_geometry(void)
-{
-    Rect o = pg->frame->r, v = o;
-    Boolean corner = in_corner(pg);
-    if (pg->vbar) v.right -= SCROLL - 1;
-    if (pg->hbar) v.bottom -= SCROLL - 1;
-    if (v.right < v.left) v.right = v.left;
-    if (v.bottom < v.top) v.bottom = v.top;
-    pg->view_r = v;
-    if (!pg->frame->holder) pg->shown_r = v;
-    if (pg->vscroll) move_bar(pg->vscroll, o.right - SCROLL + 1, o.top - 1, o.right + 1, corner || pg->hbar ? o.bottom - SCROLL + 2 : o.bottom + 1);
-    if (pg->hscroll) move_bar(pg->hscroll, o.left - 1, o.bottom - SCROLL + 1, corner || pg->vbar ? o.right - SCROLL + 2 : o.right + 1, o.bottom + 1);
+    t->shown_r = t->view_r;
 }
 
 /* The clip as it is, to put back with unclip. NULL if there wasn't the memory for a
    region (drawing on a NULL region would write over low memory); unclip then sets the
    clip to the whole window. */
-static RgnHandle keep_clip(void)
+RgnHandle keep_clip(void)
 {
     RgnHandle save = NewRgn();
     if (save) GetClip(save);
     return save;
 }
 
-static void unclip(RgnHandle save)
+void unclip(RgnHandle save)
 {
     if (!save) { ClipRect(&qd.thePort->portRect); return; }
     SetClip(save);
@@ -148,7 +120,7 @@ static void watch_cursor(void)
 }
 
 /* Drawing limited to r, within the part of the page that shows; returns the clip to put back */
-static RgnHandle clip_to(const Rect *r)
+RgnHandle clip_to(const Rect *r)
 {
     RgnHandle save = keep_clip();
     Rect c;
@@ -157,43 +129,13 @@ static RgnHandle clip_to(const Rect *r)
     return save;
 }
 
-/* An IFRAME's page (p) draws its scroll bars only where its frame shows in the page it's in:
-   true if the clip was cut to that, with the clip to put back in *save */
-static Boolean clip_iframe(const Page *p, RgnHandle *save)
-{
-    Rect cut;
-    if (!p->frame->holder) return false;
-    SectRect(&p->frame->r, &p->frame->holder->shown_r, &cut);
-    *save = keep_clip();
-    ClipRect(&cut);
-    return true;
-}
-
-/* The page at the bottom left of the window, where the status message goes */
-static Page *status_page(void)
-{
-    Frame *f = &br->root;
-    while (f->kids) f = f->cols ? &f->kids[0] : &f->kids[f->nkids - 1];
-    return f->page ? f->page : &br->top;
-}
-
-/* Each page of a window's frames, and of their IFRAMEs, outer ones first: fn is called with
-   pg set to it */
-static void each_page(Frame *f, void (*fn)(void))
-{
-    short i;
-    if (f->kids) { for (i = 0; i < f->nkids; i++) each_page(&f->kids[i], fn); return; }
-    if (!f->page) return;
-    pg = f->page;
-    fn();
-    for (i = 0; i < f->page->niframes; i++) each_page(&f->page->iframes[i], fn);
-}
-
-/* each_page, for the window br, coming back to the page being worked on */
+/* each_page (mac_frames.c) for the window br: fn is called with pg set to each of its pages,
+   and pg comes back to the page being worked on. A window without frames has just its own. */
 static void each_page_of(void (*fn)(void))
 {
     Page *was = pg;
-    each_page(&br->root, fn);
+    if (br->root.kids || br->top.niframes) frames_each(fn);
+    else { pg = &br->top; fn(); }
     pg = was;
 }
 
@@ -284,7 +226,7 @@ static void draw_page(short only);
 static void status_box(Rect *r)
 {
     short w;
-    const Rect *v = &status_page()->view_r;
+    const Rect *v = br->root.kids ? &frames_status_page()->view_r : &br->top.view_r;    /* the bottom left page's */
     TextFont(kFontIDGeneva);
     TextSize(9);
     TextFace(0);
@@ -293,7 +235,7 @@ static void status_box(Rect *r)
     SetRect(r, v->left, v->bottom - 13, v->left + w, v->bottom);
 }
 
-static short drawing_page;      /* draw_page: how deep (an IFRAME's page is drawn in its own) */
+short drawing_page;             /* an IFRAME's page is being drawn in its own (frames_draw_iframe) */
 Boolean printing;               /* draw_page is drawing on paper */
 
 static void draw_status(void)
@@ -1041,6 +983,7 @@ static Boolean images_collect(void)
         if (n->tag != TAG_IMG) {
             /* a FRAMESET or an IFRAME, or a link or form that names a frame, needs the frames' code */
             if (n->tag == TAG_IFRAME) pg->targets |= TARGET_IFRAME;
+            else if (n->tag == TAG_TEXTAREA) pg->targets |= TARGET_AREAS;
             else if (n->tag == TAG_FRAMESET) pg->targets |= TARGET_FRAMESET;
             else if ((n->tag == TAG_A || n->tag == TAG_AREA || n->tag == TAG_FORM || n->tag == TAG_BASE) && html_attr(&pg->doc, n, "target"))
                 pg->targets |= TARGET_LINKS;
@@ -1242,30 +1185,6 @@ static Rect text_part(const Field *f, Rect box)
     return box;
 }
 
-/* The scroll bar of text area i, made the first time it's needed; NULL if there's no memory.
-   It's drawn by the page, where the text area is (draw_area_bar), so it isn't shown to the
-   Control Manager, which would draw it wherever it was last. */
-static ControlHandle area_control(long i)
-{
-    Rect r;
-    if (!pg->area_bars && !(pg->area_bars = calloc(pg->forms.n, sizeof(ControlHandle)))) return NULL;
-    if (!pg->area_bars[i]) {
-        SetRect(&r, -32000, -32000, -32000 + SCROLL, -32000 + 32);
-        if ((pg->area_bars[i] = NewControl(br->win, &r, "\p", false, 0, 0, 0, scrollBarProc, i))) (*pg->area_bars[i])->contrlVis = 255;
-    }
-    return pg->area_bars[i];
-}
-
-/* The page's text area scroll bars, out of the way until it's drawn again: those it
-   draws are put back where their text areas are */
-static void park_area_bars(void)
-{
-    long i;
-    if (!pg->area_bars) return;
-    for (i = 0; i < pg->forms.n; i++) if (pg->area_bars[i]) SetRect(&(*pg->area_bars[i])->contrlRect, -32000, -32000, -32000 + SCROLL, -32000 + 32);
-}
-
-
 /* How tall a text area's text is, laid out in inner, in pixels */
 static long area_height(const Field *f, const Rect *inner)
 {
@@ -1279,22 +1198,6 @@ static long area_height(const Field *f, const Rect *inner)
     h = (long)(*te)->nLines * (*te)->lineHeight;
     TEDispose(te);
     return h;
-}
-
-/* Text area i's scroll bar, along the right of its box, for text scrolled up by top of height
-   in a view of view pixels. Its units are lines, and it's empty if the text all fits. The clip
-   is the page's already. */
-static void draw_area_bar(long i, const Rect *box, long top, long height, long view, short line)
-{
-    ControlHandle c;
-    long most = height > view ? (height - view + line - 1) / line : 0;
-    if (printing || !(c = area_control(i))) return;
-    SetRect(&(*c)->contrlRect, box->right - AREA_BAR, box->top, box->right, box->bottom);
-    (*c)->contrlMax = (short)(most > 32000 ? 32000 : most);
-    top = (top + line - 1) / line;
-    (*c)->contrlValue = (short)(top > (*c)->contrlMax ? (*c)->contrlMax : top < 0 ? 0 : top);
-    (*c)->contrlHilite = br->win == FrontWindow() ? 0 : 255;
-    Draw1Control(c);
 }
 
 static void draw_button(const Rect *b, const char *label)
@@ -1347,7 +1250,7 @@ static void draw_text_box(const Field *f, const Rect *box, Boolean focused)
     if (f->type == FIELD_TEXTAREA) {
         long top = focused ? (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top : f->scroll;
         save = clip_to(box);
-        draw_area_bar(f - pg->forms.fields, box, top, area_height(f, &inner), inner.bottom - inner.top, ctl_line(NULL));
+        if (!printing) areas_draw(f - pg->forms.fields, box, top, area_height(f, &inner), inner.bottom - inner.top, ctl_line(NULL));
         unclip(save);
     }
 }
@@ -1637,7 +1540,6 @@ static void draw_page(short only)
     Rect area = pg->shown_r, under;
     Boolean part = page_limited;
     if (page_limited) SectRect(&pg->shown_r, &page_limit, &area);
-    if (EmptyRect(&area)) return;
     if (only >= 0 && pg->have_page && pg->images[only].bm.mask_h) {
         /* an image the page shows through: the page under it is drawn again first,
            over what stood in for it while it loaded */
@@ -1647,13 +1549,12 @@ static void draw_page(short only)
     }
     save = keep_clip();
     ClipRect(&area);
-    drawing_page++;
     painter->page(&pg->lay);  /* the page's background, which EraseRect fills */
     if (only < 0) {
         EraseRect(&area);
         if (!part && pg == br->cur) br->focus_shown = false;
         /* the controls drawn with the page are put where it draws them */
-        if (pg->area_bars && !printing) park_area_bars();
+        if (pg->area_bars && !printing) areas_park();
         if (pg->niframes && !printing) frames_park_iframes(pg);
     }
     if (pg->have_page) {
@@ -1743,7 +1644,6 @@ static void draw_page(short only)
         if (only < 0 && br->focus < -1 && pg == br->cur) sel_invert(br->sel_a, br->sel_b);
     }
     painter->done();
-    drawing_page--;
     unclip(save);
     draw_status();  /* the message stays over the page */
 }
@@ -1759,26 +1659,23 @@ void draw_page_in(Page *p)
     pg = was;
 }
 
-static long max_scroll(void)
+long max_scroll(void)
 {
     long m = pg->have_page ? pg->lay.height - (pg->view_r.bottom - pg->view_r.top) : 0;
     return m > 0 ? m : 0;
 }
 
-/* A page's scroll bar's maximum (unless max < 0) and value. An IFRAME's are drawn only where
-   its frame shows in its page. */
+/* A page's scroll bar's maximum (unless max < 0) and value. A frame may have none, and an
+   IFRAME's is drawn only where it shows (mac_frames.c). */
 static void set_bar(ControlHandle c, short max, short value)
 {
-    RgnHandle save;
-    Boolean cut;
     if (!c) return;
-    cut = clip_iframe(pg, &save);
+    if (pg->frame->holder) { frames_set_bar(c, max, value); return; }
     if (max >= 0) SetControlMaximum(c, max);
     SetControlValue(c, value);
-    if (cut) unclip(save);
 }
 
-static void update_scroll(void)
+void update_scroll(void)
 {
     long m = max_scroll();
     pg->scroll_scale = (short)(m / 30000 + 1);
@@ -1797,45 +1694,50 @@ static void scroll_to(long y)
     draw_view();
 }
 
-static long max_scroll_x(void)
+long max_scroll_x(void)
 {
     long m = pg->hbar || NO_BARS || pg->scrolling == SCROLL_NO ? pg->page_w - (pg->view_r.right - pg->view_r.left) : 0;
     return m > 0 ? m : 0;
 }
 
-/* A frame's scroll bar, made when it's first needed, hidden; NULL if there's no memory */
-ControlHandle new_bar(void)
+/* The horizontal scroll bar runs along the bottom, beside the grow box */
+static void place_hbar(void)
 {
-    Rect t;
-    SetRect(&t, -32000, -32000, -32000 + SCROLL, -32000 + 32);
-    return NewControl(br->win, &t, "\p", false, 0, 0, 0, scrollBarProc, 0);
+    Rect r = br->win->portRect;
+    MoveControl(br->top.hscroll, -1, r.bottom - SCROLL + 1);
+    SizeControl(br->top.hscroll, r.right - SCROLL + 3, SCROLL);
 }
 
-/* Show or hide one of a page's scroll bars. An IFRAME's shows when its page draws it. */
-void show_scroll_bar(ControlHandle c, Boolean on)
+/* The vertical one down the right, below the toolbar and above the grow box; in full
+   screen from the top, and to the bottom when there's no horizontal one */
+static void place_vbar(void)
 {
-    if (!c || (*c)->contrlVis == (on ? 255 : 0)) return;
-    if (pg->frame->holder) (*c)->contrlVis = on ? 255 : 0;
-    else if (on) ShowControl(c);
-    else HideControl(c);
+    Rect r = br->win->portRect;
+    short top = br == full ? -1 : BAR, bottom = br == full && !br->top.hbar ? r.bottom + 1 : r.bottom - SCROLL + 2;
+    MoveControl(br->top.vscroll, r.right - SCROLL + 1, top);
+    SizeControl(br->top.vscroll, SCROLL, bottom - top);
 }
 
 /* Show the horizontal scroll bar when the page is wider than the view, else give its
-   room to the page */
+   room to the page. A frame's is mac_frames.c's. */
 static void fit_hbar(void)
 {
-    Boolean need = pg->have_page && !NO_BARS && pg->scrolling != SCROLL_NO &&
-                   (pg->scrolling == SCROLL_YES || pg->page_w > pg->view_r.right - pg->view_r.left);
+    Boolean need;
+    if (pg != &br->top) { frames_fit_hbar(); return; }
+    need = pg->have_page && !NO_BARS && pg->page_w > pg->view_r.right - pg->view_r.left;
     if (need != pg->hbar) {
         pg->hbar = need;
-        if (need && !pg->hscroll) pg->hscroll = new_bar();
-        page_geometry();
-        show_scroll_bar(pg->hscroll, pg->hbar);
+        geometry();
+        place_hbar();
+        if (br == full) place_vbar();
+        if (pg->hbar) ShowControl(pg->hscroll);
+        else HideControl(pg->hscroll);
         if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
         update_scroll();
     }
     if (pg->scroll_x > max_scroll_x()) pg->scroll_x = max_scroll_x();
-    set_bar(pg->hscroll, (short)max_scroll_x(), (short)pg->scroll_x);
+    SetControlMaximum(pg->hscroll, (short)max_scroll_x());
+    SetControlValue(pg->hscroll, (short)pg->scroll_x);
 }
 
 static void scroll_x_to(long x)
@@ -1912,7 +1814,7 @@ static int relayout(void)
 
 /* Just the grow box: DrawGrowIcon also outlines a horizontal scroll bar that's often
    not there */
-static void draw_grow(void)
+void draw_grow(void)
 {
     Rect g = br->win->portRect;
     RgnHandle save;
@@ -1925,59 +1827,32 @@ static void draw_grow(void)
     unclip(save);
 }
 
-/* A page's own scroll bars (pg is p). An IFRAME's are drawn only where it shows in its page. */
-void page_bars_draw(Page *p)
-{
-    RgnHandle save;
-    Boolean cut = clip_iframe(p, &save);
-    if (p->vscroll) Draw1Control(p->vscroll);
-    if (p->hscroll) Draw1Control(p->hscroll);
-    if (cut) unclip(save);
-}
-
-/* A frame and everything in it: its page and scroll bars, or its rows or columns and the
-   borders between them */
-void draw_frame(Frame *f)
-{
-    Page *was = pg;
-    short i;
-    if (f->kids) {
-        frames_draw_borders(f);
-        for (i = 0; i < f->nkids; i++) draw_frame(&f->kids[i]);
-        return;
-    }
-    if (!f->page) return;
-    pg = f->page;
-    draw_view();
-    page_bars_draw(pg);
-    pg = was;
-}
-
 /* The whole window, now rather than at the next update event. Each control is drawn by
    what it's in, so a text area's scroll bar under the toolbar stays hidden. */
 static void redraw(void)
 {
+    Page *was = pg;
     SetPort(br->win);
     EraseRect(&br->win->portRect);
     draw_toolbar();
-    draw_frame(&br->root);
+    if (br->root.kids) frames_draw(&br->root);
+    else {
+        pg = &br->top;
+        draw_view();
+        Draw1Control(pg->vscroll);
+        Draw1Control(pg->hscroll);
+        pg = was;
+    }
     draw_grow();
     draw_status();
     ValidRect(&br->win->portRect);
 }
 
-/* The page being worked on, now: the whole window for its own page, else just the frame */
+/* The page being worked on, now: the whole window for its own page, else just its frame */
 static void redraw_page(void)
 {
-    if (pg == &br->top) { redraw(); return; }
-    SetPort(br->win);
-    if (pg->frame->holder) { draw_view(); page_bars_draw(pg); }
-    else {
-        EraseRect(&pg->frame->r);
-        draw_frame(pg->frame);
-        draw_grow();
-    }
-    draw_status();
+    if (pg == &br->top) redraw();
+    else frames_redraw_page();
 }
 
 /* ------------------------------------------------------------ windows */
@@ -2026,23 +1901,6 @@ static void update_window(WindowPtr w)
     SetPort(old);
 }
 
-static Boolean activating;
-
-/* A page's scroll bars, and its text areas', active or not */
-static void hilite_page(void)
-{
-    long i;
-    RgnHandle save;
-    Boolean cut = clip_iframe(pg, &save);
-    if (pg->vscroll) HiliteControl(pg->vscroll, activating ? 0 : 255);
-    if (pg->hscroll) HiliteControl(pg->hscroll, activating ? 0 : 255);
-    if (cut) unclip(save);
-    if (!pg->area_bars) return;
-    save = clip_to(&pg->shown_r);
-    for (i = 0; i < pg->forms.n; i++) if (pg->area_bars[i]) HiliteControl(pg->area_bars[i], activating ? 0 : 255);
-    unclip(save);
-}
-
 /* A window coming to the front, or going behind another: its scroll bars, its typing,
    and its grow box show which one is active */
 static void activate(WindowPtr w, Boolean on)
@@ -2053,8 +1911,10 @@ static void activate(WindowPtr w, Boolean on)
     use(x);
     te = x->focus >= 0 && pg->forms.fields[x->focus].type != FIELD_PASSWORD ? x->field_te : x->url_te;
     if (x->focus > -2) { if (on) TEActivate(te); else TEDeactivate(te); }
-    activating = on;
-    each_page_of(hilite_page);
+    HiliteControl(x->top.vscroll, on ? 0 : 255);
+    HiliteControl(x->top.hscroll, on ? 0 : 255);
+    if (x->root.kids || x->top.niframes) frames_activate(on);
+    else if (x->top.area_bars) { pg = &x->top; areas_hilite(on); }
     draw_grow();
     use(was ? was : x);
 }
@@ -2121,7 +1981,7 @@ static void area_bar_update(const Field *f)
     inner = text_part(f, box);
     save = clip_to(&box);
     control_font();
-    draw_area_bar(f - pg->forms.fields, &box, (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top, area_height(f, &inner),
+    areas_draw(f - pg->forms.fields, &box, (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top, area_height(f, &inner),
                   inner.bottom - inner.top, (*br->field_te)->lineHeight);
     unclip(save);
 }
@@ -2208,7 +2068,7 @@ static void te_click(Point p, Boolean shift, TEHandle te)
 }
 
 /* Type in a field: a text field, password field, or text area */
-static void focus_field(long i, const Point *click, Boolean shift)
+void focus_field(long i, const Point *click, Boolean shift)
 {
     Field *f = &pg->forms.fields[i];
     Rect box;
@@ -2391,49 +2251,13 @@ static void response_dispose(Response *r)
    scroll bars */
 void page_drop(void)
 {
-    long i;
     if (pg->have_page) { layout_free(&pg->lay); images_free(); html_free(&pg->doc); }
-    for (i = 0; pg->area_bars && i < pg->forms.n; i++) if (pg->area_bars[i]) DisposeControl(pg->area_bars[i]);
-    free(pg->area_bars);
-    pg->area_bars = NULL;
+    if (pg->area_bars) areas_dispose();
     forms_free(&pg->forms);
     free(pg->form_base);
     pg->form_base = NULL;
     pg->have_page = false;
     pg->targets = 0;
-}
-
-/* A page of a frame, empty, with the frame's margins and scrolling as frames_build left them;
-   NULL if there's no memory */
-Page *page_new(Frame *f)
-{
-    Page *p = calloc(1, sizeof(Page));
-    if (!p) return NULL;
-    p->frame = f;
-    p->scroll_scale = 1;
-    p->scrolling = SCROLL_AUTO;
-    f->page = p;
-    return p;
-}
-
-/* Let go of a frame's page and everything in it: its frames and its scroll bars. The
-   window's own page stays, empty. */
-void page_free(Page *p)
-{
-    Page *was = pg;
-    pg = p;
-    if (p->frame->kids || p->niframes) frames_free(p->frame);
-    page_drop();
-    plugin_drop(p->held);
-    p->held = NULL;
-    if (br->cur == p) br->cur = &br->top;
-    if (p != &br->top) {
-        if (p->vscroll) DisposeControl(p->vscroll);
-        if (p->hscroll) DisposeControl(p->hscroll);
-        p->frame->page = NULL;
-        free(p);
-    }
-    pg = was == p ? NULL : was;
 }
 
 static Boolean leaving;      /* a new page is loading, and the one shown can go */
@@ -2586,7 +2410,7 @@ static Boolean leaves_page(Point p, const EventRecord *ev);
 static void track_scroll(ControlHandle c, short part, Point p)
 {
     RgnHandle save;
-    Boolean cut = clip_iframe(pg, &save);
+    Boolean cut = pg->frame->holder && frames_clip(pg, &save);   /* an IFRAME's: only where it shows */
     if (part == inThumb) {
         TrackControl(c, p, NULL);
         if (cut) { unclip(save); cut = false; }
@@ -2598,26 +2422,15 @@ static void track_scroll(ControlHandle c, short part, Point p)
     if (cut) unclip(save);
 }
 
-/* The page whose frame holds p, or an IFRAME's in it; NULL for a border or the toolbar. A
-   frame's scroll bars reach a pixel past it, onto the line around it. */
-static Page *page_at(Point p)
+/* The page whose frame holds p (an IFRAME's, if it's in one), or NULL for a frame's border;
+   and in *c, the page's own scroll bar that p is on, with its part, or NULL. Without frames,
+   it's the window's own page, whose scroll bars are the window's. */
+static Page *page_at(Point p, ControlHandle *c, short *part)
 {
-    Rect r = br->root.r;
-    if (br->root.kids || br->top.niframes) return frames_page_at(p);
-    InsetRect(&r, -1, -1);
-    return PtInRect(p, &r) ? &br->top : NULL;
-}
-
-/* The scroll bar of page at that p is on, and its part; NULL if none */
-static ControlHandle bar_at(Page *at, Point p, short *part)
-{
-    ControlHandle c[2];
-    short i;
-    c[0] = at->vscroll;
-    c[1] = at->hscroll;
-    for (i = 0; i < 2; i++)
-        if (c[i] && (*c[i])->contrlVis && PtInRect(p, &(*c[i])->contrlRect) && (*part = TestControl(c[i], p))) return c[i];
-    return NULL;
+    *c = NULL;
+    if (br->root.kids || br->top.niframes) return frames_page_at(p, c, part);
+    if ((*part = FindControl(p, br->win, c)) && *c != br->top.vscroll && *c != br->top.hscroll) *c = NULL;
+    return &br->top;
 }
 
 /* Page Up, Page Down, Home, End, and the up and down arrows move the page, except that the
@@ -2672,9 +2485,9 @@ static Boolean stop_asked(void)
                 stopped = true;
             } else if (scroll_while_loading && w == FrontWindow()) {
                 /* any frame scrolls, and a link in any of them stops loading */
-                Page *was = pg, *at = page_at(p);
+                Page *was = pg, *at = page_at(p, &c, &part);
                 if (at) pg = at;
-                if (at && (c = bar_at(at, p, &part))) {
+                if (c) {
                     GetNextEvent(mDownMask, &e);
                     track_scroll(c, part, p);
                 } else if (leaves_page(p, &e)) {
@@ -3646,21 +3459,18 @@ static void show_url(const char *url)
     InvalRect(&(*br->url_te)->viewRect);
 }
 
-/* A history entry is four strings, one after the other, and nothing else (no page,
+/* A history entry is three strings, one after the other, and nothing else (no page,
    layout, or images; Back loads the page again): the address; the page it came from
-   ("" for none), so Reload can say the same again; what was typed in its forms when
+   ("" for none), so Reload can say the same again; and what was typed in its forms when
    it was left ("" for nothing), 'S' if that was sent or 'K' if not, then forms_save's
-   text; and the frame it went to, as frames_where says, or "" for the whole window. At most
-   history_size() are kept, oldest going first. */
-const char *entry_where(const char *e);
-
+   text. At most history_size() are kept, oldest going first. Once a window has frames, which
+   frame each entry went to is kept beside it (hist_where, mac_frames.c). */
 static void remember(const char *url, const char *from)
 {
     short i, keep = history_size();
-    char *e, where[20];
-    where[0] = 0;
-    if (pg != &br->top) frames_where(where, sizeof where);
-    if (br->hist_pos >= 0 && !strcmp(br->history[br->hist_pos], url) && !strcmp(entry_where(br->history[br->hist_pos]), where)) return;
+    char *e;
+    if (pg != &br->top || br->hist_where) { frames_remember(url, from); return; }
+    if (br->hist_pos >= 0 && !strcmp(br->history[br->hist_pos], url)) return;
     for (i = br->hist_pos + 1; i < br->hist_len; i++) free(br->history[i]);
     br->hist_len = br->hist_pos + 1;
     while (br->hist_len >= keep) {
@@ -3670,11 +3480,10 @@ static void remember(const char *url, const char *from)
         br->hist_len--;
     }
     br->hist_pos = br->hist_len - 1;
-    if (!(e = malloc(strlen(url) + strlen(from) + strlen(where) + 4))) return;
+    if (!(e = malloc(strlen(url) + strlen(from) + 3))) return;
     strcpy(e, url);
     strcpy(e + strlen(url) + 1, from);
     e[strlen(url) + 1 + strlen(from) + 1] = 0;
-    strcpy(e + strlen(url) + 1 + strlen(from) + 2, where);
     br->history[br->hist_len] = e;
     br->hist_pos = br->hist_len++;
 }
@@ -3686,42 +3495,26 @@ static const char *entry_forms(const char *e)
     return e + strlen(e) + 1;
 }
 
-/* ...and the frame it went to: "" for the whole window */
-const char *entry_where(const char *e)
-{
-    e = entry_forms(e);
-    return e + strlen(e) + 1;
-}
-
-/* Whether the page being worked on is where history entry e went */
-static Boolean entry_here(const char *e)
-{
-    char where[20];
-    where[0] = 0;
-    if (pg != &br->top) frames_where(where, sizeof where);
-    return !strcmp(entry_where(e), where);
-}
+/* Whether the current history entry went to the page being worked on: with frames, which
+   frame it went to says */
+#define ENTRY_HERE() (!br->hist_where || frames_here())
 
 /* Keep what's typed in the page being left with its history entry, for Back and
    Forward to bring back; sent says the form is being submitted */
 static void keep_form_state(Boolean sent)
 {
     char *e, *state = NULL;
-    const char *where;
-    long head, n;
-    if (!pg->have_page || br->hist_pos < 0 || strcmp(br->history[br->hist_pos], pg->page_url) || !entry_here(br->history[br->hist_pos])) return;
+    long head;
+    if (!pg->have_page || br->hist_pos < 0 || strcmp(br->history[br->hist_pos], pg->page_url) || !ENTRY_HERE()) return;
     keep_typing();
     if (pg->forms.n) state = forms_save(&pg->forms, &pg->doc);
     e = br->history[br->hist_pos];
     head = entry_forms(e) - e;
-    where = entry_where(e);
     if (!state && !e[head]) return;     /* nothing then, nothing now */
-    if (!(e = malloc(head + (state ? strlen(state) + 2 : 1) + strlen(where) + 1))) { free(state); return; }
+    if (!(e = malloc(head + (state ? strlen(state) + 2 : 1)))) { free(state); return; }
     memcpy(e, br->history[br->hist_pos], head);
     if (state) { e[head] = sent ? 'S' : 'K'; strcpy(e + head + 1, state); }
     else e[head] = 0;
-    n = head + strlen(e + head) + 1;
-    strcpy(e + n, where);
     free(state);
     free(br->history[br->hist_pos]);
     br->history[br->hist_pos] = e;
@@ -4346,13 +4139,13 @@ static Boolean save_url(const char *url, const char *from, Boolean browse);
 static void arm_refresh(long secs, Boolean back);
 static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Boolean resume, Boolean browse);
 
-/* The frames' code, moved high before it's first called, so it doesn't split the free memory
+/* A segment's code (frames', or text areas'), moved high before it's first called, so it doesn't split the free memory
    below it. The jump table then finds it loaded and locks it there (as plugin_load does for a
    built-in). */
-static void frames_high(void)
+static void seg_high(const unsigned char *name, short in_use)
 {
     Handle h;
-    if (!frames_in_use && (h = GetNamedResource('CODE', SEGMENT_mac_frames)) != NULL) MoveHHi(h);
+    if (!in_use && (h = GetNamedResource('CODE', name)) != NULL) MoveHHi(h);
 }
 
 /* Whether the last load showed a page without an error: all of a 2xx reply */
@@ -4521,7 +4314,7 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     pg->have_page = pg->doc.nnodes > 0;
     if (!pg->have_page) { html_free(&pg->doc); set_status("Stopped."); goto done; }
     if (forms_build(&pg->forms, &pg->doc)) { forms_free(&pg->forms); out_of_memory(); }
-    else if (back && pg->forms.n && br->hist_pos >= 0 && *entry_forms(br->history[br->hist_pos]) && entry_here(br->history[br->hist_pos])) {
+    else if (back && pg->forms.n && br->hist_pos >= 0 && *entry_forms(br->history[br->hist_pos]) && ENTRY_HERE()) {
         /* back to a page left with things typed in it: they come back. If they'd been
            sent, they aren't changes to warn about until something else is changed. */
         const char *state = entry_forms(br->history[br->hist_pos]);
@@ -4540,18 +4333,16 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     if (record) remember(shown_url, referrer);
     set_title(pg->doc.title[0] ? pg->doc.title : shown_url);
     if (!images_collect()) out_of_memory();
+    if (pg->targets & TARGET_AREAS) seg_high(SEGMENT_mac_areas, areas_in_use);
     pg->scroll_x = 0;
     if ((pg->targets & (TARGET_FRAMESET | TARGET_IFRAME)) && !source) {
         /* a FRAMESET becomes its frames, and its own document goes; an IFRAME is a frame in the page */
-        frames_high();
-        if ((pg->targets & TARGET_FRAMESET) && (framed = frames_build())) {
-            redraw_page();
-            set_status("");
+        seg_high(SEGMENT_mac_frames, frames_in_use);
+        if ((framed = frames_parsed())) {
             page_whole = !failed && h.code >= 200 && h.code < 300 && !resp.closed;
             shown = true;
             goto done;
         }
-        if (pg->targets & TARGET_IFRAME) frames_find_iframes();
     }
     if (relayout() == -1) out_of_memory();
     pg->scroll_y = 0;
@@ -4593,10 +4384,7 @@ done:
     leaving = false;
     response_dispose(&resp);
     /* then a FRAMESET's frames, or a page's IFRAMEs, one after another, unless it was stopped */
-    if (shown && !stopped) {
-        if (framed) frames_load_kids(pg->frame);
-        else if (pg->niframes) frames_load_iframes();
-    }
+    if (shown && !stopped && (framed || pg->niframes)) frames_load_more(framed);
     set_loading(false);
     InitCursor();
     InvalRect(pg == &br->top ? &br->win->portRect : &pg->frame->r);
@@ -4639,7 +4427,7 @@ static Boolean may_leave(const char *what)
 /* What you type, choose from a menu, or go back to opens anything; pages can't reach
    across kinds of address. from is the page a link was on, or NULL, and then it opens in
    the whole window, not a frame. */
-Boolean go(const char *url, Boolean record, const char *from)
+__attribute__((noinline)) Boolean go(const char *url, Boolean record, const char *from)
 {
     Boolean shown;
     if (!from) pg = &br->top;
@@ -4684,8 +4472,8 @@ static void go_history(short delta)
     if (to < 0 || to >= br->hist_len || !may_leave("Leave this page?")) return;
     keep_form_state(false);     /* while hist_pos is still this page's */
     forms_kept = true;
-    if (*entry_where(br->history[br->hist_pos]) || *entry_where(br->history[to])) {
-        /* a frame went somewhere: it comes back, a frame at a time */
+    if (br->hist_where) {
+        /* a frame may have gone somewhere: it comes back, a frame at a time */
         frames_history(to);
         pg = br->cur;
         return;
@@ -4705,8 +4493,7 @@ static void reload(void)
     const char *h;
     if (br->hist_pos < 0) return;
     h = br->history[br->hist_pos];
-    pg = *entry_where(h) ? frames_page_of(entry_where(h)) : &br->top;
-    if (!pg) pg = &br->top;
+    pg = br->hist_where ? frames_entry_page() : &br->top;
     if (may_leave("Leave this page?")) {
         reloading = true;
         load(h, false, h + strlen(h) + 1, NULL, NULL);
@@ -4896,19 +4683,6 @@ static Boolean save_url(const char *url, const char *from, Boolean browse)
     return save_to(url, from, &spec, part == PART_RESUME, browse);
 }
 
-/* Where a link (run r) or a form (node) on the page being worked on loads, by its TARGET or
-   the page's BASE TARGET, which the frames' code reads when the page has any: pg is set to
-   that frame's page, or to a new window's. from gets the page's address first. False if
-   there's no memory for the window. */
-static Boolean aim(const Run *r, long node, char *from)
-{
-    Page *to = pg;
-    strcpy(from, pg->page_url);
-    if ((pg->targets & TARGET_LINKS) && !(to = frames_target(r, node))) return new_browser((WindowPtr)-1) != NULL;
-    pg = to;
-    return true;
-}
-
 /* Send a form, as its field by (a button, or -1 for Return in a text field) sends it */
 static void submit(long form, long by, short x, short y)
 {
@@ -4929,12 +4703,11 @@ static void submit(long form, long by, short x, short y)
             Body *body = body_new(&s, why, sizeof why);
             if (!body) set_status(why);
             else {
-                char from[300];
                 strcpy(content_type, body_type(body));
                 keep_form_state(true);
                 forms_kept = true;
-                if (aim(NULL, form, from)) load(target, true, from, content_type, body);
-                pg = br->cur;
+                if (pg->targets & TARGET_LINKS) frames_go(target, NULL, form, content_type, body);
+                else load(target, true, pg->page_url, content_type, body);
                 body_free(body);
             }
             UnloadSeg((void *)body_new);    /* sending's code, only while it's used */
@@ -4942,13 +4715,12 @@ static void submit(long form, long by, short x, short y)
             if ((q = strchr(target, '?'))) *q = 0;
             if (strlen(target) + s.len + 2 > sizeof target) set_status("This form\325s data is too long for an address.");
             else {
-                char from[300];
                 strcat(target, "?");
                 strcat(target, s.data);
                 keep_form_state(true);
                 forms_kept = true;
-                if (aim(NULL, form, from)) load(target, true, from, NULL, NULL);
-                pg = br->cur;
+                if (pg->targets & TARGET_LINKS) frames_go(target, NULL, form, "", NULL);
+                else load(target, true, pg->page_url, NULL, NULL);
             }
         }
     }
@@ -4988,14 +4760,14 @@ static const Run *waiting_image_at(Point p)
 
 static void follow(const Run *r)
 {
-    char target[300], from[300];
+    char target[300];
     if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target)) {
         set_status("Mill can\325t open this kind of address.");
         return;
     }
     if (!may_follow(target)) { set_status(FILE_MSG); return; }
-    if (aim(r, -1, from)) go(target, true, from);
-    pg = br->cur;
+    if (pg->targets & TARGET_LINKS) frames_go(target, r, -1, NULL, NULL);
+    else go(target, true, pg->page_url);
 }
 
 /* A run's box in the window */
@@ -5045,10 +4817,9 @@ static int map_target(Point p, const Run *r, char *out, int size)
 
 static void go_map(const char *target)
 {
-    char from[300];
-    if (!may_follow(target)) { set_status(FILE_MSG); return; }
-    if (aim(NULL, map_area, from)) go(target, true, from);
-    pg = br->cur;
+    if (!may_follow(target)) set_status(FILE_MSG);
+    else if (pg->targets & TARGET_LINKS) frames_go(target, NULL, map_area, NULL, NULL);
+    else go(target, true, pg->page_url);
 }
 
 enum { CM_LOAD_IMAGE = 1, CM_VIEW_IMAGE, CM_SAVE_IMAGE, CM_NEW_WINDOW, CM_SAVE_LINK, CM_VIEW_SOURCE, CM_SAVE_SOURCE, CM_VIEW_LINK, CM_COPY_IMAGE, CM_COPY_LINK };
@@ -5380,68 +5151,6 @@ static void choose_option(Field *f, const Rect *box)
     DeleteMenu(MENU_POPUP);
     DisposeMenu(m);
     draw_view();
-}
-
-/* Which text area's scroll bar p is on, in the part of the page that shows: its field, with
-   the bar and the part in *c and *part; -1 for none */
-static long area_bar_at(Point p, ControlHandle *c, short *part)
-{
-    long i;
-    if (!pg->area_bars || !PtInRect(p, &pg->shown_r)) return -1;
-    for (i = 0; i < pg->forms.n; i++)
-        if ((*c = pg->area_bars[i]) && PtInRect(p, &(**c)->contrlRect) && (*part = TestControl(*c, p))) return i;
-    return -1;
-}
-
-/* The text area being typed in, scrolled to line top of its scroll bar */
-static void area_to(long top)
-{
-    long now = (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top, to = top * (*br->field_te)->lineHeight;
-    RgnHandle save;
-    if (to == now) return;
-    save = clip_to(&br->focus_clip);
-    TEScroll(0, (short)(now - to), br->field_te);
-    unclip(save);
-}
-
-/* While the button is held on a text area's arrow or gray: a line, or a view less a line */
-static pascal void area_action(ControlHandle c, short part)
-{
-    short v = GetControlValue(c), lines;
-    Rect inner = (*br->field_te)->viewRect;
-    lines = (inner.bottom - inner.top) / (*br->field_te)->lineHeight - 1;
-    if (lines < 1) lines = 1;
-    switch (part) {
-    case inUpButton: v -= 1; break;
-    case inDownButton: v += 1; break;
-    case inPageUp: v -= lines; break;
-    case inPageDown: v += lines; break;
-    default: return;
-    }
-    SetControlValue(c, v);  /* kept between 0 and its maximum */
-    area_to(GetControlValue(c));
-}
-
-/* A click in text area i's scroll bar c, on part: the Mac's own scroll bar, which moves a line
-   at a time on the arrows, a view at a time on the gray, and with its thumb. The area takes
-   the typing, and the bar is drawn only within the page. */
-static void area_scroll(long i, ControlHandle c, short part, Point p)
-{
-    RgnHandle save;
-    if (br->focus != i) {
-        focus_field(i, NULL, false);
-        TEAutoView(false, br->field_te);
-        TESetSelect(0, 0, br->field_te);
-        TEAutoView(true, br->field_te);
-    }
-    save = keep_clip();
-    ClipRect(&pg->shown_r);
-    if (part == inThumb) {
-        if (TrackControl(c, p, NULL)) area_to(GetControlValue(c));
-    } else {
-        TrackControl(c, p, (ControlActionUPP)area_action);
-    }
-    unclip(save);
 }
 
 /* A click on a form control: true if it was one */
@@ -6271,32 +5980,6 @@ static void relayouts_due(void)
     if (room_failed) out_of_memory_alert("it shows only part of this page.");
 }
 
-/* A frame placed at r, and its page or its rows or columns in it */
-void place_frame(Frame *f, const Rect *r)
-{
-    Page *was = pg;
-    f->r = *r;
-    if (f->kids) {
-        if ((pg = f->page)) {
-            show_scroll_bar(pg->vscroll, false);
-            show_scroll_bar(pg->hscroll, false);
-            pg->hbar = false;
-        }
-        frames_split(f);
-        pg = was;
-        return;
-    }
-    if (!(pg = f->page)) { pg = was; return; }
-    if (pg->scrolling == SCROLL_WINDOW) pg->vbar = !NO_BARS;
-    if (pg->scrolling >= SCROLL_YES) frames_fixed_bars();
-    if (!pg->vscroll) pg->vbar = false;
-    if (!pg->hscroll) pg->hbar = false;
-    page_geometry();
-    show_scroll_bar(pg->vscroll, pg->vbar);
-    if (pg->scrolling >= SCROLL_YES) show_scroll_bar(pg->hscroll, pg->hbar);
-    pg = was;
-}
-
 static Boolean resize_failed;
 
 static void relayout_one(void)
@@ -6316,6 +5999,15 @@ void relayout_page(Page *p)
     pg = was;
 }
 
+/* The window's own page in the whole view again, its frames gone (frames_free) */
+void top_place(void)
+{
+    geometry();
+    place_vbar();
+    place_hbar();
+    if (!NO_BARS) ShowControl(br->top.vscroll);
+}
+
 static void resized(void)
 {
     Rect t;
@@ -6323,7 +6015,8 @@ static void resized(void)
     t = (*br->url_te)->viewRect;
     t.right = br->mill_r.left - 4;
     (*br->url_te)->viewRect = t;
-    place_frame(&br->root, &br->root.r);
+    if (br->root.kids) frames_place(&br->root, &br->root.r);
+    else { place_vbar(); place_hbar(); }
     resize_failed = false;
     each_page_of(relayout_one);
     if (resize_failed) {
@@ -6486,8 +6179,12 @@ static void close_browser(Browser *x)
     use(x);
     if (x == full) { full = NULL; show_bar(); }    /* the window goes: just the menu bar back */
     net_keep_close(x, NULL);
-    page_free(&x->top);
+    if (x->root.kids || x->top.niframes) frames_free(&x->root);
+    pg = &x->top;
+    page_drop();
+    plugin_drop(x->top.held);
     for (i = 0; i < x->hist_len; i++) free(x->history[i]);
+    free(x->hist_where);
     TEDispose(x->url_te);
     TEDispose(x->field_te);
     DisposeWindow(x->win);  /* and its scroll bars */
@@ -6525,12 +6222,11 @@ static void do_mouse(EventRecord *ev)
         ControlHandle c = NULL;
         short cpart;
         Page *at;
-        long i;
         GlobalToLocal(&p);
         /* a click anywhere in a frame chooses it */
-        if ((at = page_at(p))) { choose_page(at); c = bar_at(at, p, &cpart); }
+        if ((at = page_at(p, &c, &cpart))) choose_page(at);
         if (c) track_scroll(c, cpart, p);
-        else if (at && (i = area_bar_at(p, &c, &cpart)) >= 0) area_scroll(i, c, cpart, p);
+        else if (at && pg->area_bars && areas_click(p)) {}
         else if (!at && br->root.kids && frames_border_click(&br->root, p)) {}
         else if (PtInRect(p, &br->back_r)) { if (br->hist_pos > 0 && press(&br->back_r)) go_history(-1); }
         else if (PtInRect(p, &br->fwd_r)) { if (br->hist_pos < br->hist_len - 1 && press(&br->fwd_r)) go_history(1); }
@@ -6591,10 +6287,12 @@ static void hover(void)
 {
     Point p;
     Page *was = pg;
+    ControlHandle c;
+    short part;
     if (br->loading) return;
     SetPort(br->win);
     GetMouse(&p);
-    if ((pg = page_at(p)) == NULL) pg = br->cur;   /* (no link there) */
+    if ((pg = page_at(p, &c, &part)) == NULL) pg = br->cur;   /* (no link there) */
     hover_at(p);
     pg = was;
 }
@@ -6678,13 +6376,18 @@ static void setup_menus(void)
     DrawMenuBar();
 }
 
-/* Idle: once no window has frames, their code's segment goes */
-static void frames_unload_check(void)
+/* Idle: once no window has frames, their code's segment goes, and the text areas' once no
+   window has a text area's scroll bar */
+static void segs_unload_check(void)
 {
     Browser *x;
-    for (x = browsers; x; x = x->next) if (x->root.kids || x->top.niframes) return;
-    frames_in_use = 0;
-    UnloadSeg((void *)frames_build);
+    Boolean frames = false, areas = false;
+    for (x = browsers; x; x = x->next) {
+        if (x->root.kids || x->top.niframes) frames = areas = true;
+        if (x->top.area_bars) areas = true;
+    }
+    if (frames_in_use && !frames) { frames_in_use = 0; UnloadSeg((void *)frames_parsed); }
+    if (areas_in_use && !areas) { areas_in_use = 0; UnloadSeg((void *)areas_draw); }
 }
 
 static void net_progress(const char *msg) { progress(msg); }
@@ -6782,7 +6485,7 @@ int mill_run(WindowPtr splash)
             if (br) { hover(); status_idle(); refresh_due(); }
             mem_short();
             net_keep_idle();
-            if (frames_in_use) frames_unload_check();
+            if (frames_in_use || areas_in_use) segs_unload_check();
             continue;
         }
         if (ev.what == kHighLevelEvent) AEProcessAppleEvent(&ev);   /* System 7's: mac_events.c */

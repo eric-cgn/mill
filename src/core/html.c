@@ -520,14 +520,10 @@ __attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src
         }
         i = text_start = j < len ? j + 1 : len;
         /* Raw text: SCRIPT and STYLE contents are skipped, TITLE's kept as the title, and
-           a TEXTAREA's kept as its text (less the line break after the tag). What's inside
-           an IFRAME or NOFRAMES is for browsers without frames, which Mill isn't: it's
-           skipped too, unless the end tag is missing, and then just the tag is. */
-        if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA ||
-                         tag == TAG_IFRAME || tag == TAG_NOFRAMES)) {
-            long end = find_ci(src, i, len, tag == TAG_SCRIPT ? "</SCRIPT" : tag == TAG_STYLE ? "</STYLE" : tag == TAG_TITLE ? "</TITLE" :
-                               tag == TAG_TEXTAREA ? "</TEXTAREA" : tag == TAG_IFRAME ? "</IFRAME" : "</NOFRAMES");
-            if (end == len && tag >= TAG_NOFRAMES) { end_tag(&p, tag); continue; }
+           a TEXTAREA's kept as its text (less the line break after the tag) */
+        if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA)) {
+            long end = find_ci(src, i, len, tag == TAG_SCRIPT ? "</SCRIPT" : tag == TAG_STYLE ? "</STYLE" :
+                               tag == TAG_TITLE ? "</TITLE" : "</TEXTAREA");
             if (tag == TAG_TITLE) set_title(doc, src + i, end - i);
             if (tag == TAG_TEXTAREA) {
                 long from = i;

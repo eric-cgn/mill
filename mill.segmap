@@ -33,6 +33,8 @@ SEGMENT Color
 SEGMENT Frames
 *mac_frames.c.obj
 *frameset.c.obj
+SEGMENT Areas
+*mac_areas.c.obj
 SEGMENT Pixels
 *pixels.c.obj
 SEGMENT Mill
