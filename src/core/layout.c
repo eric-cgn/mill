@@ -995,8 +995,19 @@ static void collect(State *S, Grid *g, long parent)
     }
 }
 
-/* A color ("#rrggbb", "rrggbb", or one of HTML's sixteen names) as 0xRRGGBB, or -1 for none
-   or unknown */
+/* A color as 0xRRGGBB, or -1 for none. Besides "#rrggbb" and HTML's sixteen names, it reads
+   a broken value the way Netscape and Internet Explorer did (HTML5 calls this a legacy color
+   value), since period pages were only ever checked in those two: "#rgb" is short for
+   "#rrggbb", anything that isn't a hex digit counts as 0, and the digits split into thirds for
+   red, green and blue. So "00 00 00" is black, and so is "#000000 ". */
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static long layout_color(const char *v)
 {
     static const struct { const char *name; long rgb; } NAMES[] = {
@@ -1005,17 +1016,40 @@ static long layout_color(const char *v)
         { "green", 0x008000 }, { "lime", 0x00FF00 }, { "olive", 0x808000 }, { "yellow", 0xFFFF00 },
         { "navy", 0x000080 }, { "blue", 0x0000FF }, { "teal", 0x008080 }, { "aqua", 0x00FFFF },
     };
-    long rgb = -1;
-    int i;
+    char t[24], hex[3][8];
+    int i, k, n, part, skip;
+    long rgb = 0;
     if (!v) return -1;
-    while (*v == ' ') v++;
-    for (i = 0; i < (int)(sizeof NAMES / sizeof NAMES[0]); i++) if (eq_ci(v, NAMES[i].name)) rgb = NAMES[i].rgb;
-    if (rgb < 0) {
-        char *end;
-        if (*v == '#') v++;
-        rgb = strtol(v, &end, 16);
-        if (end - v != 6) return -1;
+    while (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r') v++;
+    for (n = (int)strlen(v); n > 0 && (v[n - 1] == ' ' || v[n - 1] == '\t' || v[n - 1] == '\n' || v[n - 1] == '\r'); n--) {}
+    if (!n) return -1;
+    if (n < (int)sizeof t) {
+        memcpy(t, v, n);
+        t[n] = 0;
+        if (eq_ci(t, "transparent")) return -1;
+        for (i = 0; i < (int)(sizeof NAMES / sizeof NAMES[0]); i++) if (eq_ci(t, NAMES[i].name)) return NAMES[i].rgb;
     }
+    if (n == 4 && v[0] == '#' && hex_digit(v[1]) >= 0 && hex_digit(v[2]) >= 0 && hex_digit(v[3]) >= 0) {
+        for (i = 1; i < 4; i++) rgb = rgb << 8 | hex_digit(v[i]) * 17;
+        return rgb;
+    }
+    if (*v == '#') v++, n--;
+    if (n > 128) n = 128;
+    /* each third is n / 3 digits, rounded up, of which only the last 8 count */
+    part = (n + 2) / 3;
+    if (!part) part = 1;
+    skip = part > 8 ? part - 8 : 0;
+    for (k = 0; k < 3; k++)
+        for (i = skip; i < part; i++) {
+            int at = k * part + i;
+            char c = at < n ? v[at] : '0';
+            hex[k][i - skip] = hex_digit(c) >= 0 ? c : '0';
+        }
+    part -= skip;
+    /* leading zeros common to all three go, then each keeps its first two digits */
+    for (skip = 0; part - skip > 2 && hex[0][skip] == '0' && hex[1][skip] == '0' && hex[2][skip] == '0'; skip++) {}
+    for (k = 0; k < 3; k++)
+        rgb = rgb << 8 | (part - skip > 1 ? hex_digit(hex[k][skip]) * 16 + hex_digit(hex[k][skip + 1]) : hex_digit(hex[k][skip]));
     return rgb;
 }
 
