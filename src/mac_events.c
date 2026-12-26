@@ -37,11 +37,12 @@ static pascal OSErr handle(const AppleEvent *ev, AppleEvent *reply, int32_t what
         AEDisposeDesc(&list);
         break;
     case AE_URL:
-        /* an address, as Open Location goes to it, whatever its length (go turns away one too long) */
-        if ((err = AESizeOfParam((AppleEvent *)ev, keyDirectObject, &type, &size)) != noErr) break;
-        if (!(url = malloc(size + 1))) return memFullErr;
-        if ((err = AEGetParamPtr((AppleEvent *)ev, keyDirectObject, typeChar, &type, url, size, &size)) == noErr) {
-            url[size] = 0;
+        /* an address, as Open Location goes to it. Its size as text is known only once it's
+           made text, and that can be longer than what was sent (a number, say). One longer
+           than the buffer is kept at URL_MAX characters, which go turns away as too long. */
+        if (!(url = malloc(URL_MAX + 1))) return memFullErr;
+        if ((err = AEGetParamPtr((AppleEvent *)ev, keyDirectObject, typeChar, &type, url, URL_MAX, &size)) == noErr) {
+            url[size < URL_MAX ? size : URL_MAX] = 0;
             ae_go(url);
         }
         free(url);
