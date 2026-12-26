@@ -936,6 +936,45 @@ static void config_link(Out *o, const char *name, const char *title, Boolean ind
     out_s(o, "</A><BR>");
 }
 
+/* This compares two headings, ignoring case, and then their names, so no two are equal. */
+static int config_cmp(const char *h1, const char *n1, const char *h2, const char *n2)
+{
+    for (; *h1 || *h2; h1++, h2++) {
+        int c1 = (*h1 >= 'a' && *h1 <= 'z') ? *h1 - 32 : *h1, c2 = (*h2 >= 'a' && *h2 <= 'z') ? *h2 - 32 : *h2;
+        if (c1 != c2) return c1 - c2;
+    }
+    return strcmp(n1, n2);
+}
+
+/* This writes the protocols, or the formats, in the list in order of their headings. It finds
+   the next one after the last one written each time, which needs no memory and is quick enough
+   for the few dozen there are. */
+static void config_sorted(Out *o, Boolean formats)
+{
+    const char *last_h = NULL, *last_n = NULL;
+    for (;;) {
+        const char *best_h = NULL, *best_n = NULL, *h, *n;
+        short i, k, count;
+        for (i = 0; i < nplugs; i++) {
+            if (plugs[i].status != PLUG_READY) continue;
+            count = formats ? plugs[i].nformat : plugs[i].nproto;
+            for (k = 0; k < count; k++) {
+                if (formats) {
+                    if (plugs[i].formats[k].replaced_by) continue;
+                    h = plugs[i].formats[k].heading; n = plugs[i].formats[k].key;
+                } else {
+                    h = plugs[i].protos[k].heading; n = plugs[i].protos[k].scheme;
+                }
+                if (last_h && config_cmp(h, n, last_h, last_n) <= 0) continue;
+                if (!best_h || config_cmp(h, n, best_h, best_n) < 0) { best_h = h; best_n = n; }
+            }
+        }
+        if (!best_h) return;
+        config_link(o, best_n, best_h, true);
+        last_h = best_h; last_n = best_n;
+    }
+}
+
 /* mill://config is a FRAMESET with the list of pages on the left and one page on the right.
    mill://config?NAME opens it at page NAME. A page is mill://config/NAME, and mill://config/list
    is the list. A page's form is sent to the page, which saves it and then asks for the page again with ?saved=NAME,
@@ -947,7 +986,6 @@ static void config(Out *o, const Url *u, const char *body, long len)
     const char *shown = NULL;   /* rules typed with a mistake in them, shown again to fix */
     const char *path = u->path + 1;
     ConfigPage c;
-    short i, k;
     FSSpec spec;
     {
         const char *q = strstr(path, "saved=");
@@ -967,14 +1005,9 @@ static void config(Out *o, const Url *u, const char *body, long len)
         out_s(o, "<BASE TARGET=page><H3>Settings</H3>");
         config_link(o, config_pages[0], config_titles[0], false);
         out_s(o, "<B>Protocols</B><BR>");
-        for (i = 0; i < nplugs; i++)
-            if (plugs[i].status == PLUG_READY)
-                for (k = 0; k < plugs[i].nproto; k++) config_link(o, plugs[i].protos[k].scheme, plugs[i].protos[k].heading, true);
+        config_sorted(o, false);
         out_s(o, "<B>Formats</B><BR>");
-        for (i = 0; i < nplugs; i++)
-            if (plugs[i].status == PLUG_READY)
-                for (k = 0; k < plugs[i].nformat; k++)
-                    if (!plugs[i].formats[k].replaced_by) config_link(o, plugs[i].formats[k].key, plugs[i].formats[k].heading, true);
+        config_sorted(o, true);
         config_link(o, config_pages[1], config_titles[1], false);
         config_link(o, config_pages[2], config_titles[2], false);
         return;
