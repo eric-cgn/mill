@@ -405,8 +405,9 @@ void plugins_init(void)
 #define IS_FOLDER 0x10
 #define VOL_LOCKED 0x8080              /* ioVAtrb: locked by its switch, or by software */
 
-/* 1 if it's a file, 0 if nothing has its name, or -1 if a folder has it or it can't be told */
-static short file_there(const FSSpec *spec)
+/* 1 if it's a file, 0 if nothing has its name, or -1 if a folder has it or it can't be told.
+   A file's last change is put in *changed, if that isn't NULL. */
+static short file_there(const FSSpec *spec, unsigned long *changed)
 {
     CInfoPBRec pb;
     Str63 name;
@@ -418,6 +419,7 @@ static short file_there(const FSSpec *spec)
     pb.hFileInfo.ioDirID = spec->parID;
     err = PBGetCatInfoSync(&pb);
     if (err == fnfErr) return 0;
+    if (changed) *changed = pb.hFileInfo.ioFlMdDat;
     return err == noErr && !(pb.hFileInfo.ioFlAttrib & IS_FOLDER) ? 1 : -1;
 }
 
@@ -488,21 +490,24 @@ static OSErr move_file(const FSSpec *from, const FSSpec *to)
 }
 
 /* Finds the settings file, and moves an old one to Mill's folder. If Mill's folder can't
-   take it, the settings stay where they were. When both are there, the one beside Mill wins. */
+   take it, the settings stay where they were. When both are there, the one changed last
+   wins. The old one is newer when Mill couldn't save beside itself, and couldn't delete what
+   it had begun to save there, so it saved in the old file. A tie goes to the old one. */
 static void settings_place(void)
 {
     FSSpec beside, old;
     short vref, there = -1, was = 0;
+    unsigned long old_at = 0, beside_at = 0;
     long dir;
     OSErr err;
     old.name[0] = 0;
     if (sys_folder(kPreferencesFolderType, &vref, &dir) == noErr &&
         ((err = file_spec(vref, dir, "\pMill Settings", &old)) == noErr || err == fnfErr))
-        was = file_there(&old);
+        was = file_there(&old, &old_at);
     else old.name[0] = 0;
     if (app_folder(&vref, &dir) == noErr && ((err = file_spec(vref, dir, "\pPreferences", &beside)) == noErr || err == fnfErr)) {
-        there = file_there(&beside);
-        if (((err = file_spec(vref, dir, "\pCookies", &cookies_at)) != noErr && err != fnfErr) || file_there(&cookies_at) < 0)
+        there = file_there(&beside, &beside_at);
+        if (((err = file_spec(vref, dir, "\pCookies", &cookies_at)) != noErr && err != fnfErr) || file_there(&cookies_at, NULL) < 0)
             cookies_at.name[0] = 0;
     }
     if (there < 0 || (there == 0 && vol_locked(beside.vRefNum))) {
@@ -512,8 +517,9 @@ static void settings_place(void)
     settings_at = beside;
     settings_old = old;
     if (was != 1) return;
+    if (there == 1 && beside_at <= old_at && file_delete(&beside) == noErr) there = 0;
     if (there == 1) {
-        if (file_writable(&beside)) { file_delete(&old); return; }
+        if (beside_at > old_at && file_writable(&beside)) { file_delete(&old); return; }
     } else if (move_file(&old, &beside) == noErr) {
         return;
     }
