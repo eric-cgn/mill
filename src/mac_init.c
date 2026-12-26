@@ -456,9 +456,9 @@ static OSErr cat_move(const FSSpec *spec, long to_dir)
 static OSErr move_file(const FSSpec *from, const FSSpec *to)
 {
     FSSpec moved = *from;
-    short ref;
+    short in, out;
     long len;
-    char *data;
+    char buf[512];
     OSErr err;
     if (from->vRefNum == to->vRefNum) {
         moved.parID = to->parID;
@@ -467,21 +467,22 @@ static OSErr move_file(const FSSpec *from, const FSSpec *to)
             if (from->parID != to->parID) cat_move(&moved, from->parID);
         }
     }
-    if ((err = file_open(from, fsRdPerm, &ref)) != noErr) return err;
-    GetEOF(ref, &len);
-    if (len > 16384) len = 16384;
-    if (!(data = malloc(len + 1))) err = memFullErr;
-    else err = FSRead(ref, &len, data);
-    FSClose(ref);
-    if (err == noErr && (err = file_create(to, 'ttxt', 'TEXT')) == noErr) {
-        if ((err = file_open(to, fsWrPerm, &ref)) == noErr) {
-            err = FSWrite(ref, &len, data);
-            FSClose(ref);
+    if ((err = file_open(from, fsRdPerm, &in)) != noErr) return err;
+    if ((err = file_create(to, 'ttxt', 'TEXT')) == noErr) {
+        if ((err = file_open(to, fsWrPerm, &out)) == noErr) {
+            /* a piece at a time, to the end of the file */
+            do {
+                len = sizeof buf;
+                if ((err = FSRead(in, &len, buf)) == eofErr) err = noErr;
+                else if (err != noErr) break;
+                if (len > 0) err = FSWrite(out, &len, buf);
+            } while (err == noErr && len == (long)sizeof buf);
+            FSClose(out);
             if (err == noErr) err = FlushVol(NULL, to->vRefNum);
         }
         if (err != noErr) file_delete(to);
     }
-    free(data);
+    FSClose(in);
     if (err == noErr) file_delete(from);
     return err;
 }
@@ -548,28 +549,18 @@ void settings_load(void)
     FSSpec spec;
     short ref;
     long len;
-    char *text, *p, *end;
+    char *text = NULL;
     settings_place();
     if (settings_spec(&spec) != noErr || file_open(&spec, fsRdPerm, &ref) != noErr) return;
     settings_found = true;
     GetEOF(ref, &len);
-    if (len > 16384) len = 16384;
-    if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) {
-        text[len] = 0;
-        for (p = text; *p; p = end + (*end != 0)) {
-            char *eq;
-            long n;
-            for (end = p; *end && *end != '\r' && *end != '\n'; end++) {}
-            n = end - p;
-            while (n > 0 && *p == ' ') { p++; n--; }
-            if (n == 0 || *p == '#' || !(eq = memchr(p, '=', n))) continue;
-            {
-                long nl = eq - p, vs = nl + 1;
-                while (nl > 0 && p[nl - 1] == ' ') nl--;
-                while (vs < n && p[vs] == ' ') vs++;
-                if (nl) put_setting(p, nl, p + vs, n - vs);
-            }
-        }
+    if (len <= SETTINGS_FILE_MAX && (text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) {
+        settings_parse(text, len, put_setting);
+    } else {
+        /* The file is too long, or memory is too short to read all of it. Mill starts with
+           its defaults, and it doesn't save over the file. */
+        settings_found = false;
+        settings_at.name[0] = settings_old.name[0] = 0;
     }
     free(text);
     FSClose(ref);
