@@ -5922,7 +5922,7 @@ static void do_menu(long choice)
         }
     } else if (menu == MENU_BOOKMARKS) {
         if (item == BM_ADD) { if (br) bookmark_dialog(-1); }
-        else if (item == BM_EDIT) { if (need()) go("mill://config#bookmarks", true, NULL); }
+        else if (item == BM_EDIT) { if (need()) go("mill://config?bookmarks", true, NULL); }
         else if (item >= BM_FIRST && item < BM_FIRST + BOOKMARKS) open_bookmark(item - BM_FIRST);
     } else if (menu == MENU_VIEW) {
         if (item == VIEW_LARGER) zoom_by(1);
