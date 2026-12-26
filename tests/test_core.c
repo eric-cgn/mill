@@ -1464,6 +1464,83 @@ static void test_cookies(void)
     CHECK(j.n == 0);
 }
 
+/* jar_save's pieces, gathered into one string */
+static char saved_text[2048];
+static void save_put(void *ref, const char *s, long n)
+{
+    long *at = ref;
+    if (*at + n < (long)sizeof saved_text) { memcpy(saved_text + *at, s, n); *at += n; saved_text[*at] = 0; }
+}
+
+static int save_jar(const Jar *j, unsigned long now)
+{
+    long at = 0;
+    saved_text[0] = 0;
+    return jar_save(j, now, save_put, &at);
+}
+
+/* The Cookies file: cookies with a date go in it and come back out, and the rest don't */
+static void test_cookie_file(void)
+{
+    Jar j, k;
+    unsigned long y2k = 3029529600UL;   /* 2000-01-01 00:00:00 in the Mac's seconds since 1904 */
+    const char *file;
+    memset(&j, 0, sizeof j);
+    memset(&k, 0, sizeof k);
+    set_cookie(&j, "shop.example.com", "/cart/view", "session=1", y2k);                    /* no date: not saved */
+    CHECK(j.changes == 0 && save_jar(&j, y2k) == 0 && !saved_text[0]);
+    set_cookie(&j, "shop.example.com", "/cart/view", "id=42; Max-Age=3600", y2k);
+    CHECK(j.changes == 1);
+    set_cookie(&j, "shop.example.com", "/", "site=a; Domain=.example.com; Expires=Sun, 01 Jan 2023 00:00:00 GMT", y2k);
+    set_cookie_by(&j, "shop.example.com", "/", 1, "s=2; Secure; Max-Age=60", y2k);
+    CHECK(j.changes == 3 && save_jar(&j, y2k) == 3);
+    CHECK(!strcmp(saved_text, "shop.example.com\tFALSE\t/cart\tFALSE\t946688400\tid\t42\r"
+                              ".example.com\tTRUE\t/\tFALSE\t1672531200\tsite\ta\r"
+                              "shop.example.com\tFALSE\t/\tTRUE\t946684860\ts\t2\r"));
+    /* read back: the same cookies go to the same places, and reading isn't a change */
+    jar_load(&k, saved_text, strlen(saved_text), y2k);
+    CHECK(k.n == 3 && k.changes == 0);
+    check_cookies(&k, "shop.example.com", "/cart/view", y2k, "id=42; site=a");
+    check_cookies(&k, "www.example.com", "/", y2k, "site=a");
+    check_cookies_by(&k, "shop.example.com", "/", 1, y2k, "site=a; s=2");
+    jar_free(&k);
+    /* expired ones are left out when it's written and when it's read */
+    CHECK(save_jar(&j, y2k + 3600) == 1 && !strncmp(saved_text, ".example.com\t", 13));
+    file = "shop.example.com\tFALSE\t/\tFALSE\t946684800\told\t1\n"
+           ".example.com\tTRUE\t/\tFALSE\t1672531200\tsite\ta\n";
+    jar_load(&k, file, strlen(file), y2k);
+    CHECK(k.n == 1);
+    jar_free(&k);
+    /* a session cookie that replaces a dated one, or a deletion, is a change to write */
+    {
+        unsigned long c = j.changes;
+        set_cookie(&j, "shop.example.com", "/cart/view", "id=43", y2k);
+        CHECK(j.changes == c + 1 && save_jar(&j, y2k) == 2);
+        set_cookie(&j, "shop.example.com", "/", "site=; Domain=example.com; Max-Age=0", y2k);
+        CHECK(j.changes == c + 2 && save_jar(&j, y2k) == 1);
+        jar_free(&j);
+        CHECK(j.changes > c + 2 && save_jar(&j, y2k) == 0);
+    }
+    /* lines it can't read are skipped, and the good ones around them are kept */
+    file = "# Netscape HTTP Cookie File\r"
+           "\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tgood\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\ttoo\tmany\tfields\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tfew\r"
+           "a.example.com\tFALSE\tnoslash\tFALSE\t1672531200\tpath\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\tsoon\tdate\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t\tnodate\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\t\tnoname\r"
+           "\tFALSE\t/\tFALSE\t1672531200\tnodomain\t1\r"
+           ".\tTRUE\t/\tFALSE\t1672531200\tdot\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t99999999999999999999\tfar\tfuture\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tempty\t\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tlast\t1";
+    jar_load(&k, file, strlen(file), y2k);
+    check_cookies(&k, "a.example.com", "/", y2k, "good=1; far=future; empty=; last=1");
+    jar_free(&k);
+}
+
 /* The HREF of the area at (x, y) of the first IMG, or "" for none */
 static const char *map_at(const Doc *d, short x, short y)
 {
@@ -2785,6 +2862,7 @@ int main(void)
     test_buttons();
     test_frames();
     test_cookies();
+    test_cookie_file();
     test_urls();
     test_member_urls();
     test_auth();

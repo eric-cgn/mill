@@ -1,6 +1,7 @@
 SEGMENT Start
 *mac_start.c.obj
 *mac_init.c.obj
+*cookieload.c.obj
 *migrate.c.obj
 SEGMENT Pages
 *mac_pages.c.obj

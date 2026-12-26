@@ -56,7 +56,10 @@ Browser *browsers;              /* every window, front or not */
 Browser *br;                    /* the one being worked on */
 Page *pg;                       /* its page being worked on: the chosen frame's, or one being drawn or loaded */
 static Boolean quitting = false;
-static Jar jar;         /* cookies, while Mill runs */
+static Jar jar;         /* cookies, read from the Cookies file at the start */
+static unsigned long cookies_saved, cookies_seen;   /* jar.changes when the file was written, and at the last look */
+static long cookies_since;
+#define COOKIES_WAIT (5 * 60L)  /* ticks after the last change before the file is written */
 #define PAGE_LEFT (pg->view_r.left - (short)pg->scroll_x)  /* where page x 0 is in the window */
 
 /* Full screen (see full_screen): the front window covers the whole screen, the menu bar
@@ -6536,6 +6539,21 @@ static void skipped_alert(void)
     fail_alert(text);
 }
 
+/* The Cookies file is written once cookies have stopped changing for a few seconds, so a page
+   that sets several makes one write to the disk, and at quitting */
+static void cookies_due(Boolean quit)
+{
+    if (jar.changes == cookies_saved) return;
+    if (jar.changes != cookies_seen) {
+        cookies_seen = jar.changes;
+        cookies_since = TickCount();
+    }
+    if (quit || TickCount() - cookies_since > COOKIES_WAIT) {
+        cookies_save(&jar);
+        cookies_saved = jar.changes;
+    }
+}
+
 int mill_run(WindowPtr splash)
 {
     EventRecord ev;
@@ -6547,6 +6565,8 @@ int mill_run(WindowPtr splash)
     InitCursor();
     setup_menus();
     settings_load();
+    cookies_load(&jar);
+    cookies_saved = cookies_seen = jar.changes;
     color_choose();
     if (!new_browser(splash)) return 1;
 
@@ -6598,6 +6618,7 @@ int mill_run(WindowPtr splash)
         }
         if (!sys_next_event(&ev, 10)) {
             if (br) { hover(); status_idle(); refresh_due(); }
+            cookies_due(false);
             mem_short();
             net_keep_idle();
             if (frames_in_use || areas_in_use) segs_unload_check();
@@ -6616,6 +6637,7 @@ int mill_run(WindowPtr splash)
         }
     }
     show_bar();     /* the Finder's menu bar */
+    cookies_due(true);
     net_keep_close(NULL, NULL);
     plugins_quit();
     net_shutdown();

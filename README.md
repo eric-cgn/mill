@@ -102,7 +102,7 @@ In color, an image takes about 8 times the memory it takes in black and white.
   web-safe colors in color
 - Color and grayscale, chosen at launch: page colors, the System's color icons in listings on
   System 7, smooth Web Fonts from 14 point up, and color printing on a color printer
-- Cookies (session only)
+- Cookies
 - Basic and Digest logins
 - Downloads, optional MacBinary decoding
 - HTTP proxy support

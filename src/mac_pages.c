@@ -196,7 +196,7 @@ static void about(Out *o, int check)
         "<LI>URL schemes: http://, https:// (through a proxy), file://, mill://, and more with Plug-Ins"
         "<LI>Character sets: UTF-8, ISO 8859-1, and Mac Roman"
         "<LI>Formats: GIF (static) and JPEG (baseline); more with Plug-Ins"
-        "<LI>Cookies: kept until you quit Mill</UL>"
+        "<LI>Cookies</UL>"
         "<H3>Built-in pages</H3><UL>"
         "<LI><A HREF=\"mill://about\">mill://about</A>, this page"
         "<LI><A HREF=\"mill://config\">mill://config</A>, settings"
@@ -417,7 +417,7 @@ static void plugin_settings_form(Out *o, const PlugProto *pp, const char *saved)
         /* Mill's own settings for web pages, saved by config_save_web */
         out_s(o, "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
         if (accept_cookies()) out_s(o, " CHECKED");
-        out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."
+        out_s(o, "> Lets sites remember you, as after signing in."
                  "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
         out_text(o, user_agent());
         out_s(o, "\"><BR>Empty sends none.");
