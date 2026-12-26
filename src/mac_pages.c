@@ -1001,7 +1001,9 @@ static void config(Out *o, const Url *u, const char *body, long len)
     if (!body && (!path[0] || path[0] == '?')) {
         c = config_page(path[0] ? path + 1 : "");
         head(o, 200, HTML_MAC);
-        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"90,*\">"
+        /* The list is 102 pixels wide so that its widest line, MacBinary in Geneva, fits beside
+           its scroll bar at normal size without a horizontal scroll bar. */
+        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"102,*\">"
                  "<FRAME SRC=\"mill://config/list\" MARGINWIDTH=4><FRAME NAME=page SRC=\"mill://config/");
         out_text(o, config_name(&c));
         out_s(o, "\"></FRAMESET>");
