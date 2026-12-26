@@ -562,10 +562,10 @@ static Boolean pack_has(PackFam *pf, short size)
 
 /* For font_pick: a real strike of the size in the style. The System's: any size RealFont
    answers for (a bitmap, or an outline at every size with TrueType), and a style's bitmap,
-   or its outline, unless it's bold and the run 10 point or less: a bold outline drawn 1 bit
-   deep has a plain one's stems there (Times Bold at 9 and 10), so QuickDraw makes bold, a
-   pixel wider, from the plain strike. Asked of the run's size, not each one tried, so bold
-   10 isn't drawn at 11. A font file's: its outlines in every style at the sizes its Plug-In
+   or its outline, unless it's bold and the run 11 point or less: a bold outline drawn 1 bit
+   deep has a plain one's stems there (Times Bold at 9, 10 and 11, Courier Bold at 11), so
+   QuickDraw makes bold, a pixel wider, from the plain strike. Asked of the run's size, not
+   each one tried, so bold 11 isn't drawn at 12. A font file's: its outlines in every style at the sizes its Plug-In
    draws (the Plug-In makes the styles it lacks), and its bitmaps at the others. */
 static int sys_has(void *ctx, short size, int style)
 {
@@ -654,7 +654,7 @@ static Face face_of(const MStyle *s)
         if (w == HAS_PLUG) f.plug = k + 1;
     } else {
         st.sys = font;
-        st.small = s->size <= 10;
+        st.small = s->size <= 11;
         f.size = font_pick(s->size, style, sys_has, &st, &w);
     }
     f.outline = w == HAS_OUTLINE;
@@ -5243,7 +5243,9 @@ static void choose_option(Field *f, const Rect *box)
         item[0] = (unsigned char)strlen(label);
         memcpy(item + 1, label, item[0]);
         AppendMenu(m, "\p ");
-        SetMenuItemText(m, i + 1, item);  /* as is: no menu metacharacters */
+        /* The text goes in as is, with no menu metacharacters. An empty option keeps the space,
+           because an item of no length would end the menu's list of items there. */
+        if (item[0]) SetMenuItemText(m, i + 1, item);
         if (f->selected[i]) { CheckItem(m, i + 1, true); if (current == 1) current = i + 1; }
     }
     InsertMenu(m, -1);

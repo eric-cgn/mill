@@ -191,8 +191,8 @@ static void about(Out *o, int check)
         "<LI>700K free RAM"
         "<LI>Recommended: System 6.0.8, 2 MB RAM</UL>"
         "<H3>What Mill reads</H3><UL>"
-        "<LI>HTML 3.2, which included text, lists, tables, images (and maps), and forms, as well as a few extras "
-        "like bgcolor and font face. No applets, JavaScript, style sheets, or frames."
+        "<LI>HTML 3.2, with text, lists, tables, images (and maps), and forms, plus a few extras like bgcolor "
+        "and font face, and frames and buttons from HTML 4.0. No applets, JavaScript, or style sheets."
         "<LI>URL schemes: http://, https:// (through a proxy), file://, mill://, and more with Plug-Ins"
         "<LI>Character sets: UTF-8, ISO 8859-1, and Mac Roman"
         "<LI>Formats: GIF (static) and JPEG (baseline); more with Plug-Ins"
@@ -413,6 +413,15 @@ static void plugin_settings_form(Out *o, const PlugProto *pp, const char *saved)
     out_s(o, plugin_enabled(pp->scheme) ? ".enable\" CHECKED>" : ".enable\">");
     if (pp->description[0]) { out_s(o, " "); out_text(o, pp->description); }
     setting_rows(o, pp->scheme, pp->sets, pp->nset);
+    if (!strcmp(pp->scheme, "http")) {
+        /* Mill's own settings for web pages, saved by config_save_web */
+        out_s(o, "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
+        if (accept_cookies()) out_s(o, " CHECKED");
+        out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."
+                 "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
+        out_text(o, user_agent());
+        out_s(o, "\"><BR>Empty sends none.");
+    }
     out_s(o, "</TABLE>");
     section_end(o);
 }
@@ -751,7 +760,10 @@ Boolean font_file_request(const Url *u, net_sink sink, void *ref)
     return false;
 }
 
-/* A font setting's row: a list of the fonts to choose from */
+/* A font setting's row: a list of the fonts to choose from. When neither the setting's font nor
+   the default is installed, the list starts with a blank entry. It sends an empty name, which
+   fonts_choose takes as the default, so saving the page doesn't change the font that pages are
+   drawn in. */
 static void font_row(Out *o, const char *label, const char *key, int fixed, const char *note)
 {
     static char names[40][FONT_NAME_MAX];
@@ -767,7 +779,11 @@ static void font_row(Out *o, const char *label, const char *key, int fixed, cons
         const char *cur = setting(name, font_default(fixed));
         int found = 0;
         for (i = 0; i < n; i++) if (!strcmp(names[i], cur)) found = 1;
-        if (!found) cur = font_default(fixed);
+        if (!found) {
+            cur = font_default(fixed);
+            for (i = 0; i < n; i++) if (!strcmp(names[i], cur)) found = 1;
+            if (!found) out_s(o, "<OPTION VALUE=\"\" SELECTED>");
+        }
         for (i = 0; i < n; i++) {
             out_s(o, strcmp(names[i], cur) ? "<OPTION>" : "<OPTION SELECTED>");
             out_text(o, names[i]);
@@ -815,12 +831,6 @@ static void general_page(Out *o, const char *saved, const char *shown)
                                                           : "<OPTION>Automatic<OPTION SELECTED>Off");
     out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen. Off draws them "
              "in black and white. The change takes effect the next time Mill starts."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
-    if (accept_cookies()) out_s(o, " CHECKED");
-    out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
-    out_text(o, user_agent());
-    out_s(o, "\"><BR>Empty sends none."
              "<TR><TD VALIGN=TOP WIDTH=110><B>File types</B><TD>Mac type and creator for saved files, so the Finder knows "
              "what opens them. One rule per line: MIME type, file name, TYPE/CREATOR; * matches anything, and "
              "the first match wins. Empty uses Mill\325s defaults.<BR><TEXTAREA NAME=file_types ROWS=8 COLS=36>");
@@ -994,7 +1004,9 @@ static void config(Out *o, const Url *u, const char *body, long len)
     if (!body && (!path[0] || path[0] == '?')) {
         c = config_page(path[0] ? path + 1 : "");
         head(o, 200, HTML_MAC);
-        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"90,*\">"
+        /* The list is 102 pixels wide so that its widest line, MacBinary in Geneva, fits beside
+           its scroll bar at normal size without a horizontal scroll bar. */
+        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"102,*\">"
                  "<FRAME SRC=\"mill://config/list\" MARGINWIDTH=4><FRAME NAME=page SRC=\"mill://config/");
         out_text(o, config_name(&c));
         out_s(o, "\"></FRAMESET>");
@@ -1024,6 +1036,7 @@ static void config(Out *o, const Url *u, const char *body, long len)
                 if (typed[0]) shown = typed;
                 if (!strcmp(sec, CONFIG_GENERAL)) { fonts_choose(); net_keep_secs = keep_alive_secs(); }
             } else if (!plugin_settings_save(sec, body, len, note, sizeof note)) sec[0] = 0;
+            else if (!strcmp(sec, "http")) config_save_web(&io, body, len);
             if (sec[0] && !note[0]) {
                 OSErr err = settings_write();
                 if (err == noErr) {
