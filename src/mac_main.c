@@ -5167,7 +5167,9 @@ static void choose_option(Field *f, const Rect *box)
         item[0] = (unsigned char)strlen(label);
         memcpy(item + 1, label, item[0]);
         AppendMenu(m, "\p ");
-        SetMenuItemText(m, i + 1, item);  /* as is: no menu metacharacters */
+        /* The text goes in as is, with no menu metacharacters. An empty option keeps the space,
+           because an item of no length would end the menu's list of items there. */
+        if (item[0]) SetMenuItemText(m, i + 1, item);
         if (f->selected[i]) { CheckItem(m, i + 1, true); if (current == 1) current = i + 1; }
     }
     InsertMenu(m, -1);

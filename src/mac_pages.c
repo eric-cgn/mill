@@ -752,8 +752,9 @@ Boolean font_file_request(const Url *u, net_sink sink, void *ref)
 }
 
 /* A font setting's row: a list of the fonts to choose from. When neither the setting's font nor
-   the default is installed, the list starts with None. It sends an empty name, which fonts_choose
-   takes as the default, so saving the page doesn't change the font that pages are drawn in. */
+   the default is installed, the list starts with a blank entry. It sends an empty name, which
+   fonts_choose takes as the default, so saving the page doesn't change the font that pages are
+   drawn in. */
 static void font_row(Out *o, const char *label, const char *key, int fixed, const char *note)
 {
     static char names[40][FONT_NAME_MAX];
@@ -772,7 +773,7 @@ static void font_row(Out *o, const char *label, const char *key, int fixed, cons
         if (!found) {
             cur = font_default(fixed);
             for (i = 0; i < n; i++) if (!strcmp(names[i], cur)) found = 1;
-            if (!found) out_s(o, "<OPTION VALUE=\"\" SELECTED>None");
+            if (!found) out_s(o, "<OPTION VALUE=\"\" SELECTED>");
         }
         for (i = 0; i < n; i++) {
             out_s(o, strcmp(names[i], cur) ? "<OPTION>" : "<OPTION SELECTED>");
