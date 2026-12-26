@@ -937,9 +937,8 @@ static void config_link(Out *o, const char *name, const char *title, Boolean ind
 }
 
 /* mill://config is a FRAMESET with the list of pages on the left and one page on the right.
-   mill://config?NAME opens it at page NAME. mill://config#NAME does too, for links saved by older
-   versions of Mill. A page is mill://config/NAME, and mill://config/list is the list. A page's
-   form is sent to the page, which saves it and then asks for the page again with ?saved=NAME,
+   mill://config?NAME opens it at page NAME. A page is mill://config/NAME, and mill://config/list
+   is the list. A page's form is sent to the page, which saves it and then asks for the page again with ?saved=NAME,
    so it says so and Reload doesn't send it again. */
 static void config(Out *o, const Url *u, const char *body, long len)
 {
@@ -955,7 +954,7 @@ static void config(Out *o, const Url *u, const char *body, long len)
         if (q) snprintf(saved, sizeof saved, "%.*s", (int)strcspn(q + 6, "&"), q + 6);
     }
     if (!body && (!path[0] || path[0] == '?')) {
-        c = config_page(path[0] ? path + 1 : u->fragment);
+        c = config_page(path[0] ? path + 1 : "");
         head(o, 200, HTML_MAC);
         out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"90,*\">"
                  "<FRAME SRC=\"mill://config/list\" MARGINWIDTH=4><FRAME NAME=page SRC=\"mill://config/");
