@@ -417,7 +417,7 @@ static void plugin_settings_form(Out *o, const PlugProto *pp, const char *saved)
         /* Mill's own settings for web pages, saved by config_save_web */
         out_s(o, "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
         if (accept_cookies()) out_s(o, " CHECKED");
-        out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."
+        out_s(o, "> Lets sites remember you, as after signing in."
                  "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
         out_text(o, user_agent());
         out_s(o, "\"><BR>Empty sends none.");

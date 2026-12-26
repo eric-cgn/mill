@@ -499,8 +499,11 @@ static void settings_place(void)
         ((err = file_spec(vref, dir, "\pMill Settings", &old)) == noErr || err == fnfErr))
         was = file_there(&old);
     else old.name[0] = 0;
-    if (app_folder(&vref, &dir) == noErr && ((err = file_spec(vref, dir, "\pPreferences", &beside)) == noErr || err == fnfErr))
+    if (app_folder(&vref, &dir) == noErr && ((err = file_spec(vref, dir, "\pPreferences", &beside)) == noErr || err == fnfErr)) {
         there = file_there(&beside);
+        if (((err = file_spec(vref, dir, "\pCookies", &cookies_at)) != noErr && err != fnfErr) || file_there(&cookies_at) < 0)
+            cookies_at.name[0] = 0;
+    }
     if (there < 0 || (there == 0 && vol_locked(beside.vRefNum))) {
         settings_at = old;                  /* Mill on a locked disk, or in a System 7 System Folder, where Preferences is a folder */
         return;
@@ -515,6 +518,24 @@ static void settings_place(void)
     }
     settings_at = old;
     settings_old.name[0] = 0;
+}
+
+void cookies_load(Jar *j)
+{
+    short ref;
+    long len;
+    char *text;
+    unsigned long now;
+    if (!cookies_at.name[0]) return;
+    if (file_open(&cookies_at, fsRdPerm, &ref) == noErr) {
+        GetEOF(ref, &len);
+        if (len > 24576) len = 24576;
+        ReadDateTime(&now);
+        if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) jar_load(j, text, len, now);
+        free(text);
+        FSClose(ref);
+    }
+    if (vol_locked(cookies_at.vRefNum)) cookies_at.name[0] = 0;    /* it can be read, but not saved */
 }
 
 /* ------------------------------------------------------------ settings */

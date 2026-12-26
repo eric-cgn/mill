@@ -185,6 +185,65 @@ OSErr settings_write(void)
     return err;
 }
 
+/* ------------------------------------------------------------ the Cookies file */
+
+FSSpec cookies_at;
+
+/* jar_save's pieces go out through a small buffer, a block at a time */
+typedef struct {
+    short ref;
+    long n;
+    OSErr err;
+    char buf[512];
+} CookieOut;
+
+static void cookie_flush(CookieOut *o)
+{
+    long n = o->n;
+    if (n && o->err == noErr) o->err = FSWrite(o->ref, &n, o->buf);
+    o->n = 0;
+}
+
+static void cookie_put(void *ref, const char *s, long n)
+{
+    CookieOut *o = ref;
+    while (n > 0) {
+        long k = (long)sizeof o->buf - o->n;
+        if (k > n) k = n;
+        memcpy(o->buf + o->n, s, k);
+        o->n += k;
+        s += k;
+        n -= k;
+        if (o->n == (long)sizeof o->buf) cookie_flush(o);
+    }
+}
+
+static void cookie_count(void *ref, const char *s, long n) { (void)ref; (void)s; (void)n; }
+
+/* A failure is silent: the cookies stay in memory until Mill quits, as they did before.
+   Clear Logins and Cookies empties the file even while Accept cookies is off. */
+void cookies_save(const Jar *j)
+{
+    CookieOut *o;
+    unsigned long now;
+    OSErr err;
+    if (!cookies_at.name[0]) return;
+    ReadDateTime(&now);
+    if (!jar_save(j, now, cookie_count, NULL)) { file_delete(&cookies_at); return; }
+    if (!accept_cookies()) return;
+    err = file_create(&cookies_at, 'ttxt', 'TEXT');
+    if ((err != noErr && err != dupFNErr) || !(o = malloc(sizeof *o))) return;
+    if (file_open(&cookies_at, fsWrPerm, &o->ref) == noErr) {
+        o->n = 0;
+        o->err = SetEOF(o->ref, 0);
+        jar_save(j, now, cookie_put, o);
+        cookie_flush(o);
+        FSClose(o->ref);
+        if (o->err != noErr || FlushVol(NULL, cookies_at.vRefNum) != noErr) file_delete(&cookies_at);
+    }
+    free(o);
+}
+
 long image_memory_k(void)
 {
     const char *v = setting("image_memory", NULL);

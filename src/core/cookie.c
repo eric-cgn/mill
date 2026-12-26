@@ -64,6 +64,7 @@ static int path_match(const char *req, const char *cpath)
 static void drop(Jar *j, int k)
 {
     Cookie *c = &j->c[k];
+    if (c->expires) j->changes++;
     j->bytes -= (long)(strlen(c->name) + strlen(c->value) + strlen(c->domain) + strlen(c->path));
     free(c->name); free(c->value); free(c->domain); free(c->path);
     memmove(c, c + 1, (j->n - k - 1) * sizeof(Cookie));  /* oldest first stays oldest first */
@@ -108,16 +109,48 @@ unsigned long cookie_date(const char *s, long len)
     return days * 86400UL + (unsigned long)(hh * 3600L + mm * 60L + ss);
 }
 
+/* The same name, domain, and path replaces it, or an expired one deletes it */
+void jar_add(Jar *j, const char *name, long nlen, const char *value, long vlen, char *domain, char *cpath,
+                unsigned long expires, int host_only, int secure, unsigned long now)
+{
+    Cookie *c;
+    int k;
+    for (k = 0; k < j->n; k++)
+        if (eq_ci(j->c[k].domain, strlen(j->c[k].domain), domain) && !strcmp(j->c[k].path, cpath) &&
+            (long)strlen(j->c[k].name) == nlen && !memcmp(j->c[k].name, name, nlen)) { drop(j, k); break; }
+    if (expires && expires <= now) goto out;
+    while (j->n && (j->n >= JAR_MAX_COOKIES || j->bytes + nlen + vlen + (long)(strlen(domain) + strlen(cpath)) > JAR_MAX_BYTES))
+        drop(j, 0);  /* make room: the oldest go first */
+    if (!(c = realloc(j->c, (j->n + 1) * sizeof(Cookie)))) goto out;
+    j->c = c;
+    c = &j->c[j->n];
+    if (!(c->name = copy_lower(name, nlen, 0)) || !(c->value = copy_lower(value, vlen, 0))) {
+        free(c->name);
+        goto out;
+    }
+    c->domain = domain;
+    c->path = cpath;
+    c->expires = expires;
+    c->host_only = (char)host_only;
+    c->secure = (char)secure;
+    j->bytes += nlen + vlen + (long)(strlen(domain) + strlen(cpath));
+    j->n++;
+    if (expires) j->changes++;
+    return;
+out:
+    free(domain);
+    free(cpath);
+}
+
 void jar_set(Jar *j, const char *host, const char *path, int https, const char *line, long len, unsigned long now)
 {
     const char *name, *value, *p = line, *end = line + len;
     long nlen, vlen, plen;
     char *domain = NULL, *cpath = NULL;
-    int host_only = 1, secure = 0, k;
+    int host_only = 1, secure = 0;
     long max_age = 0;
     int have_max_age = 0;
     unsigned long expires = 0;
-    Cookie *c;
 
     /* name=value, then attributes after semicolons */
     name = p;
@@ -172,27 +205,7 @@ void jar_set(Jar *j, const char *host, const char *path, int https, const char *
         if (!(cpath = copy_lower(path, plen, 0))) goto out;
     }
     if (have_max_age) expires = max_age > 0 ? now + (unsigned long)max_age : 1;
-    /* the same name, domain, and path replaces it, or an expired one deletes it */
-    for (k = 0; k < j->n; k++)
-        if (eq_ci(j->c[k].domain, strlen(j->c[k].domain), domain) && !strcmp(j->c[k].path, cpath) &&
-            (long)strlen(j->c[k].name) == nlen && !memcmp(j->c[k].name, name, nlen)) { drop(j, k); break; }
-    if (expires && expires <= now) goto out;
-    while (j->n && (j->n >= JAR_MAX_COOKIES || j->bytes + nlen + vlen + (long)(strlen(domain) + strlen(cpath)) > JAR_MAX_BYTES))
-        drop(j, 0);  /* make room: the oldest go first */
-    if (!(c = realloc(j->c, (j->n + 1) * sizeof(Cookie)))) goto out;
-    j->c = c;
-    c = &j->c[j->n];
-    if (!(c->name = copy_lower(name, nlen, 0)) || !(c->value = copy_lower(value, vlen, 0))) {
-        free(c->name);
-        goto out;
-    }
-    c->domain = domain;
-    c->path = cpath;
-    c->expires = expires;
-    c->host_only = (char)host_only;
-    c->secure = (char)secure;
-    j->bytes += nlen + vlen + (long)(strlen(domain) + strlen(cpath));
-    j->n++;
+    jar_add(j, name, nlen, value, vlen, domain, cpath, expires, host_only, secure, now);
     return;
 out:
     free(domain);
@@ -233,4 +246,40 @@ void jar_free(Jar *j)
     free(j->c);
     j->c = NULL;
     j->bytes = 0;
+    j->changes++;
+}
+
+/* ------------------------------------------------------------ the Cookies file */
+
+static void put_num(void (*put)(void *, const char *, long), void *ref, unsigned long v)
+{
+    char d[12];
+    int i = sizeof d;
+    do { d[--i] = (char)('0' + v % 10); v /= 10; } while (v);
+    put(ref, d + i, (long)sizeof d - i);
+}
+
+static int one_line(const char *s) { return !strpbrk(s, "\t\r\n"); }
+
+int jar_save(const Jar *j, unsigned long now, void (*put)(void *ref, const char *s, long n), void *ref)
+{
+    int k, saved = 0;
+    for (k = 0; k < j->n; k++) {
+        const Cookie *c = &j->c[k];
+        if (!c->expires || c->expires <= now || c->expires < COOKIE_UNIX_EPOCH) continue;
+        if (!one_line(c->name) || !one_line(c->value) || !one_line(c->domain) || !one_line(c->path)) continue;
+        put(ref, ".", c->host_only ? 0 : 1);
+        put(ref, c->domain, (long)strlen(c->domain));
+        put(ref, c->host_only ? "\tFALSE\t" : "\tTRUE\t", c->host_only ? 7 : 6);
+        put(ref, c->path, (long)strlen(c->path));
+        put(ref, c->secure ? "\tTRUE\t" : "\tFALSE\t", c->secure ? 6 : 7);
+        put_num(put, ref, c->expires - COOKIE_UNIX_EPOCH);
+        put(ref, "\t", 1);
+        put(ref, c->name, (long)strlen(c->name));
+        put(ref, "\t", 1);
+        put(ref, c->value, (long)strlen(c->value));
+        put(ref, "\r", 1);
+        saved++;
+    }
+    return saved;
 }
