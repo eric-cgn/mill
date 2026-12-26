@@ -106,6 +106,27 @@ static short hexval(char c)
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
+/* One piece of a value, up to its end (or up to a star, in a substring), into o as [tag]
+   with its escapes undone. It goes straight out, so it may be any length. An empty one is
+   left out unless empty is set. *ps moves past it. */
+static void piece(LdapOut *o, const char **ps, unsigned char tag, short stars, short empty)
+{
+    const char *s = *ps;
+    long at = -1;
+    while (*s && *s != ')' && !(stars && *s == '*')) {
+        char c = *s++;
+        if (c == '\\' && *s) {
+            if (hexval(s[0]) >= 0 && hexval(s[1]) >= 0) { c = (char)(hexval(s[0]) * 16 + hexval(s[1])); s += 2; }
+            else c = *s++;          /* RFC 1960's \* \( \) \\ */
+        }
+        if (at < 0) at = ldap_begin(o, tag);
+        put(o, (unsigned char)c);
+    }
+    if (at < 0 && empty) at = ldap_begin(o, tag);
+    if (at >= 0) ldap_end(o, at);
+    *ps = s;
+}
+
 /* One filter, "(" ... ")": RFC 1960 2. *ps moves past it. */
 static short item(LdapOut *o, const char **ps, short depth)
 {
@@ -123,9 +144,9 @@ static short item(LdapOut *o, const char **ps, short depth)
     } else {
         /* attr filtertype value; present is attr=*, substrings attr=[initial]*[any*]*[final] */
         unsigned char tag = 0xA3;
-        char v[256];
-        short stars[64], nstar = 0;
-        long k = 0;
+        const char *v;
+        short nstar = 0, i;
+        long n = 0;
         for (a = s; *s && !strchr("=~<>()", *s); s++) {}
         if (s == a) return 0;
         e = s;
@@ -134,32 +155,24 @@ static short item(LdapOut *o, const char **ps, short depth)
             tag = *s == '~' ? 0xA8 : *s == '>' ? 0xA5 : 0xA6;
             if (*++s != '=') return 0;
         } else if (*s != '=') return 0;
-        s++;
-        while (*s && *s != ')') {
-            char c = *s++;
-            if (c == '*' && tag == 0xA3) {
-                if (nstar < 64) stars[nstar++] = (short)k;
-                continue;
-            }
-            if (c == '\\' && *s) {
-                if (hexval(s[0]) >= 0 && hexval(s[1]) >= 0) { c = (char)(hexval(s[0]) * 16 + hexval(s[1])); s += 2; }
-                else c = *s++;          /* RFC 1960's \* \( \) \\ */
-            } else if (c == '(') return 0;
-            if (k < (long)sizeof v - 1) v[k++] = c;
+        /* first its stars and the rest are counted */
+        for (v = ++s; *s && *s != ')'; s++) {
+            if (*s == '(') return 0;
+            if (*s == '\\' && s[1]) s++;
+            else if (*s == '*' && tag == 0xA3) { nstar++; continue; }
+            n++;
         }
-        v[k] = 0;
-        if (tag == 0xA3 && nstar == 1 && k == 0) {
+        if (nstar == 1 && !n) {
             ldap_put_str(o, 0x87, a, e - a);    /* present [7] */
         } else if (nstar) {
             /* substrings [4]: SEQUENCE { type, SEQUENCE OF { initial [0], any [1], final [2] } } */
-            long sq, i, from = 0;
+            long sq;
             at = ldap_begin(o, 0xA4);
             ldap_put_str(o, 0x04, a, e - a);
             sq = ldap_begin(o, 0x30);
-            for (i = 0; i <= nstar; i++) {
-                long to = i < nstar ? stars[i] : k;
-                if (to > from) ldap_put_str(o, i == 0 ? 0x80 : i == nstar ? 0x82 : 0x81, v + from, to - from);
-                from = to;
+            for (i = 0, s = v; ; i++, s++) {
+                piece(o, &s, i == 0 ? 0x80 : i == nstar ? 0x82 : 0x81, 1, 0);
+                if (i == nstar) break;
             }
             ldap_end(o, sq);
             ldap_end(o, at);
@@ -167,7 +180,8 @@ static short item(LdapOut *o, const char **ps, short depth)
             /* AttributeValueAssertion ::= SEQUENCE { type, value } */
             at = ldap_begin(o, tag);
             ldap_put_str(o, 0x04, a, e - a);
-            ldap_put_str(o, 0x04, v, k);
+            s = v;
+            piece(o, &s, 0x04, 0, 1);
             ldap_end(o, at);
         }
     }
@@ -178,7 +192,7 @@ static short item(LdapOut *o, const char **ps, short depth)
 
 short ldap_filter(LdapOut *o, const char *filter)
 {
-    char f[300];
+    char f[516];        /* an address's filter (LdapUrl's), in parentheses */
     const char *s = filter;
     while (*s == ' ') s++;
     if (*s != '(') {

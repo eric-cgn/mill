@@ -100,6 +100,27 @@ static void test_filters(void)
     ldap_out(&o, buf, sizeof buf);
     CHECK(ldap_filter(&o, "cn=Smith*"));
     CHECK(hex_is(buf, o.n, "a40d" "0402636e" "3007" "8005536d697468"));
+    {
+        /* a value of 300, past the 255 it used to be cut to; a bare filter of 400 */
+        static char f[520];
+        static unsigned char big[1024];
+        int k;
+        strcpy(f, "(cn=");
+        for (k = 4; k < 304; k++) f[k] = 'v';
+        strcpy(f + k, ")");
+        ldap_out(&o, big, sizeof big);
+        CHECK(ldap_filter(&o, f) && o.n == 2 + 2 + 4 + 4 + 300 && big[8] == 0x04 && big[9] == 0x82 && big[10] == 1 && big[11] == 44);
+        for (k = 0; k < 400; k++) f[k] = k < 3 ? "cn="[k] : 'w';
+        f[k] = 0;
+        ldap_out(&o, big, sizeof big);
+        CHECK(ldap_filter(&o, f));
+        f[3] = '*';
+        f[300] = '*';
+        ldap_out(&o, big, sizeof big);
+        CHECK(ldap_filter(&o, f) && big[0] == 0xa4);
+        ldap_out(&o, big, 100);
+        CHECK(!ldap_filter(&o, f) && o.full);
+    }
     /* not filters */
     ldap_out(&o, buf, sizeof buf);
     CHECK(!ldap_filter(&o, "(cn=x"));
