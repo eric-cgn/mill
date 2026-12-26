@@ -189,8 +189,7 @@ static void about(Out *o, int check)
         "<LI>Mac Plus or later, 1 MB RAM"
         "<LI>System 6.0.3, MacTCP 1.1, or later"
         "<LI>700K free RAM"
-        "<LI>Recommended: System 6.0.8, 2 MB RAM"
-        "<LI>For color: a Mac with Color QuickDraw, which means a 68020 or later, and a color or gray screen</UL>"
+        "<LI>Recommended: System 6.0.8, 2 MB RAM</UL>"
         "<H3>What Mill reads</H3><UL>"
         "<LI>HTML 3.2, which included text, lists, tables, images (and maps), and forms, as well as a few extras "
         "like bgcolor and font face. No applets, JavaScript, style sheets, or frames."
@@ -391,10 +390,11 @@ static void setting_rows(Out *o, const char *scheme, const MillSetting *sets, sh
     }
 }
 
-/* A section's own FORM, after its heading: which section it is, and "Saved." if it was just saved */
+/* A section's own FORM, after its heading: which section it is, and "Saved." if it was just saved.
+   The form has no ACTION, so it is sent to the page it is on and the answer stays in that frame. */
 static void section_start(Out *o, const char *sec, const char *saved)
 {
-    out_s(o, "<FORM METHOD=POST ACTION=\"mill://config\"><INPUT TYPE=hidden NAME=section VALUE=\"");
+    out_s(o, "<FORM METHOD=POST><INPUT TYPE=hidden NAME=section VALUE=\"");
     out_text(o, sec);
     out_s(o, "\">");
     if (!strcmp(sec, saved)) out_s(o, "<P><B>Saved.</B>");
@@ -403,70 +403,45 @@ static void section_start(Out *o, const char *sec, const char *saved)
 /* Its Save button, under its last row */
 static void section_end(Out *o) { out_s(o, "<P><INPUT TYPE=submit VALUE=\"Save\"></FORM>"); }
 
-/* Each protocol a Plug-In has, under its own heading, after HTTP and HTTPS */
-static void plugin_settings_form(Out *o, const char *saved)
+/* This writes a protocol's own page of Settings, which is its form alone. */
+static void plugin_settings_form(Out *o, const PlugProto *pp, const char *saved)
 {
-    short i, k;
-    for (i = 0; i < nplugs; i++) {
-        if (plugs[i].status != PLUG_READY) continue;
-        for (k = 0; k < plugs[i].nproto; k++) {
-            const PlugProto *pp = &plugs[i].protos[k];
-            out_s(o, "<H4><A NAME=\"");
-            out_text(o, pp->scheme);
-            out_s(o, "\">");
-            out_text(o, pp->heading);
-            out_s(o, "</A></H4>");
-            section_start(o, pp->scheme, saved);
-            /* Mill's own first row: whether the protocol is on at all */
-            out_s(o, SETTINGS_TABLE "<TR><TD VALIGN=TOP WIDTH=110><B>Enable</B><TD><INPUT TYPE=checkbox VALUE=yes NAME=\"");
-            out_text(o, pp->scheme);
-            out_s(o, plugin_enabled(pp->scheme) ? ".enable\" CHECKED>" : ".enable\">");
-            if (pp->description[0]) { out_s(o, " "); out_text(o, pp->description); }
-            setting_rows(o, pp->scheme, pp->sets, pp->nset);
-            out_s(o, "</TABLE>");
-            section_end(o);
-        }
-    }
+    section_start(o, pp->scheme, saved);
+    /* Mill's own first row: whether the protocol is on at all */
+    out_s(o, SETTINGS_TABLE "<TR><TD VALIGN=TOP WIDTH=110><B>Enable</B><TD><INPUT TYPE=checkbox VALUE=yes NAME=\"");
+    out_text(o, pp->scheme);
+    out_s(o, plugin_enabled(pp->scheme) ? ".enable\" CHECKED>" : ".enable\">");
+    if (pp->description[0]) { out_s(o, " "); out_text(o, pp->description); }
+    setting_rows(o, pp->scheme, pp->sets, pp->nset);
+    out_s(o, "</TABLE>");
+    section_end(o);
 }
 
-/* Each format a Plug-In reads (not one replaced): Enable and what it is, and its types and
-   extensions, then its own settings */
-static void format_settings_form(Out *o, const char *saved)
+/* This writes a format's own page of Settings, which is its form alone. It has Enable and what the
+   format is, then its types and extensions, then its own settings. */
+static void format_settings_form(Out *o, const PlugFormat *f, const char *saved)
 {
-    short i, k;
-    for (i = 0; i < nplugs; i++) {
-        if (plugs[i].status != PLUG_READY) continue;
-        for (k = 0; k < plugs[i].nformat; k++) {
-            const PlugFormat *f = &plugs[i].formats[k];
-            const char *e;
-            if (f->replaced_by) continue;
-            out_s(o, "<H4><A NAME=\"");
-            out_text(o, f->key);
-            out_s(o, "\">");
-            out_text(o, f->heading);
-            out_s(o, "</A></H4>");
-            section_start(o, f->key, saved);
-            out_s(o, SETTINGS_TABLE "<TR><TD VALIGN=TOP WIDTH=110><B>Enable</B><TD><INPUT TYPE=checkbox VALUE=yes NAME=\"");
-            out_text(o, f->key);
-            out_s(o, format_enabled(f) ? ".enable\" CHECKED> " : ".enable\"> ");
-            out_text(o, f->description);
-            /* its types, then its extensions with dots */
-            out_s(o, "<BR>");
-            out_text(o, f->types);
-            for (e = f->extensions; *e; ) {
-                long n;
-                while (*e == ' ') e++;
-                if (!*e) break;
-                n = strcspn(e, " ");
-                out_s(o, " .");
-                out_text_n(o, e, n);
-                e += n;
-            }
-            setting_rows(o, f->key, f->sets, f->nset);
-            out_s(o, "</TABLE>");
-            section_end(o);
-        }
+    const char *e;
+    section_start(o, f->key, saved);
+    out_s(o, SETTINGS_TABLE "<TR><TD VALIGN=TOP WIDTH=110><B>Enable</B><TD><INPUT TYPE=checkbox VALUE=yes NAME=\"");
+    out_text(o, f->key);
+    out_s(o, format_enabled(f) ? ".enable\" CHECKED> " : ".enable\"> ");
+    out_text(o, f->description);
+    /* its types, then its extensions with dots */
+    out_s(o, "<BR>");
+    out_text(o, f->types);
+    for (e = f->extensions; *e; ) {
+        long n;
+        while (*e == ' ') e++;
+        if (!*e) break;
+        n = strcspn(e, " ");
+        out_s(o, " .");
+        out_text_n(o, e, n);
+        e += n;
     }
+    setting_rows(o, f->key, f->sets, f->nset);
+    out_s(o, "</TABLE>");
+    section_end(o);
 }
 
 /* One protocol's or format's settings from the form, each checked; false, with note saying
@@ -536,7 +511,7 @@ static const char *const plug_status[] = { "", "needs a newer Mill", "name alrea
 static void plugin_line(Out *o, const Plug *p, const char *key, const char *label, const char *description, Boolean on)
 {
     (void)p;
-    out_s(o, "<BR>&nbsp;&nbsp;<A HREF=\"mill://config#");
+    out_s(o, "<BR>&nbsp;&nbsp;<A HREF=\"mill://config?");
     out_text(o, key);
     out_s(o, "\">");
     out_text(o, label);
@@ -802,47 +777,11 @@ static void font_row(Out *o, const char *label, const char *key, int fixed, cons
     out_s(o, note);
 }
 
-/* mill://config, and a section's form sent to it: saved, then the page asked for again with
-   ?saved=SECTION#SECTION, so it says so at that section and Reload doesn't send it again */
-static void config(Out *o, const Url *u, const char *body, long len)
+/* This writes the General page of Settings, which holds Mill's own settings in one form. shown is
+   File types rules that were typed with a mistake in them, to show again, or NULL. */
+static void general_page(Out *o, const char *saved, const char *shown)
 {
-    static char typed[2048], rules[2048];
-    char note[120] = "", where[300], k[16], saved[32] = "";
-    const char *shown = NULL;   /* rules typed with a mistake in them, shown again to fix */
-    FSSpec spec;
-    {
-        const char *q = strstr(u->path, "saved=");
-        if (q) snprintf(saved, sizeof saved, "%.*s", (int)strcspn(q + 6, "&"), q + 6);
-    }
-    if (body) {
-        const ConfigIO io = { form_field, setting_put, bookmark_put, MILL_HISTORY_MAX, MILL_KEEP_ALIVE_MAX,
-                              BOOKMARKS, MILL_DEFAULT_CHECK };
-        char sec[32];
-        if (config_section(&io, body, len, sec, sizeof sec)) {
-            if (config_save(&io, body, len, sec, note, sizeof note, typed, rules, sizeof typed)) {
-                if (typed[0]) shown = typed;
-                if (!strcmp(sec, CONFIG_GENERAL)) { fonts_choose(); net_keep_secs = keep_alive_secs(); }
-            } else if (!plugin_settings_save(sec, body, len, note, sizeof note)) sec[0] = 0;
-            if (sec[0] && !note[0]) {
-                OSErr err = settings_write();
-                if (err == noErr) {
-                    char h[160];
-                    snprintf(h, sizeof h, "HTTP/1.0 303 See Other\r\nLocation: mill://config?saved=%s#%s\r\n\r\n", sec, sec);
-                    out_s(o, h);
-                    return;
-                }
-                snprintf(note, sizeof note, "Mill couldn\325t save its settings (error %d).", err);
-            }
-        }
-    }
-    head(o, 200, HTML_MAC);
-    out_s(o, "<TITLE>Mill Settings</TITLE><H2>Settings</H2>");
-    if (note[0]) { out_s(o, "<P><B>"); out_text(o, note); out_s(o, "</B>"); }
-    /* each section a table: the setting's name, then its control and what it does */
-    out_s(o, "<P><A HREF=\"#general\">General</A> | <A HREF=\"#protocols\">Protocols</A> | <A HREF=\"#formats\">Formats</A> | <A HREF=\"#printing\">Printing</A> | <A HREF=\"#bookmarks\">Bookmarks</A>"
-             "<P>After changing a section, click Save at the bottom of that section. "
-             "Changes to more than one section at a time are lost."
-             "<H3><A NAME=general>General</A></H3>");
+    char k[16];
     section_start(o, CONFIG_GENERAL, saved);
     out_s(o, SETTINGS_TABLE
              "<TR><TD VALIGN=TOP WIDTH=110><B>Home page</B><TD><INPUT NAME=homepage SIZE=36 VALUE=\"");
@@ -913,11 +852,11 @@ static void config(Out *o, const Url *u, const char *body, long len)
     if (!strcmp(setting("welcome", "yes"), "yes")) out_s(o, " CHECKED");
     out_s(o, "> Opens the welcome url on the next launch.</TABLE>");
     section_end(o);
-    out_s(o, "<H3><A NAME=protocols>Protocols</A></H3>");
-    plugin_settings_form(o, saved);
-    out_s(o, "<H3><A NAME=formats>Formats</A></H3>");
-    format_settings_form(o, saved);
-    out_s(o, "<H3><A NAME=printing>Printing</A></H3>");
+}
+
+/* This writes the Printing page of Settings. */
+static void printing_page(Out *o, const char *saved)
+{
     section_start(o, CONFIG_PRINTING, saved);
     out_s(o, SETTINGS_TABLE
              "<TR><TD VALIGN=TOP WIDTH=110><B>Print headers and footers</B><TD><INPUT TYPE=checkbox NAME=print_headers VALUE=yes");
@@ -927,7 +866,12 @@ static void config(Out *o, const Url *u, const char *body, long len)
     if (print_backgrounds()) out_s(o, " CHECKED");
     out_s(o, "> Prints dark table cells black, as on screen. When off, they print white with black text.</TABLE>");
     section_end(o);
-    out_s(o, "<H3><A NAME=bookmarks>Bookmarks</A></H3>");
+}
+
+/* This writes the Bookmarks page of Settings. Each slot has a row, numbered with its key in the
+   Bookmarks menu. */
+static void bookmarks_page(Out *o, const char *saved)
+{
     section_start(o, CONFIG_BOOKMARKS, saved);
     out_s(o, SETTINGS_TABLE "<TR><TH><TH>Title<TH>Address");
     {
@@ -946,6 +890,163 @@ static void config(Out *o, const Url *u, const char *body, long len)
     }
     out_s(o, "</TABLE>");
     section_end(o);
+}
+
+/* These are Mill's own pages of Settings. Each one's name is its address (mill://config/general). */
+static const char *const config_pages[] = { CONFIG_GENERAL, CONFIG_PRINTING, CONFIG_BOOKMARKS };
+static const char *const config_titles[] = { "General", "Printing", "Bookmarks" };
+
+/* A page of Settings is one of Mill's own (own is its index), or a protocol's or a format's. */
+typedef struct { short own; const PlugProto *proto; const PlugFormat *format; } ConfigPage;
+
+/* This finds the page named name, which is a protocol's scheme or a format's key for theirs.
+   A name that isn't any of them gets General. */
+static ConfigPage config_page(const char *name)
+{
+    ConfigPage c = { 0, NULL, NULL };
+    short i, k;
+    for (i = 0; i < 3; i++) if (!strcmp(name, config_pages[i])) { c.own = i; return c; }
+    for (i = 0; i < nplugs; i++) {
+        if (plugs[i].status != PLUG_READY) continue;
+        for (k = 0; k < plugs[i].nproto; k++)
+            if (!strcmp(name, plugs[i].protos[k].scheme)) { c.proto = &plugs[i].protos[k]; return c; }
+        for (k = 0; k < plugs[i].nformat; k++)
+            if (!plugs[i].formats[k].replaced_by && !strcmp(name, plugs[i].formats[k].key)) {
+                c.format = &plugs[i].formats[k];
+                return c;
+            }
+    }
+    return c;
+}
+
+/* This gives a page's name, which is its address after mill://config/. */
+static const char *config_name(const ConfigPage *c)
+{
+    return c->proto ? c->proto->scheme : c->format ? c->format->key : config_pages[c->own];
+}
+
+/* This writes one line of the list on the left, a link to a page. A protocol's or a format's is
+   indented under its heading. */
+static void config_link(Out *o, const char *name, const char *title, Boolean indent)
+{
+    out_s(o, indent ? "&nbsp;&nbsp;<A HREF=\"mill://config/" : "<A HREF=\"mill://config/");
+    out_text(o, name);
+    out_s(o, "\">");
+    out_text(o, title);
+    out_s(o, "</A><BR>");
+}
+
+/* This compares two headings, ignoring case, and then their names, so no two are equal. */
+static int config_cmp(const char *h1, const char *n1, const char *h2, const char *n2)
+{
+    for (; *h1 || *h2; h1++, h2++) {
+        int c1 = (*h1 >= 'a' && *h1 <= 'z') ? *h1 - 32 : *h1, c2 = (*h2 >= 'a' && *h2 <= 'z') ? *h2 - 32 : *h2;
+        if (c1 != c2) return c1 - c2;
+    }
+    return strcmp(n1, n2);
+}
+
+/* This writes the protocols, or the formats, in the list in order of their headings. It finds
+   the next one after the last one written each time, which needs no memory and is quick enough
+   for the few dozen there are. */
+static void config_sorted(Out *o, Boolean formats)
+{
+    const char *last_h = NULL, *last_n = NULL;
+    for (;;) {
+        const char *best_h = NULL, *best_n = NULL, *h, *n;
+        short i, k, count;
+        for (i = 0; i < nplugs; i++) {
+            if (plugs[i].status != PLUG_READY) continue;
+            count = formats ? plugs[i].nformat : plugs[i].nproto;
+            for (k = 0; k < count; k++) {
+                if (formats) {
+                    if (plugs[i].formats[k].replaced_by) continue;
+                    h = plugs[i].formats[k].heading; n = plugs[i].formats[k].key;
+                } else {
+                    h = plugs[i].protos[k].heading; n = plugs[i].protos[k].scheme;
+                }
+                if (last_h && config_cmp(h, n, last_h, last_n) <= 0) continue;
+                if (!best_h || config_cmp(h, n, best_h, best_n) < 0) { best_h = h; best_n = n; }
+            }
+        }
+        if (!best_h) return;
+        config_link(o, best_n, best_h, true);
+        last_h = best_h; last_n = best_n;
+    }
+}
+
+/* mill://config is a FRAMESET with the list of pages on the left and one page on the right.
+   mill://config?NAME opens it at page NAME. A page is mill://config/NAME, and mill://config/list
+   is the list. A page's form is sent to the page, which saves it and then asks for the page again with ?saved=NAME,
+   so it says so and Reload doesn't send it again. */
+static void config(Out *o, const Url *u, const char *body, long len)
+{
+    static char typed[2048], rules[2048];
+    char note[120] = "", where[300], name[32], saved[32] = "";
+    const char *shown = NULL;   /* rules typed with a mistake in them, shown again to fix */
+    const char *path = u->path + 1;
+    ConfigPage c;
+    FSSpec spec;
+    {
+        const char *q = strstr(path, "saved=");
+        if (q) snprintf(saved, sizeof saved, "%.*s", (int)strcspn(q + 6, "&"), q + 6);
+    }
+    if (!body && (!path[0] || path[0] == '?')) {
+        c = config_page(path[0] ? path + 1 : "");
+        head(o, 200, HTML_MAC);
+        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"90,*\">"
+                 "<FRAME SRC=\"mill://config/list\" MARGINWIDTH=4><FRAME NAME=page SRC=\"mill://config/");
+        out_text(o, config_name(&c));
+        out_s(o, "\"></FRAMESET>");
+        return;
+    }
+    if (!strncmp(path, "list", 4)) {
+        head(o, 200, HTML_MAC);
+        out_s(o, "<BASE TARGET=page><H3>Settings</H3>");
+        config_link(o, config_pages[0], config_titles[0], false);
+        out_s(o, "<B>Protocols</B><BR>");
+        config_sorted(o, false);
+        out_s(o, "<B>Formats</B><BR>");
+        config_sorted(o, true);
+        config_link(o, config_pages[1], config_titles[1], false);
+        config_link(o, config_pages[2], config_titles[2], false);
+        return;
+    }
+    snprintf(name, sizeof name, "%.*s", (int)strcspn(path, "?"), path);
+    c = config_page(name);
+    if (body) {
+        const ConfigIO io = { form_field, setting_put, bookmark_put, MILL_HISTORY_MAX, MILL_KEEP_ALIVE_MAX,
+                              BOOKMARKS, MILL_DEFAULT_CHECK };
+        char sec[32];
+        if (config_section(&io, body, len, sec, sizeof sec)) {
+            c = config_page(sec);
+            if (config_save(&io, body, len, sec, note, sizeof note, typed, rules, sizeof typed)) {
+                if (typed[0]) shown = typed;
+                if (!strcmp(sec, CONFIG_GENERAL)) { fonts_choose(); net_keep_secs = keep_alive_secs(); }
+            } else if (!plugin_settings_save(sec, body, len, note, sizeof note)) sec[0] = 0;
+            if (sec[0] && !note[0]) {
+                OSErr err = settings_write();
+                if (err == noErr) {
+                    char h[160];
+                    snprintf(h, sizeof h, "HTTP/1.0 303 See Other\r\nLocation: mill://config/%s?saved=%s\r\n\r\n", sec, sec);
+                    out_s(o, h);
+                    return;
+                }
+                snprintf(note, sizeof note, "Mill couldn\325t save its settings (error %d).", err);
+            }
+        }
+    }
+    head(o, 200, HTML_MAC);
+    out_s(o, "<TITLE>Mill Settings</TITLE><H3>");
+    out_text(o, c.proto ? c.proto->heading : c.format ? c.format->heading : config_titles[c.own]);
+    out_s(o, "</H3>");
+    if (note[0]) { out_s(o, "<P><B>"); out_text(o, note); out_s(o, "</B>"); }
+    /* Each page is a table. A row has the setting's name, then its control and what it does. */
+    if (c.proto) plugin_settings_form(o, c.proto, saved);
+    else if (c.format) format_settings_form(o, c.format, saved);
+    else if (c.own == 0) general_page(o, saved, shown);
+    else if (c.own == 1) printing_page(o, saved);
+    else bookmarks_page(o, saved);
     out_s(o, "<HR><P>Settings are saved in ");
     if (settings_spec(&spec) == noErr) {
         spec_to_path(&spec, where, sizeof where);

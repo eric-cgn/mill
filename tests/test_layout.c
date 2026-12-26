@@ -175,6 +175,49 @@ static int lay(const char *page, const Setting *st, int *err)
     return 0;
 }
 
+/* The page color a BODY BGCOLOR value gives, as 0xRRGGBB, or -1 for none */
+static long page_color(const char *value)
+{
+    char src[200];
+    Doc d;
+    Layout L;
+    Metrics m;
+    long rgb;
+    snprintf(src, sizeof src, "<BODY BGCOLOR=\"%s\">Text", value);
+    memset(&d, 0, sizeof d);
+    html_parse(&d, src, strlen(src));
+    memset(&m, 0, sizeof m);
+    m.text_width = add_width;
+    m.adds_up = adds_up;
+    m.font_metrics = metrics;
+    m.image_size = image_size;
+    m.control_size = control_size;
+    m.font_by_name = font_by_name;
+    m.zoom = SETS[0].zoom;
+    layout_doc(&L, &d, &m, SETS[0].width);
+    rgb = L.col.bg ? L.col.rgb[L.col.bg] : -1;
+    layout_free(&L);
+    html_free(&d);
+    return rgb;
+}
+
+/* Colors written the way period pages wrote them, read as Netscape and Internet Explorer did */
+static int check_colors(void)
+{
+    static const struct { const char *value; long rgb; } CASES[] = {
+        { "#FF0066", 0xFF0066 }, { "ff0066", 0xFF0066 }, { "Navy", 0x000080 }, { " white ", 0xFFFFFF },
+        { "00 00 00", 0x000000 }, { "#fff", 0xFFFFFF }, { "#ffffff ", 0xFFFFFF }, { "#FFFFFFF", 0xFFFFF0 },
+        { "chucknorris", 0xC00000 }, { "#1", 0x010000 }, { "#12345", 0x123450 }, { "", -1 }, { "transparent", -1 },
+        { "#00000000ff", 0x0000FF },
+    };
+    int i, failures = 0;
+    for (i = 0; i < (int)(sizeof CASES / sizeof CASES[0]); i++) {
+        long got = page_color(CASES[i].value);
+        if (got != CASES[i].rgb) { printf("FAIL BGCOLOR=\"%s\" gave %06lx, not %06lx\n", CASES[i].value, got, CASES[i].rgb); failures++; }
+    }
+    return failures;
+}
+
 int main(int argc, char **argv)
 {
     int p, s, err, failures = 0, checked = 0;
@@ -193,6 +236,7 @@ int main(int argc, char **argv)
             }
         return 0;
     }
+    failures += check_colors();
     {
         long len;
         char *sums = slurp("tests/fixtures/layout.sums", &len), *line;

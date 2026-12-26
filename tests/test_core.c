@@ -11,6 +11,7 @@
 #include "../src/core/fmt.h"
 #include "../src/core/fontsize.h"
 #include "../src/core/form.h"
+#include "../src/core/frameset.h"
 #include "../src/core/html.h"
 #include "../src/core/imagemap.h"
 #include "../src/core/image.h"
@@ -49,7 +50,7 @@ static int failures = 0;
 
 static long fake_width(void *ctx, const MStyle *s, const char *t, long len) { (void)ctx; (void)t; return len * s->size / 2; }
 static void fake_metrics(void *ctx, const MStyle *s, short *a, short *d, short *l) { (void)ctx; *a = s->size * 3 / 4; *d = s->size / 4; *l = 1; }
-static Metrics M = { fake_width, fake_metrics, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL };
+static Metrics M = { fake_width, fake_metrics, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, 0, 0, 0 };
 
 static char *slurp(const char *path, long *len)
 {
@@ -491,6 +492,44 @@ static void test_zoom(void)
     CHECK(nine4 == 36 && x4 == 8);
     CHECK(img4 && img4->width == 22 && img4->size == 12);
     layout_free(&L0); layout_free(&L2); layout_free(&L4);
+    html_free(&d);
+}
+
+/* Zoomed out, below 9: sizes and distances shrink by the same factor, and text stops at 9 points */
+static void test_zoom_out(void)
+{
+    Doc d;
+    Layout L0, L5, L3;
+    Metrics m = M;
+    const char *html = "<H1>a</H1><H2>b</H2><H3>c</H3><P>xbody<P><FONT SIZE=1>nine</FONT><IMG SRC=a WIDTH=36 HEIGHT=18>";
+    long i, k;
+    const Layout *ls[3] = { &L0, &L5, &L3 };
+    short h1[3] = { 0 }, h2[3] = { 0 }, h3[3] = { 0 }, nine[3] = { 0 }, body[3] = { 0 }, x[3] = { 0 }, iw[3] = { 0 }, ih[3] = { 0 };
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(layout_doc(&L0, &d, &m, 400) == 0);
+    m.zoom = 5;
+    CHECK(layout_doc(&L5, &d, &m, 400) == 0);
+    m.zoom = 3;
+    CHECK(layout_doc(&L3, &d, &m, 400) == 0);
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < ls[k]->nruns; i++) {
+            const Run *r = &ls[k]->runs[i];
+            char ch = d.text[r->text];
+            if (r->kind == RUN_IMAGE) { iw[k] = r->width; ih[k] = r->size; }
+            if (r->kind != RUN_TEXT) continue;
+            if (ch == 'a') h1[k] = r->size;
+            if (ch == 'b') h2[k] = r->size;
+            if (ch == 'c') h3[k] = r->size;
+            if (ch == 'n') { nine[k] = r->size; x[k] = r->x; }
+            if (ch == 'x') body[k] = r->size;
+        }
+    CHECK(h1[0] == 24 && h2[0] == 18 && h3[0] == 14 && body[0] == 12 && nine[0] == 9);
+    CHECK(h1[1] == 13 && h2[1] == 10 && h3[1] == 9 && body[1] == 9 && nine[1] == 9);     /* 5/9, but not under 9 */
+    CHECK(h1[2] == 9 && h2[2] == 9 && h3[2] == 9 && body[2] == 9 && nine[2] == 9);       /* a third: all at 9 */
+    CHECK(x[0] == 8 && x[1] == 4 && x[2] == 3);                                          /* the page margin */
+    CHECK(iw[0] == 36 && ih[0] == 18 && iw[1] == 20 && ih[1] == 10 && iw[2] == 12 && ih[2] == 6);
+    CHECK(L5.height < L0.height && L3.height <= L5.height);
+    layout_free(&L0); layout_free(&L5); layout_free(&L3);
     html_free(&d);
 }
 
@@ -1492,6 +1531,149 @@ static void test_isindex(void)
     if (strcmp(sub.data, "old+macs") || sub.post || sub.action[0]) { printf("FAIL isindex: %s\n", sub.data); failures++; }
     submission_free(&sub);
     forms_free(&F);
+    html_free(&d);
+}
+
+static void check_sizes(const char *spec, long total, const char *want)
+{
+    short out[FRAMESET_MAX];
+    char got[200];
+    int n = frameset_sizes(spec, total, out, FRAMESET_MAX), i, o = 0;
+    for (i = 0; i < n; i++) o += sprintf(got + o, "%s%d", i ? "," : "", out[i]);
+    if (strcmp(got, want)) { printf("FAIL frameset_sizes(\"%s\", %ld): %s, not %s\n", spec ? spec : "(null)", total, got, want); failures++; }
+}
+
+/* The items of the page's FRAMESET, as "kind parent nkids" each, with a FRAME's NAME for its kind
+   and G, R, or C for a FRAMESET that's a grid, divides into rows, or into columns */
+static void check_items(const char *html, int max, const char *want)
+{
+    Doc d;
+    FrameItem it[40];
+    char got[400];
+    int n, i, o = 0;
+    if (html_parse(&d, html, strlen(html))) { printf("FAIL parse %s\n", html); failures++; return; }
+    n = frameset_items(&d, frameset_of(&d), it, max);
+    for (i = 0; i < n; i++) {
+        const Node *nd = NODE(&d, it[i].node);
+        const char *name = nd->tag == TAG_FRAME ? html_attr(&d, nd, "name") : it[i].grid ? "G" : it[i].cols ? "C" : "R";
+        o += sprintf(got + o, "%s%s %d %d", i ? ", " : "", name ? name : "?", it[i].parent, it[i].nkids);
+    }
+    got[o] = 0;
+    if (strcmp(got, want)) { printf("FAIL frameset_items(%s): %s, not %s\n", html, got, want); failures++; }
+    html_free(&d);
+}
+
+/* A FRAMESET with both ROWS and COLS is a grid, filled a row at a time, unless one of them has
+   just one size */
+static void test_frame_grids(void)
+{
+    const char *grid = "<FRAMESET ROWS=\"50%,50%\" COLS=\"100,*\"><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c></FRAMESET>";
+    Doc d;
+    FrameItem it[10];
+    check_items(grid, 40, "G -1 2, C 0 2, a 1 0, b 1 0, C 0 1, c 4 0");
+    /* each row is an item for the grid's own node, which has the COLS */
+    CHECK(html_parse(&d, grid, strlen(grid)) == 0);
+    CHECK(frameset_items(&d, frameset_of(&d), it, 10) == 6);
+    CHECK(it[1].node == it[0].node && it[4].node == it[0].node && !it[1].grid && !it[0].cols);
+    html_free(&d);
+    /* more frames than the grid has places for: the rest are left out */
+    check_items("<FRAMESET ROWS=*,* COLS=*,*><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c><FRAME NAME=d><FRAME NAME=e></FRAMESET>", 40,
+                "G -1 2, C 0 2, a 1 0, b 1 0, C 0 2, c 4 0, d 4 0");
+    /* a grid of three columns, a FRAMESET in one of its places */
+    check_items("<FRAMESET ROWS=40,* COLS=*,*,*><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c>"
+                "<FRAMESET ROWS=*,*><FRAME NAME=d><FRAME NAME=e></FRAMESET><FRAME NAME=f></FRAMESET>", 40,
+                "G -1 2, C 0 3, a 1 0, b 1 0, c 1 0, C 0 2, R 5 2, d 6 0, e 6 0, f 5 0");
+    /* ROWS with COLS="*" is just rows (www.ezone.com's), and ROWS="*" with COLS just columns */
+    check_items("<FRAMESET ROWS=\"88,*\" COLS=\"*\" BORDER=0><FRAME NAME=top><FRAME NAME=main></FRAMESET>", 40, "R -1 2, top 0 0, main 0 0");
+    check_items("<FRAMESET ROWS=* COLS=120,*><FRAME NAME=nav><FRAME NAME=main></FRAMESET>", 40, "C -1 2, nav 0 0, main 0 0");
+    check_items("<FRAMESET COLS=120,*><FRAME NAME=nav><FRAME NAME=main><FRAME NAME=x></FRAMESET>", 40, "C -1 2, nav 0 0, main 0 0");
+    /* no more than there's room for, a row's item counted */
+    check_items(grid, 3, "G -1 1, C 0 1, a 1 0");
+    check_items(grid, 5, "G -1 1, C 0 2, a 1 0, b 1 0");
+    check_items(grid, 1, "G -1 0");
+}
+
+static void test_frames(void)
+{
+    const char *html = "<HTML><HEAD><TITLE>Site</TITLE></HEAD>"
+        "<FRAMESET ROWS=\"60,*,40\" BORDER=3><FRAME SRC=top.html NAME=banner SCROLLING=no>"
+        "<FRAMESET COLS=\"25%,*\"><FRAME SRC=nav.html NAME=nav><FRAME SRC=main.html NAME=main></FRAMESET>"
+        "<FRAME SRC=foot.html NAME=foot><FRAME SRC=extra.html NAME=extra></FRAMESET>"
+        "<NOFRAMES><BODY>This site uses <B>frames</B>.</BODY></NOFRAMES></HTML>";
+    const char *plain = "<P>An <IFRAME SRC=x.html WIDTH=120>Fallback <B>text</B><P>Fallback paragraph</IFRAME> in text."
+                        "<P>Before <NOFRAMES><P>no</NOFRAMES> after.";
+    Doc d;
+    Layout L;
+    FrameItem it[20];
+    long i, fs;
+    int n, frames = 0, words = 0, kept = 0;
+    check_sizes("60,*,40", 300, "60,200,40");
+    check_sizes("25%,*", 400, "100,300");
+    check_sizes("*,2*", 300, "100,200");
+    check_sizes("*,2*,*", 301, "75,150,76");
+    check_sizes("100,200", 600, "200,400");          /* no star: scaled to fill */
+    check_sizes("50%,50%", 101, "50,51");
+    check_sizes("300,300,*", 400, "200,200,0");      /* too much asked: the star gets none */
+    check_sizes("", 200, "200");
+    check_sizes(NULL, 200, "200");
+    check_sizes("*,,x", 90, "30,30,30");             /* empty and unreadable sizes are shares */
+    check_sizes(" 20 , 30% ,* ", 100, "20,30,50");
+    check_sizes("0,0", 10, "5,5");
+    check_sizes("10.5,*", 100, "10,90");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    fs = frameset_of(&d);
+    CHECK(fs > 0 && NODE(&d, fs)->tag == TAG_FRAMESET);
+    n = frameset_items(&d, fs, it, 20);
+    /* the outer FRAMESET takes three of its four children: its ROWS has three sizes */
+    CHECK(n == 6);
+    if (n == 6) {
+        CHECK(it[0].node == fs && it[0].parent == -1 && it[0].nkids == 3 && !it[0].cols);
+        CHECK(NODE(&d, it[1].node)->tag == TAG_FRAME && it[1].parent == 0);
+        CHECK(!strcmp(html_attr(&d, NODE(&d, it[1].node), "name"), "banner"));
+        CHECK(NODE(&d, it[2].node)->tag == TAG_FRAMESET && it[2].cols && it[2].nkids == 2 && it[2].parent == 0);
+        CHECK(it[3].parent == 2 && !strcmp(html_attr(&d, NODE(&d, it[3].node), "name"), "nav"));
+        CHECK(it[4].parent == 2 && !strcmp(html_attr(&d, NODE(&d, it[4].node), "name"), "main"));
+        CHECK(it[5].parent == 0 && !strcmp(html_attr(&d, NODE(&d, it[5].node), "name"), "foot"));
+    }
+    CHECK(frameset_items(&d, fs, it, 3) == 3);      /* no more than there's room for */
+    CHECK(!strcmp(d.title, "Site"));
+    html_free(&d);
+    /* an IFRAME is placed as an image is, 300 by 150 unless it says, its own content hidden */
+    CHECK(html_parse(&d, plain, strlen(plain)) == 0);
+    CHECK(frameset_of(&d) == -1);
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    for (i = 0; i < L.nruns; i++) {
+        const Run *r = &L.runs[i];
+        if (r->kind == RUN_FRAME) { frames++; CHECK(r->width == 122 && r->size == 152 && r->face == 1 && NODE(&d, r->text)->tag == TAG_IFRAME); }
+        if (r->kind == RUN_TEXT && ((r->len >= 8 && !memcmp(d.text + r->text, "Fallback", 8)) ||
+                                    (r->len == 2 && !memcmp(d.text + r->text, "no", 2)))) words++;
+        if (r->kind == RUN_TEXT && ((r->len >= 8 && !memcmp(d.text + r->text, "in text.", 8)) ||
+                                    (r->len >= 6 && !memcmp(d.text + r->text, "after.", 6)))) kept++;
+    }
+    CHECK(frames == 1 && words == 0 && kept == 2);
+    layout_free(&L);
+    html_free(&d);
+    /* an IFRAME without its end tag holds the rest of the page, which doesn't show */
+    plain = "<IFRAME SRC=x.html FRAMEBORDER=0 HEIGHT=40>After";
+    CHECK(html_parse(&d, plain, strlen(plain)) == 0);
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    frames = words = 0;
+    for (i = 0; i < L.nruns; i++) {
+        if (L.runs[i].kind == RUN_FRAME) { frames++; CHECK(L.runs[i].width == 300 && L.runs[i].size == 40 && L.runs[i].face == 0); }
+        if (L.runs[i].kind == RUN_TEXT && !memcmp(d.text + L.runs[i].text, "After", 5)) words++;
+    }
+    CHECK(frames == 1 && words == 0);
+    layout_free(&L);
+    html_free(&d);
+    test_frame_grids();
+    /* a frame's margins */
+    plain = "<P>x";
+    CHECK(html_parse(&d, plain, strlen(plain)) == 0);
+    M.margins = 1; M.margin_w = 2; M.margin_h = 0;
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    CHECK(L.nruns > 0 && L.runs[0].x == 2 && L.lines[0].y == 0);
+    M.margins = 0;
+    layout_free(&L);
     html_free(&d);
 }
 
@@ -2515,6 +2697,7 @@ int main(void)
     test_layout();
     test_faces();
     test_zoom();
+    test_zoom_out();
     test_size_ladder();
     test_rule_and_cell_height();
     test_pre_tabs();
@@ -2526,6 +2709,7 @@ int main(void)
     test_filetypes();
     test_imagemaps();
     test_isindex();
+    test_frames();
     test_cookies();
     test_urls();
     test_member_urls();
