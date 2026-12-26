@@ -760,7 +760,10 @@ Boolean font_file_request(const Url *u, net_sink sink, void *ref)
     return false;
 }
 
-/* A font setting's row: a list of the fonts to choose from */
+/* A font setting's row: a list of the fonts to choose from. When neither the setting's font nor
+   the default is installed, the list starts with a blank entry. It sends an empty name, which
+   fonts_choose takes as the default, so saving the page doesn't change the font that pages are
+   drawn in. */
 static void font_row(Out *o, const char *label, const char *key, int fixed, const char *note)
 {
     static char names[40][FONT_NAME_MAX];
@@ -776,7 +779,11 @@ static void font_row(Out *o, const char *label, const char *key, int fixed, cons
         const char *cur = setting(name, font_default(fixed));
         int found = 0;
         for (i = 0; i < n; i++) if (!strcmp(names[i], cur)) found = 1;
-        if (!found) cur = font_default(fixed);
+        if (!found) {
+            cur = font_default(fixed);
+            for (i = 0; i < n; i++) if (!strcmp(names[i], cur)) found = 1;
+            if (!found) out_s(o, "<OPTION VALUE=\"\" SELECTED>");
+        }
         for (i = 0; i < n; i++) {
             out_s(o, strcmp(names[i], cur) ? "<OPTION>" : "<OPTION SELECTED>");
             out_text(o, names[i]);
@@ -997,7 +1004,9 @@ static void config(Out *o, const Url *u, const char *body, long len)
     if (!body && (!path[0] || path[0] == '?')) {
         c = config_page(path[0] ? path + 1 : "");
         head(o, 200, HTML_MAC);
-        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"90,*\">"
+        /* The list is 102 pixels wide so that its widest line, MacBinary in Geneva, fits beside
+           its scroll bar at normal size without a horizontal scroll bar. */
+        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"102,*\">"
                  "<FRAME SRC=\"mill://config/list\" MARGINWIDTH=4><FRAME NAME=page SRC=\"mill://config/");
         out_text(o, config_name(&c));
         out_s(o, "\"></FRAMESET>");
