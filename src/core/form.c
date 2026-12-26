@@ -23,7 +23,7 @@ static int field_type(const char *t)
     static const struct { const char *name; char type; } TYPES[] = {
         { "password", FIELD_PASSWORD }, { "hidden", FIELD_HIDDEN }, { "checkbox", FIELD_CHECKBOX },
         { "radio", FIELD_RADIO }, { "submit", FIELD_SUBMIT }, { "reset", FIELD_RESET },
-        { "image", FIELD_IMAGE }, { "file", FIELD_FILE },
+        { "image", FIELD_IMAGE }, { "file", FIELD_FILE }, { "button", FIELD_BUTTON },
     };
     int i;
     if (t) for (i = 0; i < (int)(sizeof TYPES / sizeof TYPES[0]); i++) if (eq_ci(t, TYPES[i].name)) return TYPES[i].type;
@@ -111,7 +111,7 @@ int forms_build(Forms *F, const Doc *d)
         const Node *n = NODE_AT(d, i);
         Field *f;
         const char *v;
-        if (n->tag != TAG_INPUT && n->tag != TAG_SELECT && n->tag != TAG_TEXTAREA) continue;
+        if (n->tag != TAG_INPUT && n->tag != TAG_SELECT && n->tag != TAG_TEXTAREA && n->tag != TAG_BUTTON) continue;
         if (!(f = realloc(F->fields, (F->n + 1) * sizeof(Field)))) return -1;
         F->fields = f;
         f = &F->fields[F->n++];
@@ -121,6 +121,12 @@ int forms_build(Forms *F, const Doc *d)
         for (p = n->parent; p >= 0; p = NODE(d, p)->parent) if (NODE(d, p)->tag == TAG_FORM) { f->form = p; break; }
         f->type = n->tag == TAG_SELECT ? FIELD_SELECT : n->tag == TAG_TEXTAREA ? FIELD_TEXTAREA
                                                        : (char)field_type(html_attr(d, n, "type"));
+        /* A BUTTON submits unless it says it resets or does nothing (TYPE=BUTTON, as there
+           are no scripts), and outside a form it does nothing at all. */
+        if (n->tag == TAG_BUTTON) {
+            if (f->type != FIELD_RESET && f->type != FIELD_BUTTON) f->type = FIELD_SUBMIT;
+            if (f->form < 0) f->type = FIELD_BUTTON;
+        }
         f->multiple = n->tag == TAG_SELECT && html_attr(d, n, "multiple") != NULL;
         f->disabled = html_attr(d, n, "disabled") != NULL;
         f->size = (v = html_attr(d, n, "size")) ? (short)atoi(v) : 0;
