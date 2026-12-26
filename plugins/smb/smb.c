@@ -760,23 +760,21 @@ OSErr smb_request(MillPlugIn *self, MillRequest *r)
     /* the address: /share/folder/file, without a query */
     strncpy(me->host, r->host, NAMEN - 1);
     me->host[NAMEN - 1] = 0;
+    /* It's copied to buf, which no call uses yet, and decoded from there. One that won't fit is refused. */
     n = strcspn(r->path, "?");
-    if (n >= PATHN) n = PATHN - 1;
-    memcpy(me->shown, r->path, n);
-    me->shown[n] = 0;
-    rest = me->shown + 1;
-    p = strchr(rest, '/');
-    n = p ? p - rest : (long)strlen(rest);
-    if (n >= NAMEN) n = NAMEN - 1;
-    memcpy(share, rest, n);
-    share[n] = 0;
-    H->UrlDecode(share, share, sizeof share);
+    if (n >= BUF) return millTooLong;
+    memcpy(me->buf, r->path, n);
+    me->buf[n] = 0;
+    if (H->UrlDecode((char *)me->buf, me->shown, sizeof me->shown) < 0) return millTooLong;
+    rest = (char *)me->buf + 1;
+    if ((p = strchr(rest, '/')) != NULL) *p = 0;
+    if (H->UrlDecode(rest, share, sizeof share) < 0) return millTooLong;
     if (share[0] && !p) { redirect(me, r); return noErr; }     /* smb://host/share: its folder */
-    H->UrlDecode(p ? p : "", me->path, sizeof me->path);
+    if (p) *p = '/';
+    H->UrlDecode(p ? p : "", me->path, sizeof me->path);  /* no longer than shown */
     for (p = me->path; *p; p++) if (*p == '/') *p = '\\';
     n = strlen(me->path);
     if (n && me->path[n - 1] == '\\') me->path[n - 1] = 0;     /* a folder: "" for the share's own */
-    H->UrlDecode(me->shown, me->shown, sizeof me->shown);
     /* who: the address's name and password; else the login kept or typed for this server
        (its key: smb://host); else a guest */
     a[0] = (long)r->host;
