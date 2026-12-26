@@ -2117,7 +2117,11 @@ static void fit_te(const Field *f, const Rect *inner, Boolean fresh)
     dest->right = dest->left + (area ? w : 2000);   /* a one-line field is one long line */
     dest->bottom = dest->top + (view.bottom - view.top);
     if (rewrap) TECalText(te);
-    if (!area && !fresh) OffsetRect(&(*te)->destRect, caret_shift(te), 0);
+    if (!area && !fresh) {
+        /* caret_shift can move memory as it measures, so it runs before *te is used */
+        short d = caret_shift(te);
+        OffsetRect(&(*te)->destRect, d, 0);
+    }
 }
 
 /* After a layout: the field being typed in, if it's on this page, is fitted to it at once,
