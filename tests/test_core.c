@@ -1939,6 +1939,8 @@ static void test_member_urls(void)
     CHECK(url_member("http://h/k.zip#/", path, sizeof path) && !strcmp(path, ""));
     CHECK(!url_member("http://h/k.zip#top", path, sizeof path) && !path[0]);
     CHECK(!url_member("http://h/k.zip", path, sizeof path));
+    CHECK(url_member("http://h/k.zip#/abc%20", path, 5) == 1 && !strcmp(path, "abc "));
+    CHECK(url_member("http://h/k.zip#/abcd%20", path, 5) == -1);
     CHECK(url_member_encode("a b/c#d%e.txt", path, sizeof path) > 0 && !strcmp(path, "a%20b/c%23d%25e.txt"));
     CHECK(url_member_encode("x", path, 1) == -1);
 }
@@ -2315,6 +2317,15 @@ static void test_auth(void)
     c.qop = c.sess = 1;
     auth_header(&c, "Mufasa", "Circle Of Life", 2, "GET", "/dir/index.html", "0a4f113b", out, sizeof out);
     CHECK(strstr(out, "response=\"d16df0df0d92cef8935129145e21b5e1\"") && strstr(out, "algorithm=MD5-sess"));
+    {
+        /* a uri as long as Mill takes: its own memory, not cut */
+        static char uri[2048], big[2600];
+        memset(uri, 'a', sizeof uri - 1);
+        uri[0] = '/';
+        CHECK(auth_header(&c, "Mufasa", "Circle Of Life", 1, "GET", uri, "0a4f113b", big, sizeof big) > 2047 &&
+              strstr(big, uri) != NULL);
+        CHECK(auth_header(&c, "Mufasa", "Circle Of Life", 1, "GET", uri, "0a4f113b", big, 2000) == 0);
+    }
 
     /* Basic's header; the keyring by keys */
     c = challenge("Basic realm=\"WallyWorld\"");

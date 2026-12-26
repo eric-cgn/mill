@@ -87,7 +87,7 @@ size_t url_doc_len(const char *url);
 /* The anchor to scroll to: after the '#' (a member's: after the second), or "" */
 const char *url_anchor(const char *url);
 /* The member path after "#/", %-decoded, without the anchor, into path: 1, or 0 (path
-   "") if url names no member. A relative link in a member resolves against this path
+   "") if url names no member, or -1 if the path doesn't fit. A relative link in a member resolves against this path
    (url_resolve), not stopping above the archive's top. */
 int url_member(const char *url, char *path, int size);
 /* A member path for an address: %XX for what can't go in it as it is; its length, or -1 */

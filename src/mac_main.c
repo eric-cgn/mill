@@ -3789,7 +3789,11 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
         resp->url = target;
         resp->req = u;
         /* an archive's member (after "#/"): the format is given the whole address */
-        resp->member = url_member(target, resp->path, sizeof resp->path);
+        if ((bad = url_member(target, resp->path, sizeof resp->path)) < 0) {
+            forget_logins(addr_pass, typed_pass);
+            return FETCH_TOO_LONG;
+        }
+        resp->member = bad;
         resp->decided = resp->deciding = resp->raw_lost = resp->pull = false;
         resp->listing = resp->browse = resp->not_found = resp->range_failed = false;
         resp->fmt = NULL;
