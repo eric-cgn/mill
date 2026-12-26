@@ -964,6 +964,32 @@ static short px_attr(const Node *n, const char *name)
     return v && !strchr(v, '%') && atoi(v) > 0 ? (short)atoi(v) : -1;
 }
 
+/* The address field's line, in pixels: wide enough that the longest address never wraps,
+   and short of QuickDraw's limit of 32767 */
+#define ADDRESS_WIDTH 30000
+
+char no_url[1];
+char url_scratch[SHOWN_MAX];
+
+Boolean url_set(char **slot, const char *url)
+{
+    char *c = no_url;
+    if (*url && !(c = malloc(strlen(url) + 1))) return false;
+    if (c != no_url) strcpy(c, url);
+    if (*slot && *slot != no_url) free(*slot);
+    *slot = c;
+    return true;
+}
+
+/* A block for one task, high in the heap and locked, out of the way of the page's memory,
+   which goes as low as it can; NULL if memory is short */
+static Handle high_block(long size)
+{
+    Handle h = NewHandle(size);
+    if (h) { MoveHHi(h); HLock(h); }
+    return h;
+}
+
 static int scheme_of(const char *url)
 {
     Url u;
@@ -994,7 +1020,7 @@ static Boolean images_collect(void)
     for (i = 0; i < pg->doc.nnodes; i++) {
         const Node *n = NODE_AT(&pg->doc, i);
         const char *src;
-        char url[300];
+        char *url = url_scratch;
         short k, aw, ah;
         PageImage *p;
         if (n->tag != TAG_IMG) {
@@ -1005,7 +1031,7 @@ static Boolean images_collect(void)
                 pg->targets |= TARGET_LINKS;
             continue;
         }
-        if (!(src = html_attr(&pg->doc, n, "src")) || url_resolve(pg->page_url, src, url, sizeof url)) continue;
+        if (!(src = html_attr(&pg->doc, n, "src")) || url_resolve(pg->page_url, src, url, URL_MAX)) continue;
         /* no images from another kind of address (but Mill's own listing icons, for its listings) */
         if (kind_of(url) != kind && !plugin_url(url) && strncmp(url, "mill://icon/", 12)) continue;
         aw = px_attr(n, "width");
@@ -2462,7 +2488,7 @@ static Boolean click_stopped;          /* ...and a click that leaves the page st
 
 /* Out of memory: loading stops, as if the person had pressed Stop, and what's loaded
    so far stays; out_of_memory_alert says so once it's over */
-static void out_of_memory(void)
+void out_of_memory(void)
 {
     stopped = ran_out = true;
 }
@@ -2618,7 +2644,7 @@ static void read_head(Response *r)
         if (e - line > 11 && prefix_ci(r->buf + line, "Set-Cookie:", 11) && r->req && url_is_web(r->req->scheme) && accept_cookies()) {
             unsigned long now;
             ReadDateTime(&now);  /* the trap: GetDateTime is a low-memory read GCC flags */
-            jar_set(&jar, r->req->host, r->req->path, r->req->scheme == SCHEME_HTTPS, r->buf + line + 11, e - line - 11, now);
+            jar_set(&jar, r->req->host, r->req->path_root ? "/" : r->req->path, r->req->scheme == SCHEME_HTTPS, r->buf + line + 11, e - line - 11, now);
         }
         if (e - line > 15 && prefix_ci(r->buf + line, "Content-Length:", 15)) length = atol(r->buf + line + 15);
         if (e - line > 17 && prefix_ci(r->buf + line, "Content-Encoding:", 17)) {
@@ -2767,8 +2793,9 @@ static long source_open_file(Response *r)
 {
     Str255 p;
     FSSpec spec;
-    const char *q = r->req->path + 1;
-    long n = strcspn(q, "?"), i, o = 0;
+    const char *q = r->req->path + !r->req->path_root;
+    long n = r->req->path_len - !r->req->path_root, i, o = 0;
+    if ((long)strcspn(q, "?") < n) n = strcspn(q, "?");
     if (r->src_ref) return r->src_size;
     /* "/Macintosh%20HD/Web/kit.zip" as "Macintosh HD:Web:kit.zip", as file: has it */
     for (i = 0; i < n && o < 255; i++) {
@@ -2837,16 +2864,18 @@ static long range_read(void *ref, unsigned long at, char *p, long n)
     Response *r = ref;
     RangeRead g;
     Url with = *r->req;
-    char headers[1700], bare[300], owner[32], key[AUTH_KEYS];
+    char headers[1700], *bare, owner[32], key[AUTH_KEYS];
     OSErr err;
     memset(&g, 0, sizeof g);
     g.p = p;
     g.want = n;
-    snprintf(bare, sizeof bare, "%.*s", (int)strcspn(r->url, "#"), r->url);
+    if (!(bare = malloc(strcspn(r->url, "#") + 1))) return -1;
+    sprintf(bare, "%.*s", (int)strcspn(r->url, "#"), r->url);
     snprintf(headers, sizeof headers, "%s%sRange: bytes=%lu-%lu", request_headers(r->req, NULL),
              request_headers(r->req, NULL)[0] ? "\r\n" : "", at, at + n - 1);
     /* the window's page's server: a part borrows its kept connection, if any */
     err = plugin_request(&with, bare, headers, NULL, NULL, range_collect, &g, "", owner, key, br, false);
+    free(bare);
     if (err != noErr || stopped) return -1;
     if (!g.part) { r->range_failed = true; return -1; }
     return g.got;
@@ -3073,7 +3102,7 @@ typedef struct {
 } ListItem;
 
 typedef struct Listing {
-    char doc[300];              /* the archive's address, without "#/" */
+    char *doc;                  /* the archive's address, without "#/", from the heap */
     char path[256];             /* the folder listed, "" or ending in '/' */
     Boolean top;                /* listed by the reply's own format (whose positions they are) */
     ListItem *items;
@@ -3089,6 +3118,7 @@ static void list_free(Listing *l)
     if (!l) return;
     for (i = 0; i < l->n; i++) free(l->items[i].name);
     free(l->items);
+    free(l->doc);
     free(l);
 }
 
@@ -3211,15 +3241,18 @@ static void listing_put(Response *r, long *o, const char *s)
 static void listing_page(Response *r, const char *target)
 {
     Listing *l = r->list;
-    char doc[300], docesc[400], mac[256], esc[400], enc[400], small[80];
+    char *doc, *docesc, mac[256], esc[400], enc[400], small[80];
     long o = r->body;
     short i;
     size_t dn = strcspn(target, "#");
     Str255 date;
 #define PUT(s) listing_put(r, &o, (s))
-    snprintf(doc, sizeof doc, "%.*s", (int)dn, target);
     if (!l && !(l = r->list = calloc(1, sizeof *l))) return;
-    html_escape_to(doc, docesc, sizeof docesc);
+    /* the address, and as HTML (each character can become six: &quot;) */
+    if (!(doc = malloc(dn + 1 + dn * 6 + 1))) return;
+    docesc = doc + dn + 1;
+    sprintf(doc, "%.*s", (int)dn, target);
+    html_escape_to(doc, docesc, dn * 6 + 1);
     /* the archive's name, and the folder in it */
     last_name(doc, small, sizeof small);
     charset_name_to_mac(r->path, CHARSET_UTF8, mac, sizeof mac);
@@ -3244,7 +3277,7 @@ static void listing_page(Response *r, const char *target)
         char *slash = strrchr(docesc, '/');
         if (slash) slash[1] = 0;
         PUT(docesc);
-        html_escape_to(doc, docesc, sizeof docesc);
+        html_escape_to(doc, docesc, dn * 6 + 1);
     }
     PUT("\">Up</A><BR>\r");
     if (!l->n) PUT(r->failed ? "<P>Mill couldn\325t read this archive." : "<P>Nothing in it.");
@@ -3279,7 +3312,8 @@ static void listing_page(Response *r, const char *target)
 #undef PUT
     r->len = o;
     /* kept for the next click: the folder's members and their positions */
-    snprintf(l->doc, sizeof l->doc, "%s", doc);
+    free(l->doc);
+    l->doc = doc;   /* the escaped copy after it goes with it */
     snprintf(l->path, sizeof l->path, "%s", r->path);
     list_free(last_list);
     last_list = l;
@@ -3292,7 +3326,7 @@ static Boolean list_pos(const char *target, const char *path, unsigned long *pos
 {
     size_t dn = strcspn(target, "#"), pn;
     short i;
-    if (!last_list || !last_list->top || strlen(last_list->doc) != dn || strncmp(last_list->doc, target, dn)) return false;
+    if (!last_list || !last_list->top || !last_list->doc || strlen(last_list->doc) != dn || strncmp(last_list->doc, target, dn)) return false;
     pn = strlen(last_list->path);
     if (strncmp(path, last_list->path, pn)) return false;
     for (i = 0; i < last_list->n; i++)
@@ -3431,7 +3465,7 @@ static void finish_reply(Response *r)
     }
 }
 
-enum { FETCH_BAD_URL = 1, FETCH_CROSS, FETCH_FAILED, FETCH_SILENT };
+enum { FETCH_BAD_URL = 1, FETCH_CROSS, FETCH_FAILED, FETCH_SILENT, FETCH_TOO_LONG };
 
 /* Why a request failed (FETCH_FAILED): a Plug-In's Fail */
 static char fail_text[200];
@@ -3537,7 +3571,7 @@ static void show_url(const char *url)
     if (pg != &br->top) return;
     /* from the start, however far the last address was scrolled */
     (*br->url_te)->destRect.left = (*br->url_te)->viewRect.left;
-    (*br->url_te)->destRect.right = (*br->url_te)->viewRect.left + 2000;
+    (*br->url_te)->destRect.right = (*br->url_te)->viewRect.left + ADDRESS_WIDTH;
     TESetText((Ptr)url, strlen(url), br->url_te);
     TESetSelect(0, 0, br->url_te);
     InvalRect(&(*br->url_te)->viewRect);
@@ -3618,7 +3652,7 @@ typedef struct {
     long body;          /* where the body starts */
     int kind;           /* BODY_TEXT, BODY_HTML or BODY_IMAGE */
     int charset;        /* from the header's charset=, else CHARSET_GUESS */
-    char location[300];
+    long location, location_len;    /* the Location header's value, where it is in the reply (len 0: none) */
     long refresh, refresh_len;  /* the Refresh header's value, where it is in the reply (len 0: none) */
 } Head;
 
@@ -3638,7 +3672,8 @@ static void split_response(const char *b, long len, Head *h)
             if (e - l > 9 && prefix_ci(b + l, "Location:", 9)) {
                 long s = l + 9;
                 while (s < e && b[s] == ' ') s++;
-                snprintf(h->location, sizeof h->location, "%.*s", (int)(e - s), b + s);
+                h->location = s;
+                h->location_len = e - s;
             }
             if (e - l > 8 && prefix_ci(b + l, "Refresh:", 8)) {
                 h->refresh = l + 8;
@@ -3675,7 +3710,8 @@ static const char *request_headers(const Url *u, const char *referer)
     headers[0] = 0;
     if (user_agent()[0]) n = snprintf(headers, 160, "User-Agent: %.140s", user_agent());
     if (referer) n += snprintf(headers + n, 320, "%sReferer: %.300s", n ? "\r\n" : "", referer);
-    if (url_is_web(u->scheme) && accept_cookies() && jar_header(&jar, u->host, u->path, u->scheme == SCHEME_HTTPS, now, headers + n + (n ? 10 : 8), 1024) > 0) {
+    if (url_is_web(u->scheme) && accept_cookies() &&
+        jar_header(&jar, u->host, u->path_root ? "/" : u->path, u->scheme == SCHEME_HTTPS, now, headers + n + (n ? 10 : 8), 1024) > 0) {
         memcpy(headers + n, n ? "\r\nCookie: " : "Cookie: ", n ? 10 : 8);
     }
     return headers;
@@ -3685,9 +3721,10 @@ static char asked[140];    /* the host of the last request, for saying what went
 
 /* Fetch a URL into resp (a POST when content_type is given), following up to five
    redirects of the same kind and answering a site's request for a name and password;
-   target becomes where it ended up, without any user:password@. from is the page that
-   asked for it, sent as the Referer (redirects too), or NULL. Returns noErr, a MacTCP
-   error, FETCH_BAD_URL, or FETCH_CROSS. */
+   target (URL_MAX bytes) becomes where it ended up, without any user:password@. from is
+   the page that asked for it, sent as the Referer (redirects too), or NULL. Returns noErr,
+   a MacTCP error, FETCH_BAD_URL, FETCH_CROSS, or FETCH_TOO_LONG (nothing was sent to an
+   address that long). */
 /* The key of the login the last page's fetch logged in with, "" if none (bookmarks
    offer it) */
 static char fetched_login[AUTH_KEYS];
@@ -3712,13 +3749,14 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
     fetched_login[0] = 0;
     plugin_login_typed(NULL, NULL, NULL);
     for (;;) {
-        if (url_parse(target, u)) { forget_logins(addr_pass, typed_pass); return FETCH_BAD_URL; }
+        int bad = url_parse(target, u);
+        if (bad) { forget_logins(addr_pass, typed_pass); return bad == URL_LONG ? FETCH_TOO_LONG : FETCH_BAD_URL; }
         if (u->user[0]) {
             strcpy(addr_user, u->user);
             strcpy(addr_pass, u->pass);
             memset(u->pass, 0, sizeof u->pass);
-            u->user[0] = 0;
             url_strip_login(target);
+            url_parse(target, u);   /* u's path is in target, which moved */
         }
         resp->len = resp->total = resp->body = 0;
         resp->code = 0;
@@ -3775,13 +3813,15 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
                     err = noErr;        /* a font file's About: Mill answers for it */
                 } else {
                     Url with = *u;
-                    char key[AUTH_KEYS], bare[300];
+                    char key[AUTH_KEYS], *bare;
                     strcpy(with.user, addr_user);
                     strcpy(with.pass, addr_pass);
                     if (body) body_rewind(body);    /* asked again: from the start */
                     /* the address without its fragment: a member's path is the format's */
-                    snprintf(bare, sizeof bare, "%.*s", (int)strcspn(target, "#"), target);
+                    if (!(bare = malloc(strcspn(target, "#") + 1))) { forget_logins(addr_pass, typed_pass); return memFullErr; }
+                    sprintf(bare, "%.*s", (int)strcspn(target, "#"), target);
                     err = plugin_request(&with, bare, headers, content_type, body, collect, resp, owner, resp->owner, key, br, page);
+                    free(bare);
                     memset(with.pass, 0, sizeof with.pass);
                     if (err == PLUGIN_CUT) { resp->closed = true; err = noErr; }   /* shown as far as it came */
                     if (err == PLUGIN_FAILED) {
@@ -3879,12 +3919,21 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
             h->charset = CHARSET_MAC;
         }
         if (resp->listing) { h->kind = BODY_HTML; h->charset = CHARSET_MAC; }
-        if ((h->code == 301 || h->code == 302 || h->code == 303) && h->location[0] && redirects++ < 5) {
-            char next[300];
+        if ((h->code == 301 || h->code == 302 || h->code == 303) && h->location_len && redirects++ < 5) {
+            char *next = url_scratch, *to;
             const char *m = strchr(target, '#');
-            if (url_resolve(target, h->location, next, sizeof next)) return noErr;
+            int e;
+            if (!(to = malloc(h->location_len + 1))) { forget_logins(addr_pass, typed_pass); return memFullErr; }
+            sprintf(to, "%.*s", (int)h->location_len, resp->buf + h->location);
+            e = url_resolve(target, to, next, URL_MAX);
+            free(to);
+            if (e == URL_LONG) { forget_logins(addr_pass, typed_pass); return FETCH_TOO_LONG; }
+            if (e) return noErr;
             /* a member of an archive that moved is still that member */
-            if (m && m[1] == '/' && !strchr(next, '#') && strlen(next) + strlen(m) < sizeof next) strcat(next, m);
+            if (m && m[1] == '/' && !strchr(next, '#')) {
+                if (strlen(next) + strlen(m) >= URL_MAX) { forget_logins(addr_pass, typed_pass); return FETCH_TOO_LONG; }
+                strcat(next, m);
+            }
             if (kind_of(next) != kind_of(target) || plugin_url(next)) return FETCH_CROSS;
             strcpy(target, next);
             content_type = NULL;  /* a redirect after a POST is fetched with GET */
@@ -3962,12 +4011,13 @@ static void load_images(Response *resp, short which)
 {
     short i, waiting = 0, n = 0;
     Boolean resized = false;
+    Handle tb = NULL;       /* target's block */
+    char *target = NULL;    /* an image's address, which a redirect may change */
     for (i = 0; i < pg->nimages; i++) if (wanted(&pg->images[i], which, i)) waiting++;
     scroll_while_loading = true;
     click_stopped = false;
     for (i = 0; i < pg->nimages && !stop_asked(); i++) {
         PageImage *p = &pg->images[i];
-        char target[300];
         Url u;
         Head h;
         Kept *keep;
@@ -3999,10 +4049,12 @@ static void load_images(Response *resp, short which)
             int got = -1;
             /* an image goes to its format as it comes: the buffer is only for the headers,
                and Mill's own icons */
+            if (!tb && (tb = high_block(URL_MAX)) != NULL) target = *tb;
+            if (!tb) { out_of_memory(); p->state = IMAGE_WAITING; break; }
             if (!(resp->buf = malloc(IMAGE_BUFFER))) { out_of_memory(); p->state = IMAGE_WAITING; break; }
             resp->size = IMAGE_BUFFER;
             resp->image = p;
-            strcpy(target, p->url);
+            snprintf(target, URL_MAX, "%s", p->url);
             /* an image alone on a page is that page: no page asked for it */
             err = fetch(target, strcmp(p->url, pg->page_url) ? pg->page_url : NULL, NULL, NULL, resp, &u, &h, false);
             if (err == memFullErr) out_of_memory();
@@ -4032,6 +4084,7 @@ static void load_images(Response *resp, short which)
         if (p->aw < 0 || p->ah < 0) p->unplaced = resized = true;  /* the page has to make room for it */
         else { SetPort(br->win); draw_page(i); }
     }
+    if (tb) DisposeHandle(tb);
     scroll_while_loading = false;
     activity[0] = 0;
     if (resized) {
@@ -4103,7 +4156,7 @@ static void net_trouble(OSErr err, char *msg, int size)
 static long fetch_for_page(const char *url, char *buf, long size, char *why, int why_size)
 {
     Response resp;
-    char target[300], was[40];
+    char *target, was[40];
     Url u;
     Head h;
     OSErr err;
@@ -4111,14 +4164,16 @@ static long fetch_for_page(const char *url, char *buf, long size, char *why, int
     memset(&resp, 0, sizeof resp);
     resp.size = size + 2048;    /* and its headers */
     if (!(resp.buf = malloc(resp.size))) { snprintf(why, why_size, "Not enough memory."); return -1; }
+    if (!(target = malloc(URL_MAX))) { free(resp.buf); snprintf(why, why_size, "Not enough memory."); return -1; }
     strcpy(was, activity);
     strcpy(activity, "Checking for updates");
     set_status("Checking for updates\311");
-    snprintf(target, sizeof target, "%s", url);
+    snprintf(target, URL_MAX, "%s", url);
     err = fetch(target, NULL, NULL, NULL, &resp, &u, &h, false);
+    free(target);
     if (err == memFullErr) out_of_memory();
     if (stopped || err == userCanceledErr) snprintf(why, why_size, ran_out ? "Not enough memory." : "Stopped.");
-    else if (err == FETCH_BAD_URL || err == FETCH_CROSS) snprintf(why, why_size, "Its address isn\325t one Mill can open.");
+    else if (err == FETCH_BAD_URL || err == FETCH_CROSS || err == FETCH_TOO_LONG) snprintf(why, why_size, "Its address isn\325t one Mill can open.");
     else if (err == FETCH_FAILED) snprintf(why, why_size, "%s", fail_text);
     else if (err == FETCH_SILENT) snprintf(why, why_size, "It asked for a name and password.");
     else if (err != noErr) net_trouble(err, why, why_size);
@@ -4152,8 +4207,8 @@ static Boolean same_page(const char *url, int how, Boolean record, const char *f
     size_t n = doc_part(url);
     const char *frag = url[n] == '#' ? url + n : NULL;
     long i;
-    if (!pg->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || strlen(url) >= sizeof pg->page_url ||
-        !url_scroll_only(url, pg->page_url, how))
+    if (!pg->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || !url_scroll_only(url, pg->page_url, how) ||
+        !url_set(&pg->page_url, url))
         return false;
     coming_back = false;
     forms_kept = false;     /* the page's fields stay as they are */
@@ -4164,7 +4219,6 @@ static Boolean same_page(const char *url, int how, Boolean record, const char *f
             if (!strcmp(pg->lay.anchors[i].name, frag + 1)) { pg->scroll_y = pg->lay.anchors[i].y; break; }
         if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
     }
-    strcpy(pg->page_url, url);
     show_url(url);
     if (record) remember(url, from ? from : "");
     update_scroll();
@@ -4235,12 +4289,25 @@ static void seg_high(const unsigned char *name, short in_use)
 /* Whether the last load showed a page without an error: all of a 2xx reply */
 static Boolean page_whole;
 
+/* A Refresh header's or META tag's value, n bytes at s: true with *secs, and its address
+   (if any) as the page's refresh_url. Else false, with *secs -1, or -2 if the address is
+   too long to open. */
+static Boolean refresh_to(const char *s, long n, long *secs)
+{
+    int r = refresh_parse(s, n, secs, url_scratch, URL_MAX);
+    if (r == 1 && url_set(&pg->refresh_url, url_scratch)) return true;
+    *secs = r < 0 ? -2 : -1;
+    return false;
+}
+
 Boolean load(const char *url, Boolean record, const char *from, const char *content_type, Body *body)
 {
     /* view-source:address shows what address sends, as text */
     Boolean source = !strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE));
-    char shown_url[320];
-    char target[300], referrer[300];
+    /* the address being fetched (a redirect changes it), the address shown, and the page
+       it came from: in one block, high in the heap */
+    Handle lb;
+    char *target, *shown_url, *referrer;
     Response resp;
     Url u;
     Head h;
@@ -4255,23 +4322,31 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     Boolean again = reloading;
     long keep_y = refresh_y;
     long refresh_secs = -1;
-    char then[320]; /* what's next: the saved copy to browse, or (save_after) the archive to save */
+    Boolean refresh_long = false;   /* the page asked to go on to an address too long to open */
+    char *then = NULL;  /* what's next: the saved copy to browse, or (save_after) the archive to save */
     short save_after = 0;
     Boolean resume_later = false, resume_browse = false;
     Boolean framed = false;     /* the page was a FRAMESET: its frames load next */
     FSSpec resume_spec;
-    then[0] = 0;
+    Boolean ok;
 
     reloading = false;
     refresh_y = -1;
     page_whole = false;
+    if (strlen(source ? url + strlen(VIEW_SOURCE) : url) >= URL_MAX) { set_status(URL_TOO_LONG); return false; }
     if (!body && same_page(url, again ? URL_OPEN_RELOAD : record ? URL_OPEN_LINK : URL_OPEN_HISTORY, record, from)) return true;
+    if (!(lb = high_block(URL_MAX + SHOWN_MAX + (from ? strlen(from) : 0) + 1))) {
+        out_of_memory_alert("it couldn\325t load this page.");
+        return false;
+    }
+    target = *lb;
+    shown_url = target + URL_MAX;
+    referrer = shown_url + SHOWN_MAX;
     pg->refresh_at = 0;     /* leaving, or stopped: a refresh asked for is off */
     coming_back = false;
     blur();
-    snprintf(referrer, sizeof referrer, "%s", from ? from : "");  /* from may be this window's page_url */
-    strncpy(target, source ? url + strlen(VIEW_SOURCE) : url, sizeof target - 1);
-    target[sizeof target - 1] = 0;
+    strcpy(referrer, from ? from : "");  /* from may be this window's page_url */
+    strcpy(target, source ? url + strlen(VIEW_SOURCE) : url);
     /* (url and from may be in a history entry, which this replaces) */
     if (!forms_kept) keep_form_state(false);
     forms_kept = false;
@@ -4283,6 +4358,7 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
         loading = NULL;
         InvalRect(&br->win->portRect);
         out_of_memory_alert("it couldn\325t load this page.");
+        DisposeHandle(lb);
         return false;
     }
     response_init(&resp);
@@ -4292,21 +4368,25 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     activity[0] = 0;
     memset(&u, 0, sizeof u);
     watch_cursor();
-    snprintf(shown_url, sizeof shown_url, "%s%s", source ? VIEW_SOURCE : "", target);
+    strcpy(shown_url, source ? VIEW_SOURCE : "");
+    strcat(shown_url, target);
     show_url(shown_url);
     making = plugin_hold(target);
     err = fetch(target, referrer[0] ? referrer : NULL, content_type, body, &resp, &u, &h, true);
     /* where it ended up; Browse makes it the archive's listing */
-    snprintf(shown_url, sizeof shown_url, "%s%s%s", source ? VIEW_SOURCE : "", target, resp.browse ? "#/" : "");
+    strcpy(shown_url, source ? VIEW_SOURCE : "");
+    strcat(shown_url, target);
+    if (resp.browse) strcat(shown_url, "#/");
     if (resp.saving || resp.member_saving || resp.declined) {
         /* a file Mill can't show: saved, and the page stays; then browsed, if asked */
-        if (finish_save(&resp, err) && resp.after && !saved_url(&resp.spec, then, sizeof then)) then[0] = 0;
+        if (finish_save(&resp, err) && resp.after && saved_url(&resp.spec, shown_url, SHOWN_MAX)) then = shown_url;
         if (resp.resume_later) {
             /* Resume: asked for again, from the part file's end */
             resume_later = true;
             resume_browse = resp.after;
             resume_spec = resp.spec;
-            snprintf(then, sizeof then, "%.*s", (int)strcspn(target, "#"), target);
+            target[strcspn(target, "#")] = 0;
+            then = target;
         }
         show_url(pg->page_url);
         goto done;
@@ -4319,7 +4399,8 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
         show_url(pg->page_url);
         if (archive_dialog(name, resp.fmt, resp.total > 0 ? resp.total - resp.body : -1,
                            "This server stopped sending parts. It may only be browsed after saving.", false, true, &after) == AD_SAVE) {
-            snprintf(then, sizeof then, "%.*s", (int)strcspn(target, "#"), target);
+            target[strcspn(target, "#")] = 0;
+            then = target;
             save_after = after ? 2 : 1;
         } else set_status("");
         goto done;
@@ -4327,6 +4408,12 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     if (err == FETCH_SILENT) {
         /* a cancelled login: the page and its history stay as they were, as after Stop */
         show_url(pg->page_url);
+        goto done;
+    }
+    if (err == FETCH_TOO_LONG) {
+        /* a redirect to an address too long to open: nothing was asked of it */
+        show_url(pg->page_url);
+        set_status(URL_TOO_LONG);
         goto done;
     }
     show_url(shown_url);
@@ -4348,9 +4435,8 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
         error_page(&resp, &h, title, why);
         failed = true;
     }
-    if (!failed && !source && h.refresh_len > 0 &&
-        !refresh_parse(resp.buf + h.refresh, h.refresh_len, &refresh_secs, pg->refresh_url, sizeof pg->refresh_url))
-        refresh_secs = -1;
+    if (!failed && !source && h.refresh_len > 0 && !refresh_to(resp.buf + h.refresh, h.refresh_len, &refresh_secs))
+        refresh_long = refresh_secs == -2;
 
     set_status("Formatting\311");
     page_k = resp.size / 1024;      /* if it was cut, it's the first this much */
@@ -4405,7 +4491,7 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
         forms_restore(&pg->forms, &pg->doc, state + 1);
         if (state[0] == 'S') pg->form_base = forms_save(&pg->forms, &pg->doc);
     }
-    strcpy(pg->page_url, shown_url);
+    if (!url_set(&pg->page_url, shown_url)) out_of_memory();
     strcpy(pg->page_login, fetched_login);
     {
         /* the Plug-In that made this page stays loaded while it shows */
@@ -4452,9 +4538,9 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     page_whole = !failed && !stopped && h.code >= 200 && h.code < 300 && !closed;
     if (!failed && !source && !stopped) {
         const char *m;
-        if (refresh_secs < 0 && (m = refresh_meta(&pg->doc)) &&
-            !refresh_parse(m, strlen(m), &refresh_secs, pg->refresh_url, sizeof pg->refresh_url))
-            refresh_secs = -1;
+        if (refresh_secs < 0 && !refresh_long && (m = refresh_meta(&pg->doc)) && !refresh_to(m, strlen(m), &refresh_secs))
+            refresh_long = refresh_secs == -2;
+        if (refresh_long) { refresh_secs = -1; set_status(URL_TOO_LONG); }
         arm_refresh(refresh_secs, back);
     }
     shown = true;
@@ -4466,17 +4552,24 @@ done:
     plugin_page_shown(br, pg->page_url + (strncmp(pg->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? 0 : strlen(VIEW_SOURCE)));
     leaving = false;
     response_dispose(&resp);
-    /* then a FRAMESET's frames, or a page's IFRAMEs, one after another, unless it was stopped */
-    if (shown && !stopped && (framed || pg->niframes)) frames_load_more(framed);
+    /* then a FRAMESET's frames, or a page's IFRAMEs, one after another, unless it was stopped.
+       This load's own block goes first: a page that shows has nothing to do after them. */
+    if (shown && !stopped && (framed || pg->niframes)) {
+        DisposeHandle(lb);
+        lb = NULL;
+        frames_load_more(framed);
+    }
     set_loading(false);
     InitCursor();
     InvalRect(pg == &br->top ? &br->win->portRect : &pg->frame->r);
     if (ran_out) out_of_memory_alert("it stopped loading this page.");
     /* Browse after saving: the saved copy, read by parts (file: always can be) */
-    if (save_after) return save_url(then, referrer[0] ? referrer : NULL, save_after == 2) && shown;
-    if (resume_later) return save_to(then, referrer[0] ? referrer : NULL, &resume_spec, true, resume_browse) && shown;
-    if (then[0] && !stopped) return load(then, true, NULL, NULL, NULL);
-    return shown;
+    if (save_after) ok = save_url(then, referrer[0] ? referrer : NULL, save_after == 2) && shown;
+    else if (resume_later) ok = save_to(then, referrer[0] ? referrer : NULL, &resume_spec, true, resume_browse) && shown;
+    else if (then && !stopped) ok = load(then, true, NULL, NULL, NULL);
+    else ok = shown;
+    if (lb) DisposeHandle(lb);
+    return ok;
 }
 
 /* Whether the page being worked on has a form that's been changed and not sent */
@@ -4560,9 +4653,9 @@ Boolean may_follow(const char *url)
 
 static void go_typed(void)
 {
-    char url[300];
+    char *url = url_scratch;    /* go copies it */
     long n = (*br->url_te)->teLength;
-    if (n > 290) n = 290;
+    if (n >= URL_MAX - 7) { set_status(URL_TOO_LONG); return; }
     memcpy(url, *(*br->url_te)->hText, n);
     url[n] = 0;
     if (!url_has_scheme(url)) {
@@ -4623,16 +4716,17 @@ static void go_home(void)
 #define REFRESH_MIN 5
 static void arm_refresh(long secs, Boolean back)
 {
-    char to[300];
+    char *to = url_scratch;
     pg->refresh_at = 0;
     if (secs < 0) return;
     if (pg->refresh_url[0]) {
         size_t n;
-        if (url_resolve(pg->page_url, pg->refresh_url, to, sizeof to) || !may_follow(to)) return;
+        int e = url_resolve(pg->page_url, pg->refresh_url, to, URL_MAX);
+        if (e == URL_LONG) set_status(URL_TOO_LONG);
+        if (e || !may_follow(to)) return;
         n = doc_part(to);
-        if (n == doc_part(pg->page_url) && !strncmp(to, pg->page_url, n)) pg->refresh_url[0] = 0;
-        else if (back) return;
-        else strcpy(pg->refresh_url, to);
+        if (n == doc_part(pg->page_url) && !strncmp(to, pg->page_url, n)) url_set(&pg->refresh_url, "");
+        else if (back || !url_set(&pg->refresh_url, to)) return;
     }
     if (!pg->refresh_url[0] && secs < REFRESH_MIN) secs = REFRESH_MIN;
     pg->refresh_at = TickCount() + secs * 60 + 1;
@@ -4649,7 +4743,7 @@ static void find_due(void)
 
 static void refresh_due(void)
 {
-    char to[300];
+    char *to = url_scratch;     /* load takes its own copy */
     if (br->loading || br->focus >= 0) return;
     due = NULL;
     each_page_of(find_due);
@@ -4734,16 +4828,20 @@ static int resume_point(Response *r, char *target, const char *from, Url *u, Hea
    browse: then browse the saved copy (an archive). Whether it was saved. */
 static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Boolean resume, Boolean browse)
 {
-    char then[320];
     Boolean saved = false;
     Response resp;
-    char target[300];
+    Handle tb;      /* target, which a redirect may change, then the saved copy's address; and url */
+    char *target, *again;
     Url u;
     Head h;
     OSErr err = noErr;
     int go_on = 0;
     stopped = ran_out = false;
-    if (!response_buffer(&resp)) { out_of_memory_alert("it couldn\325t save that."); return false; }
+    if (strlen(url) >= URL_MAX) { set_status(URL_TOO_LONG); return false; }
+    if (!(tb = high_block(SHOWN_MAX + strlen(url) + 1))) { out_of_memory_alert("it couldn\325t save that."); return false; }
+    target = *tb;
+    again = strcpy(target + SHOWN_MAX, url);     /* url may be url_scratch, which fetching uses */
+    if (!response_buffer(&resp)) { DisposeHandle(tb); out_of_memory_alert("it couldn\325t save that."); return false; }
     response_init(&resp);
     resp.spec = *spec;
     resp.have_spec = resp.save_all = resp.part_asked = true;
@@ -4751,7 +4849,7 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
     set_loading(true);
     activity[0] = 0;
     watch_cursor();
-    snprintf(target, sizeof target, "%s", url);
+    strcpy(target, url);
     if (resume && (go_on = resume_point(&resp, target, from, &u, &h, &err)) > 0) {
         resp.resume = resp.ranged = true;
         resp.range_first = resp.resume_from;
@@ -4764,13 +4862,14 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
         response_init(&resp);
         resp.spec = *spec;
         resp.have_spec = resp.save_all = resp.part_asked = resp.restarted = true;
-        snprintf(target, sizeof target, "%s", url);
+        strcpy(target, again);
     }
     if (!resume || go_on == 0) err = fetch(target, from, NULL, NULL, &resp, &u, &h, false);
     if (err == memFullErr) out_of_memory();
     if (resp.saving) saved = finish_save(&resp, err);
     else if (err == FETCH_FAILED) fail_alert(fail_text);
     else if (err == FETCH_SILENT) set_status("Not saved.");
+    else if (err == FETCH_TOO_LONG) set_status(URL_TOO_LONG);
     else if (stopped) set_status("Stopped.");
     else if (err == noErr && h.code >= 300) set_status("The server didn\325t send it.");
     else set_status("Mill couldn\325t get it.");
@@ -4778,7 +4877,8 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
     set_loading(false);
     InitCursor();
     if (ran_out) out_of_memory_alert("it couldn\325t save that.");
-    if (saved && browse && saved_url(&resp.spec, then, sizeof then)) return load(then, true, NULL, NULL, NULL);
+    if (saved && browse && saved_url(&resp.spec, target, SHOWN_MAX)) saved = load(target, true, NULL, NULL, NULL);
+    DisposeHandle(tb);
     return saved;
 }
 
@@ -4798,12 +4898,13 @@ static Boolean save_url(const char *url, const char *from, Boolean browse)
 static void submit(long form, long by, short x, short y)
 {
     Submission s;
-    char target[300], content_type[80];
+    char *target = url_scratch, content_type[80];   /* load copies it */
     char *q;
+    int e;
     blur();
     if (forms_submit(&pg->forms, &pg->doc, form, by, x, y, &s)) { out_of_memory_alert("it couldn\325t send the form."); return; }
-    if (url_resolve(pg->page_url, s.action[0] ? s.action : pg->page_url, target, sizeof target)) {
-        set_status("Mill can\325t send this form to that address.");
+    if ((e = url_resolve(pg->page_url, s.action[0] ? s.action : pg->page_url, target, URL_MAX)) != 0) {
+        set_status(e == URL_LONG ? URL_TOO_LONG : "Mill can\325t send this form to that address.");
     } else if (!same_kind(target)) {
         set_status(FORM_MSG);
     } else {
@@ -4823,11 +4924,8 @@ static void submit(long form, long by, short x, short y)
             }
             UnloadSeg((void *)body_new);    /* sending's code, only while it's used */
         } else {
-            if ((q = strchr(target, '?'))) *q = 0;
-            if (strlen(target) + s.len + 2 > sizeof target) set_status("This form\325s data is too long for an address.");
+            if (url_set_query(target, URL_MAX, s.data)) set_status(URL_TOO_LONG);
             else {
-                strcat(target, "?");
-                strcat(target, s.data);
                 keep_form_state(true);
                 forms_kept = true;
                 if (pg->targets & TARGET_LINKS) frames_go(target, NULL, form, "", NULL);
@@ -4871,9 +4969,10 @@ static const Run *waiting_image_at(Point p)
 
 static void follow(const Run *r)
 {
-    char target[300];
-    if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target)) {
-        set_status("Mill can\325t open this kind of address.");
+    char *target = url_scratch;     /* go copies it */
+    int e = url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, URL_MAX);
+    if (e) {
+        set_status(e == URL_LONG ? URL_TOO_LONG : "Mill can\325t open this kind of address.");
         return;
     }
     if (!may_follow(target)) { set_status(FILE_MSG); return; }
@@ -4900,7 +4999,7 @@ static long map_area = -1;      /* map_target: the AREA it found, or -1 */
 
 /* Where a point on an image map goes: a client-side map's AREA (USEMAP), or a link with
    the point added (ISMAP: "?x,y"). 1 with the address in out; -1 for a part of a map
-   that goes nowhere; 0 if r isn't a map. */
+   that goes nowhere; -2 if the address is too long to open; 0 if r isn't a map. */
 static int map_target(Point p, const Run *r, char *out, int size)
 {
     Rect box;
@@ -4914,13 +5013,18 @@ static int map_target(Point p, const Run *r, char *out, int size)
     if ((map = imagemap_for(&pg->doc, r->text)) >= 0) {
         if ((area = imagemap_hit(&pg->doc, map, x, y)) < 0) return -1;
         map_area = area;
-        return url_resolve(pg->page_url, html_attr(&pg->doc, NODE(&pg->doc, area), "href"), out, size) ? -1 : 1;
+        switch (url_resolve(pg->page_url, html_attr(&pg->doc, NODE(&pg->doc, area), "href"), out, size)) {
+        case 0: return 1;
+        case URL_LONG: return -2;
+        default: return -1;
+        }
     }
     if (r->link && html_attr(&pg->doc, NODE(&pg->doc, r->text), "ismap")) {
         long n;
-        if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], out, size)) return -1;
+        int e = url_resolve(pg->page_url, pg->lay.links[r->link - 1], out, size);
+        if (e) return e == URL_LONG ? -2 : -1;
         n = strcspn(out, "?#");
-        snprintf(out + n, size - n, "?%d,%d", x < 0 ? 0 : x, y < 0 ? 0 : y);
+        if (snprintf(out + n, size - n, "?%d,%d", x < 0 ? 0 : x, y < 0 ? 0 : y) >= size - n) return -2;
         return 1;
     }
     return 0;
@@ -4979,7 +5083,8 @@ static void context_menu(Point p, const Run *r)
     Point where = p;
     const char *page = !strncmp(pg->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? pg->page_url + strlen(VIEW_SOURCE) : pg->page_url;
     short img = r && r->kind == RUN_IMAGE && pg->image_of && pg->image_of[r->text] ? pg->image_of[r->text] - 1 : -1;
-    char target[320];
+    char *target = url_scratch;     /* go and save_to copy it */
+    int e;
     if (!m || !pg->have_page) return;
     if (img >= 0) {
         AppendMenu(m, "\pLoad Image");
@@ -5036,24 +5141,29 @@ static void context_menu(Point p, const Run *r)
         put_scrap(pg->images[img].url, strlen(pg->images[img].url));
         break;
     case CM_NEW_WINDOW: case CM_SAVE_LINK: case CM_VIEW_LINK: case CM_COPY_LINK:
-        if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target)) set_status("Mill can\325t open this kind of address.");
+        if ((e = url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, URL_MAX)) != 0)
+            set_status(e == URL_LONG ? URL_TOO_LONG : "Mill can\325t open this kind of address.");
         else if (codes[LoWord(choice) - 1] == CM_COPY_LINK) put_scrap(target, strlen(target));
         else if (!may_follow(target)) set_status(FILE_MSG);
         else if (codes[LoWord(choice) - 1] == CM_SAVE_LINK) save_url(target, pg->page_url, false);
         else if (codes[LoWord(choice) - 1] == CM_VIEW_LINK) {
             /* what it sends, as text: View Source, for the link */
-            char source[340];
-            snprintf(source, sizeof source, "%s%s", VIEW_SOURCE, target);
-            go(source, true, pg->page_url);
+            memmove(target + strlen(VIEW_SOURCE), target, strlen(target) + 1);
+            memcpy(target, VIEW_SOURCE, strlen(VIEW_SOURCE));
+            go(target, true, pg->page_url);
         }
         else {
-            char from[300];
-            strcpy(from, pg->page_url);     /* the new window becomes br */
-            if (new_browser((WindowPtr)-1)) go(target, true, from);
+            char *from = malloc(strlen(pg->page_url) + 1);
+            if (!from) out_of_memory();
+            else {
+                strcpy(from, pg->page_url);     /* the new window becomes br */
+                if (new_browser((WindowPtr)-1)) go(target, true, from);
+                free(from);
+            }
         }
         break;
     case CM_VIEW_SOURCE:
-        snprintf(target, sizeof target, "%s%s", VIEW_SOURCE, page);
+        snprintf(target, SHOWN_MAX, "%s%s", VIEW_SOURCE, page);
         go(target, true, NULL);
         break;
     case CM_SAVE_SOURCE:
@@ -5148,12 +5258,11 @@ static void copy_sel(void)
 static Boolean leaves_page(Point p, const EventRecord *ev)
 {
     const Run *r;
-    char target[300];
     if (br != full && PtInRect(p, &br->back_r)) return br->hist_pos > 0;
     if (br != full && PtInRect(p, &br->fwd_r)) return br->hist_pos < br->hist_len - 1;
     if ((ev->modifiers & ControlKey) || !(r = run_at(p))) return false;  /* Control: the context menu */
     if (waiting_image_at(p)) return r->link != 0;
-    return map_target(p, r, target, sizeof target) > 0 || link_at(p) != NULL;
+    return map_target(p, r, url_scratch, URL_MAX) > 0 || link_at(p) != NULL;
 }
 
 /* A click on the page: a link opens and an image waiting to load loads, when the button
@@ -5182,12 +5291,12 @@ static void page_click(Point p, EventRecord *ev)
             if (late) now = p;
             else GetMouse(&now);
             if (r && run_at(now) == r) {
-                char target[300];
+                char *target = url_scratch;     /* go copies it */
                 int m;
                 /* an image that's waiting loads only from the context menu, so a click on
                    a linked one follows the link (its map, if any, isn't drawn yet) */
                 if (waiting_image_at(p)) { if (r->link) follow(r); }
-                else if ((m = map_target(p, r, target, sizeof target))) { if (m > 0) go_map(target); }
+                else if ((m = map_target(p, r, target, URL_MAX))) { if (m > 0) go_map(target); else if (m == -2) set_status(URL_TOO_LONG); }
                 else if (link_at(p)) follow(r);
             }
             return;
@@ -5336,9 +5445,9 @@ static Boolean click_control(Point p, EventRecord *ev)
 static void open_file(void)
 {
     FSSpec spec;
-    char url[400];
+    char *url = url_scratch;    /* go copies it */
     if (!sys_choose_file(&spec)) return;
-    spec_to_url(&spec, url, sizeof url);
+    spec_to_url(&spec, url, URL_MAX);
     if (need()) go(url, true, NULL);
 }
 
@@ -5744,13 +5853,15 @@ static void bookmark_dialog(short slot)
     Handle h;
     Rect r;
     Str255 s;
-    char url[300], title[100], msg[80];
+    char *url = url_scratch, title[100], msg[80];
     Cred *login = NULL;
+    long n_url;
+    int bad = 0;
     if (!br->top.page_url[0]) return;
     if (br->top.page_login[0]) login = auth_find(&keyring, br->top.page_login);
     blur();
     if (slot < 0) {
-        for (slot = 0; slot < BOOKMARKS && bookmark(slot, url, sizeof url, title, sizeof title); slot++) {}
+        for (slot = 0; slot < BOOKMARKS && bookmark(slot, url, URL_MAX, title, sizeof title); slot++) {}
         if (slot == BOOKMARKS) slot = 0;
     }
     bd_slot = slot;
@@ -5763,9 +5874,9 @@ static void bookmark_dialog(short slot)
     pstr_of(br->top.doc.title[0] ? br->top.doc.title : br->top.page_url, s);
     GetDialogItem(d, BD_TITLE, &type, &h, &r);
     SetDialogItemText(h, s);
-    pstr_of(br->top.page_url, s);
+    /* the address in the item's own text, which can be longer than 255 characters */
     GetDialogItem(d, BD_URL, &type, &h, &r);
-    SetDialogItemText(h, s);
+    PtrToXHand(br->top.page_url, h, strlen(br->top.page_url));
     GetDialogItem(d, BD_LOGIN, &type, &h, &r);
     if (!login) HiliteControl((ControlHandle)h, 255);   /* nothing given for this page */
     SelectDialogItemText(d, BD_TITLE, 0, 32767);
@@ -5787,38 +5898,43 @@ static void bookmark_dialog(short slot)
         GetDialogItemText(h, s);
         sprintf(title, "%.*s", s[0] < 99 ? s[0] : 99, (char *)s + 1);
         GetDialogItem(d, BD_URL, &type, &h, &r);
-        GetDialogItemText(h, s);
-        sprintf(url, "%.*s", s[0], (char *)s + 1);
-        if (keep && url[0]) {
-            char with[300];
-            if (url_with_login(url, login->user, login->pass, with, sizeof with)) {
-                DisposeDialog(d);
-                SetPort(br->win);
-                set_status("That address is too long to save with a name and password.");
-                return;
-            }
-            strcpy(url, with);
-            memset(with, 0, sizeof with);
+        n_url = GetHandleSize(h);
+        if (n_url >= URL_MAX) bad = URL_LONG;
+        else {
+            memcpy(url, *h, n_url);
+            url[n_url] = 0;
+        }
+        if (!bad && keep && url[0] && url_with_login(url, login->user, login->pass, url, URL_MAX)) {
+            DisposeDialog(d);
+            SetPort(br->win);
+            set_status("That address is too long to save with a name and password.");
+            return;
         }
     }
     DisposeDialog(d);
     SetPort(br->win);
     if (item != BD_OK) return;
     n = bd_slot == 9 ? 0 : bd_slot + 1;
-    if (url[0]) {
+    if (!bad && url[0]) {
         Url u;
-        if (url_parse(url, &u)) { set_status("That isn\325t an address Mill can open."); return; }
+        bad = url_parse(url, &u);
+    }
+    if (bad) {
+        memset(url, 0, URL_MAX);
+        set_status(bad == URL_LONG ? URL_TOO_LONG : "That isn\325t an address Mill can open.");
+        return;
     }
     if (bookmark_set(bd_slot, url, title) != noErr) sprintf(msg, "Mill couldn\325t save its bookmarks.");
     else if (url[0]) sprintf(msg, "Bookmarked as Command-%d.", n);
     else sprintf(msg, "Bookmark %d is empty now.", n);
+    memset(url, 0, URL_MAX);    /* it may hold a password */
     set_status(msg);
 }
 
 static void open_bookmark(short n)
 {
-    char url[300], title[100];
-    if (bookmark(n, url, sizeof url, title, sizeof title) && need()) go(url, true, NULL);
+    char *url = url_scratch, title[100];    /* go copies it */
+    if (bookmark(n, url, URL_MAX, title, sizeof title) && need()) go(url, true, NULL);
 }
 
 /* Find: what to look for, kept for Find Again */
@@ -6033,9 +6149,9 @@ static void do_menu(long choice)
         else if (item == VIEW_SMALLER) zoom_by(-1);
         else if (item == VIEW_NORMAL) zoom_by(-zoom_step);
         else if (item == VIEW_PAGE_SOURCE && br && pg->have_page) {
-            char target[340];
+            char *target = url_scratch;     /* go copies it */
             const char *page = !strncmp(pg->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? pg->page_url + strlen(VIEW_SOURCE) : pg->page_url;
-            snprintf(target, sizeof target, "%s%s", VIEW_SOURCE, page);
+            snprintf(target, SHOWN_MAX, "%s%s", VIEW_SOURCE, page);
             go(target, true, NULL);
         } else if (item == VIEW_FULL_SCREEN && br) {
             HiliteMenu(0);
@@ -6275,6 +6391,7 @@ static Browser *new_browser(WindowPtr behind)
     x->hist_pos = -1;
     x->focus = -1;
     x->top.scroll_scale = 1;
+    x->top.page_url = x->top.refresh_url = no_url;
     x->top.frame = &x->root;
     x->top.scrolling = SCROLL_WINDOW;
     x->root.page = x->cur = &x->top;
@@ -6288,7 +6405,7 @@ static Browser *new_browser(WindowPtr behind)
     TextFont(kFontIDGeneva);
     TextSize(9);
     x->url_te = TENew(&t, &t);
-    (*x->url_te)->destRect.right = t.left + 2000;  /* one long line: a URL never wraps */
+    (*x->url_te)->destRect.right = t.left + ADDRESS_WIDTH;  /* one long line: a URL never wraps */
     x->field_te = TENew(&t, &t);                   /* moved over a field when one is typed in */
     TEActivate(x->url_te);
     SetRect(&t, 0, 0, 10, 10);
@@ -6316,6 +6433,8 @@ static void close_browser(Browser *x)
     pg = &x->top;
     page_drop();
     plugin_drop(x->top.held);
+    url_set(&x->top.page_url, "");
+    url_set(&x->top.refresh_url, "");
     for (i = 0; i < x->hist_len; i++) free(x->history[i]);
     free(x->hist_where);
     free(x->root.name);     /* the name a TARGET gave it */
@@ -6439,16 +6558,17 @@ static void hover_at(Point p)
     static Browser *last_br;     /* the window they were in */
     static Page *last_pg;        /* and the frame */
     const Run *r;
-    char target[300];
+    char *target = url_scratch;
     int m;
     if (br != last_br || pg != last_pg) { last = NULL; last_map[0] = 0; last_br = br; last_pg = pg; }
     if (!(r = link_at(p))) r = waiting_image_at(p);
     /* an image map's address changes as the mouse moves across it */
-    m = r && waiting_image_at(p) ? 0 : map_target(p, run_at(p), target, sizeof target);
+    m = r && waiting_image_at(p) ? 0 : map_target(p, run_at(p), target, URL_MAX);
     if (m > 0) {
         last = run_at(p);
-        if (strcmp(target, last_map) || !br->status_up) {
-            strcpy(last_map, target);
+        if (strncmp(target, last_map, sizeof last_map - 1) || !br->status_up) {
+            /* more than the status label shows */
+            strncpy(last_map, target, sizeof last_map - 1);
             set_status(target);
             br->status_held = true;
         }
@@ -6467,8 +6587,8 @@ static void hover_at(Point p)
         set_status("Use the context menu to load this image.");
         br->status_held = true;
     } else if (r) {
-        if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target))
-            snprintf(target, sizeof target, "%s", pg->lay.links[r->link - 1]);
+        if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, URL_MAX))
+            snprintf(target, URL_MAX, "%s", pg->lay.links[r->link - 1]);
         set_status(target);
         br->status_held = true;
     } else if (br->status_held) {

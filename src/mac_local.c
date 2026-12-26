@@ -332,12 +332,14 @@ int bookmark(int n, char *url, int url_size, char *title, int title_size)
 
 void bookmark_put(int n, const char *url, const char *title)
 {
-    char v[400], *c;
+    char *v, *c;
     long ul = strcspn(url ? url : "", " \r\n");
+    if (!(v = malloc(ul + strlen(title ? title : "") + 2))) return;
     v[0] = 0;
-    if (url && ul) snprintf(v, sizeof v, "%.*s %s", (int)ul, url, title ? title : "");
+    if (url && ul) sprintf(v, "%.*s %s", (int)ul, url, title ? title : "");
     for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one line in the settings file */
     bookmark_save(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n, v);
+    free(v);
 }
 
 OSErr bookmark_set(int n, const char *url, const char *title)

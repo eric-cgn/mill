@@ -14,6 +14,8 @@
 #include "mac_plugin.h"
 
 #define HISTORY MILL_HISTORY_MAX    /* history_size() says how many are kept */
+/* An address as a page has it, with "view-source:" before it or "#/" after */
+#define SHOWN_MAX (URL_MAX + 16)
 #define SCROLL 16                   /* a scroll bar's width, at every zoom */
 
 /* One per distinct image on the page (the same SRC at the same size is fetched once) */
@@ -55,7 +57,7 @@ typedef struct Page {
     short scroll_scale;         /* page pixels per scroll bar unit (control values are 16-bit) */
     char margins;               /* MARGINWIDTH and MARGINHEIGHT were given */
     short margin_w, margin_h;
-    char page_url[300];
+    char *page_url;             /* its address, from the heap; no_url ("") for none (see url_set) */
     char page_owner[32];        /* the Plug-In that marked this page as its own, or "" */
     char page_login[256];       /* the key of the login it was fetched with, or "" */
     Plug *held;                 /* the Plug-In that made it, kept loaded while it shows */
@@ -69,7 +71,7 @@ typedef struct Page {
     struct Frame *iframes;      /* its IFRAMEs, niframes of them */
     short niframes;
     unsigned long refresh_at;   /* client pull: the TickCount to load again at, 0 for none */
-    char refresh_url[300];      /* ...the address to load, "" for this page */
+    char *refresh_url;          /* ...the address to load, no_url for this page */
 } Page;
 
 /* A frame: a page, or a FRAMESET's rows or columns. A frame that's a FRAMESET of the page's
@@ -130,6 +132,15 @@ extern Browser *full;          /* the window in full screen, or NULL */
 extern Boolean full_bars;      /* ...with its scroll bars */
 
 /* mac_main.c, for mac_frames.c and mac_areas.c */
+extern char no_url[1];          /* a page's address when it has none */
+void out_of_memory(void);       /* loading stops, and Mill says why once it's over */
+/* *slot (a page's page_url or refresh_url) becomes a copy of url; false, and it stays as
+   it was, if memory is short */
+Boolean url_set(char **slot, const char *url);
+/* An address being made, only until it's copied: a link's or form's target until load
+   or save_to takes its own copy, or one being resolved. Nothing that loads or fetches
+   may come between filling it and using it. */
+extern char url_scratch[SHOWN_MAX];
 Boolean load(const char *url, Boolean record, const char *from, const char *content_type, struct Body *body);
 Boolean go(const char *url, Boolean record, const char *from);
 void page_drop(void);

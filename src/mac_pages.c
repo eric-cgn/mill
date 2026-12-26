@@ -727,7 +727,7 @@ static Boolean has_about_text(const Plug *p)
 Boolean font_file_request(const Url *u, net_sink sink, void *ref)
 {
     short k;
-    Boolean about = !strcmp(u->path, "/about");
+    Boolean about = u->path_len == 6 && !memcmp(u->path, "/about", 6);
     for (k = 0; k < nplugs; k++) {
         const Plug *p = &plugs[k];
         short res;
@@ -748,7 +748,7 @@ Boolean font_file_request(const Url *u, net_sink sink, void *ref)
         if (!strcmp(u->host, anchor)) {
             Out o;
             out_start(&o, sink, ref);
-            if (about || !strcmp(u->path, "/") || !u->path[0]) text_about(&o, pack_files[k].file, pack_files[k].ref);
+            if (about || (u->path_root ? !u->path_len : u->path_len == 1)) text_about(&o, pack_files[k].file, pack_files[k].ref);
             else {
                 head(&o, 404, HTML_MAC);
                 out_s(&o, "<TITLE>Not Found</TITLE><H2>Not Found</H2><P>A font file has only an About page.");
@@ -886,9 +886,11 @@ static void bookmarks_page(Out *o, const char *saved)
     out_s(o, SETTINGS_TABLE "<TR><TH><TH>Title<TH>Address");
     {
         int n;
+        char *url = malloc(URL_MAX);
+        if (!url) { o->stopped = 1; return; }
         for (n = 0; n < BOOKMARKS; n++) {
-            char url[300], title[100], line[80];
-            if (!bookmark(n, url, sizeof url, title, sizeof title)) url[0] = title[0] = 0;
+            char title[100], line[80];
+            if (!bookmark(n, url, URL_MAX, title, sizeof title)) url[0] = title[0] = 0;
             sprintf(line, "<TR><TD ALIGN=CENTER><TT>%d</TT><TD><INPUT NAME=bt%d SIZE=16 VALUE=\"", n == 9 ? 0 : n + 1, n + 1);
             out_s(o, line);
             out_text(o, title);
@@ -897,6 +899,7 @@ static void bookmarks_page(Out *o, const char *saved)
             out_text(o, url);
             out_s(o, "\">");
         }
+        free(url);
     }
     out_s(o, "</TABLE>");
     section_end(o);
@@ -989,12 +992,12 @@ static void config_sorted(Out *o, Boolean formats)
    mill://config?NAME opens it at page NAME. A page is mill://config/NAME, and mill://config/list
    is the list. A page's form is sent to the page, which saves it and then asks for the page again with ?saved=NAME,
    so it says so and Reload doesn't send it again. */
-static void config(Out *o, const Url *u, const char *body, long len)
+static void config(Out *o, const char *upath, const char *body, long len)
 {
     static char typed[2048], rules[2048];
     char note[120] = "", where[300], name[32], saved[32] = "";
     const char *shown = NULL;   /* rules typed with a mistake in them, shown again to fix */
-    const char *path = u->path + 1;
+    const char *path = upath + 1;
     ConfigPage c;
     FSSpec spec;
     {
@@ -1072,10 +1075,10 @@ static void config(Out *o, const Url *u, const char *body, long len)
     out_s(o, ", which you can also edit with a text editor.");
 }
 
-static void mill_request(const Url *u, const char *body, long len, Out *o)
+static void mill_request(const Url *u, const char *path, const char *body, long len, Out *o)
 {
-    if (!strcmp(u->host, "about")) about(o, strstr(u->path, "check=1") != NULL);
-    else if (!strcmp(u->host, "config")) config(o, u, body, len);
+    if (!strcmp(u->host, "about")) about(o, strstr(path, "check=1") != NULL);
+    else if (!strcmp(u->host, "config")) config(o, path, body, len);
     else if (!strcmp(u->host, "plugins")) plugins_page(o);
     else if (!strcmp(u->host, "license")) license_page(o);
     else {
@@ -1087,8 +1090,12 @@ static void mill_request(const Url *u, const char *body, long len, Out *o)
 OSErr local_request(const Url *u, const char *content_type, const char *body, long body_len, net_sink sink, void *ref)
 {
     Out o;
+    char *path = malloc(u->path_len + 2);   /* the path as a string of its own */
+    if (!path) return memFullErr;
+    url_path(u, path, u->path_len + 2);
     out_start(&o, sink, ref);
-    mill_request(u, content_type ? body : NULL, body_len, &o);
+    mill_request(u, path, content_type ? body : NULL, body_len, &o);
     out_end(&o);
+    free(path);
     return noErr;
 }

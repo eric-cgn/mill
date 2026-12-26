@@ -1382,9 +1382,16 @@ static void test_textarea_lines(void)
     html_free(&d);
 }
 
+/* A parsed address's path and query as a string of its own */
+static const char *upath(const Url *u)
+{
+    static char p[URL_MAX];
+    return url_path(u, p, sizeof p) < 0 ? "(too long)" : p;
+}
+
 static void check_resolve(const char *base, const char *href, const char *want)
 {
-    char out[300];
+    char out[URL_MAX];
     int r = url_resolve(base, href, out, sizeof out);
     if (!want) { CHECK(r == -1); return; }
     if (r || strcmp(out, want)) { printf("FAIL resolve %s + %s = %s (want %s)\n", base, href, r ? "ERR" : out, want); failures++; }
@@ -1936,6 +1943,103 @@ static void test_member_urls(void)
     CHECK(url_member_encode("x", path, 1) == -1);
 }
 
+/* Addresses up to URL_MAX - 1 characters, path, query and all, go through whole; longer
+   ones are refused, never cut (FrogFind's news links are about 600) */
+static void test_long_urls(void)
+{
+    static char path[700], url[URL_MAX + 64], out[URL_MAX], want[URL_MAX + 64];
+    Url u;
+    int i, n;
+    /* a 600-character path and query, as FrogFind's news links are */
+    strcpy(path, "/news?a=https%3A%2F%2Fnews.google.com%2Frss%2Farticles%2F");
+    for (i = (int)strlen(path); i < 560; i++) path[i] = (char)('A' + i % 26);
+    path[i] = 0;
+    strcat(path, "%3Foc%3D5&k=");
+    for (i = (int)strlen(path); i < 600; i++) path[i] = (char)('0' + i % 10);
+    path[i] = 0;
+    CHECK(strlen(path) == 600);
+    sprintf(url, "http://frogfind.com%s", path);
+    CHECK(url_parse(url, &u) == 0 && !strcmp(u.host, "frogfind.com") && !strcmp(upath(&u), path));
+    CHECK(url_format(&u, out, sizeof out) == (int)strlen(url) && !strcmp(out, url));
+    CHECK(url_format(&u, out, 8) == -1);
+    check_resolve("http://frogfind.com/news", path, url);
+    check_resolve("http://other.example/", url, url);
+    /* with its fragment too */
+    strcpy(want, url);
+    strcat(want, "#end");
+    check_resolve(url, "#end", want);
+    /* a relative link against a long base: the base's folder, with its query gone */
+    sprintf(url, "http://frogfind.com/a/b%s", path);
+    check_resolve(url, "c.html", "http://frogfind.com/a/b/c.html");
+    check_resolve(url, "../d?x=1", "http://frogfind.com/a/d?x=1");
+    sprintf(want, "http://frogfind.com/a/b/news?k=1");
+    check_resolve(url, "?k=1", want);
+    /* exactly URL_MAX - 1 characters is opened; URL_MAX is refused, not cut */
+    strcpy(url, "http://h.example/?q=");
+    for (n = (int)strlen(url); n < URL_MAX - 1; n++) url[n] = 'x';
+    url[n] = 0;
+    CHECK(strlen(url) == URL_MAX - 1);
+    CHECK(url_parse(url, &u) == 0 && u.path_len == URL_MAX - 1 - (int)strlen("http://h.example"));
+    CHECK(url_resolve("http://h.example/", url, out, sizeof out) == 0 && !strcmp(out, url));
+    CHECK(url_resolve("http://h.example/", url + strlen("http://h.example"), out, sizeof out) == 0 && !strcmp(out, url));
+    url[n++] = 'x';
+    url[n] = 0;
+    CHECK(strlen(url) == URL_MAX);
+    CHECK(url_parse(url, &u) == URL_LONG);
+    CHECK(url_resolve("http://h.example/", url, out, sizeof out) == URL_LONG);
+    CHECK(url_resolve("http://h.example/", url + strlen("http://h.example"), out, sizeof out) == URL_LONG);
+    /* a link that only becomes too long once resolved against its page */
+    CHECK(url_resolve("http://h.example/folder/", url + strlen("http://h.example/"), out, sizeof out) == URL_LONG);
+    /* a fragment that makes it too long */
+    url[n - 3] = 0;
+    CHECK(url_resolve(url, "#ab", out, sizeof out) == URL_LONG);
+    CHECK(url_resolve(url, "#a", out, sizeof out) == 0 && strlen(out) == URL_MAX - 1);
+    /* a buffer smaller than the address is too small, not filled with part of it */
+    CHECK(url_resolve("http://h.example/", "/a-long-path", out, 16) == URL_LONG);
+    /* a name and password that don't fit leave no cut address */
+    CHECK(url_with_login("http://h.example/a", "joe", "pw", out, 20) == -1);
+    CHECK(url_with_login("http://h.example/a", "joe", "pw", out, 26) == 0 && !strcmp(out, "http://joe:pw@h.example/a"));
+    /* the old fixed sizes are gone: a long path keeps its "." and ".." work */
+    sprintf(url, "http://h.example/x/./y/../%s", path + 1);
+    sprintf(want, "http://h.example/x/%s", path + 1);
+    check_resolve("http://h.example/", url, want);
+}
+
+/* A form sent with GET: its fields become the query, as long as the whole address fits */
+static void test_long_form(void)
+{
+    Doc d;
+    Forms F;
+    Submission sub;
+    static char page[URL_MAX], target[URL_MAX], value[URL_MAX];
+    const char *html = "<FORM ACTION=\"/search\"><INPUT NAME=q><INPUT TYPE=hidden NAME=k VALUE=tok></FORM>";
+    int i;
+    Url u;
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(forms_build(&F, &d) == 0 && F.n == 2);
+    if (F.n != 2) { forms_free(&F); html_free(&d); return; }
+    for (i = 0; i < 800; i++) value[i] = (char)('a' + i % 26);
+    value[i] = 0;
+    forms_set_value(&F.fields[0], value);
+    CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0 && !sub.post && sub.len == 2 + 800 + 6);
+    strcpy(page, "http://frogfind.com/?q=old#top");
+    CHECK(url_resolve(page, "/search", target, sizeof target) == 0 && !strcmp(target, "http://frogfind.com/search"));
+    CHECK(url_set_query(target, sizeof target, sub.data) == 0);
+    CHECK(strlen(target) == strlen("http://frogfind.com/search?") + sub.len && !strcmp(target + strlen(target) - 6, "&k=tok"));
+    CHECK(url_parse(target, &u) == 0 && u.path_len == (int)strlen("/search?") + (int)sub.len);
+    submission_free(&sub);
+    /* one too long for an address is refused, and the address stays as it was */
+    for (i = 0; i < URL_MAX - 20; i++) value[i] = 'z';
+    value[i] = 0;
+    forms_set_value(&F.fields[0], value);
+    CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0);
+    strcpy(target, "http://frogfind.com/search");
+    CHECK(url_set_query(target, sizeof target, sub.data) == URL_LONG && !strcmp(target, "http://frogfind.com/search"));
+    submission_free(&sub);
+    forms_free(&F);
+    html_free(&d);
+}
+
 static void test_urls(void)
 {
     const char *b = "http://www.example.com/news/story.html";
@@ -1958,12 +2062,12 @@ static void test_urls(void)
     check_resolve("http://www.example.com/", "file:///Macintosh%20HD/", "file:///Macintosh%20HD/");
     {
         Url u;
-        CHECK(url_parse("mill://about", &u) == 0 && u.scheme == SCHEME_MILL && !strcmp(u.host, "about") && !strcmp(u.path, "/"));
+        CHECK(url_parse("mill://about", &u) == 0 && u.scheme == SCHEME_MILL && !strcmp(u.host, "about") && !strcmp(upath(&u), "/"));
         CHECK(url_parse("file:///Macintosh%20HD/x.html", &u) == 0 && u.scheme == SCHEME_FILE && !u.host[0]);
         CHECK(url_parse("www.example.com", &u) == 0 && u.scheme == SCHEME_HTTP);
         CHECK(url_parse("gopher://x", &u) == -1);
         CHECK(url_parse("HTTPS://Secure.example/a", &u) == 0 && u.scheme == SCHEME_HTTPS && u.port == 0 && url_port(&u) == 443 &&
-              !strcmp(u.host, "Secure.example") && !strcmp(u.path, "/a"));
+              !strcmp(u.host, "Secure.example") && !strcmp(upath(&u), "/a"));
         CHECK(url_parse("https://h:8443/", &u) == 0 && u.port == 8443);
         CHECK(url_parse("proxy.example:5001", &u) == 0 && u.scheme == SCHEME_HTTP && u.port == 5001 && !strcmp(u.host, "proxy.example"));
         CHECK(url_is_web(SCHEME_HTTP) && url_is_web(SCHEME_HTTPS) && !url_is_web(SCHEME_FILE) && !url_is_web(SCHEME_MILL));
@@ -1996,7 +2100,7 @@ static void test_urls(void)
         CHECK(url_scroll_only("http://h/k.zip#/a.html", "http://h/k.zip#/a.html#p", URL_OPEN_HISTORY));
         url_schemes("gopher ftp");
         CHECK(url_parse("Gopher://Floodgap.com/1/world", &u) == 0 && u.scheme == SCHEME_OTHER && !strcmp(u.name, "gopher") &&
-              !strcmp(u.host, "Floodgap.com") && u.port == 0 && url_port(&u) == 0 && !strcmp(u.path, "/1/world"));
+              !strcmp(u.host, "Floodgap.com") && u.port == 0 && url_port(&u) == 0 && !strcmp(upath(&u), "/1/world"));
         CHECK(url_parse("ftp://joe:pw@ftp.example:2121/pub/", &u) == 0 && u.scheme == SCHEME_OTHER && u.port == 2121 &&
               !strcmp(u.user, "joe") && !strcmp(u.pass, "pw"));
         url_format(&u, out, sizeof out);
@@ -2023,11 +2127,11 @@ static void test_urls(void)
         Url u;
         char out[300];
         CHECK(url_parse(q, &u) == 0 && u.scheme == SCHEME_HTTP && !strcmp(u.host, "www.example.com") &&
-              !strcmp(u.path, "/get?url=http://example.org/a&b=1"));
+              !strcmp(upath(&u), "/get?url=http://example.org/a&b=1"));
         CHECK(url_parse("https://www.example.com/r?to=https://example.org/", &u) == 0 &&
               u.scheme == SCHEME_HTTPS && !strcmp(u.host, "www.example.com"));
         CHECK(url_parse("http://www.example.com/a#see:http://example.org/", &u) == 0 &&
-              !strcmp(u.path, "/a") && !strcmp(u.fragment, "see:http://example.org/"));
+              !strcmp(upath(&u), "/a") && !strcmp(u.fragment, "see:http://example.org/"));
         CHECK(url_parse("www.example.com/get?url=http://example.org/", &u) == 0 && u.scheme == SCHEME_HTTP &&
               !strcmp(u.host, "www.example.com"));
         CHECK(url_parse("gopher://example.org/?u=http://example.com/", &u) == -1);
@@ -2235,9 +2339,9 @@ static void test_logins(void)
     char out[300];
     CHECK(url_parse("http://joe:p%40ss:w@Host.example:8080/a?b", &u) == 0);
     CHECK(!strcmp(u.user, "joe") && !strcmp(u.pass, "p@ss:w") && !strcmp(u.host, "Host.example") && u.port == 8080 &&
-          !strcmp(u.path, "/a?b"));
+          !strcmp(upath(&u), "/a?b"));
     CHECK(url_parse("http://joe@host/", &u) == 0 && !strcmp(u.user, "joe") && !u.pass[0] && !strcmp(u.host, "host"));
-    CHECK(url_parse("host/a@b", &u) == 0 && !u.user[0] && !strcmp(u.host, "host") && !strcmp(u.path, "/a@b"));
+    CHECK(url_parse("host/a@b", &u) == 0 && !u.user[0] && !strcmp(u.host, "host") && !strcmp(upath(&u), "/a@b"));
     strcpy(out, "http://joe:secret@host:81/a@b#c");
     url_strip_login(out);
     CHECK(!strcmp(out, "http://host:81/a@b#c"));
@@ -2766,13 +2870,13 @@ static void test_refresh(void)
     long s = -2;
     Doc d;
     const char *m;
-#define RP(str) refresh_parse(str, strlen(str), &s, u, sizeof u)
+#define RP(str) (refresh_parse(str, strlen(str), &s, u, sizeof u) == 1)
     CHECK(RP("30") && s == 30 && !u[0]);
     CHECK(RP(" 5 ;URL=next.html") && s == 5 && !strcmp(u, "next.html"));
     CHECK(RP("0; url = \"/a b\" ") && s == 0 && !strcmp(u, "/a b"));
     CHECK(RP("10, URL='x'") && s == 10 && !strcmp(u, "x"));
     CHECK(RP("2.5; other.html") && s == 2 && !strcmp(u, "other.html"));
-    CHECK(RP("1; URL=a-long-address-cut-short") && !strcmp(u, "a-long-address-"));
+    CHECK(refresh_parse("1; URL=a-long-address-not-cut", (long)strlen("1; URL=a-long-address-not-cut"), &s, u, sizeof u) == -1);
     CHECK(RP("7;") && s == 7 && !u[0]);
     CHECK(!RP("") && !RP("soon") && !RP("5 minutes") && !RP("; URL=x"));
     CHECK(RP("99999999999") && s >= 100000L && s < 1000000L);
@@ -2864,6 +2968,8 @@ int main(void)
     test_cookies();
     test_cookie_file();
     test_urls();
+    test_long_urls();
+    test_long_form();
     test_member_urls();
     test_auth();
     test_logins();

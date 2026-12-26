@@ -356,8 +356,10 @@ static OSErr run(Plug *p, short protocol, const Url *u, const char *url, const c
         return noErr;
     }
     if (!headers) headers = "";
-    if (!(text = malloc(strlen(u->path) + strlen(u->host) + strlen(headers) + 160))) return memFullErr;
-    n = sprintf(text, "%s %s HTTP/1.0\r\nHost: %s", content_type ? "POST" : "GET", u->path, u->host);
+    /* the request, then after it the path by itself for MillRequest */
+    if (!(text = malloc(2 * (u->path_len + 2) + strlen(u->host) + strlen(headers) + 160))) return memFullErr;
+    n = sprintf(text, "%s %s%.*s HTTP/1.0\r\nHost: %s", content_type ? "POST" : "GET", u->path_root ? "/" : "",
+                u->path_len, u->path, u->host);
     if (u->port) n += sprintf(text + n, ":%u", u->port);
     if (headers[0]) n += sprintf(text + n, "\r\n%s", headers);
     if (content_type && body) n += sprintf(text + n, "\r\nContent-Type: %.100s\r\nContent-Length: %ld", content_type, body_size(body));
@@ -390,7 +392,8 @@ static OSErr run(Plug *p, short protocol, const Url *u, const char *url, const c
     r.password = u->pass;
     r.host = u->host;
     r.port = u->port;
-    r.path = u->path;
+    url_path(u, text + n + 1, u->path_len + 2);
+    r.path = text + n + 1;
     rr.req = &r;
     current = &rr;
     err = call(p, millRequest, &r);
@@ -668,18 +671,22 @@ static pascal short h_printf(MillReqRef r, const char *fmt, const long *args)
    own code, locked while it runs, never calls into code that isn't there. */
 static pascal OSErr h_proxy_request(MillReqRef r)
 {
-    char whole[420], owner[32];
+    char *whole, owner[32];
     PlugProto *pp = plugin_proto("http");
     Boolean wrote = false;
     OSErr err;
     const Url *u = r->u;
+    long size = strlen(r->url) + 400;   /* the name and password, %-encoded, fit too */
     if (!pp) return millNoProxy;
+    if (!(whole = malloc(size))) return memFullErr;
     /* the whole address, name and password too (ftp: has no other way) */
-    if (u->user[0]) { if (url_with_login(r->url, u->user, u->pass, whole, sizeof whole)) return memFullErr; }
-    else snprintf(whole, sizeof whole, "%s", r->url);
+    if (u->user[0]) { if (url_with_login(r->url, u->user, u->pass, whole, size)) { free(whole); return memFullErr; } }
+    else strcpy(whole, r->url);
     if (r->body) body_rewind(r->body);
     err = run(pp->plug, (short)(pp - pp->plug->protos), u, whole, r->headers, r->content_type, r->body,
               r->sink, r->ref, "", owner, 1, &wrote, r->req->loginKey, r->window, false, NULL);
+    memset(whole, 0, size);
+    free(whole);
     if (err == millNoProxy && !wrote) return millNoProxy;
     if (err == PLUGIN_ASKED) {
         /* the site wants a login: the request ends, as if its own Plug-In asked */
@@ -1245,7 +1252,7 @@ struct MillFormatRun {
     short kind;                 /* 1: a format's run (Write tells it from a request) */
     PlugFormat *f;              /* NULL: the bytes go straight out (a page undone from gzip) */
     MillFormatParams prm;
-    char type[80], url[300], path[256];
+    char type[80], *url, path[256];     /* url from the heap */
     void *canvas;               /* the image stage's, while an image is made */
     short dw, dh, photo, aw, ah;
     long wants;
@@ -1289,6 +1296,7 @@ static void free_run(struct MillFormatRun *r)
     free(r->pend);
     free(r->head);
     free(r->block);
+    free(r->url);
     free(r);
 }
 
@@ -1303,8 +1311,9 @@ static struct MillFormatRun *new_run(PlugFormat *f, const char *type, const char
 {
     struct MillFormatRun *r = calloc(1, sizeof *r);
     if (!r) return NULL;
-    if (f && !use(f->plug)) { free(r); return NULL; }
-    if (f && !(r->head = malloc(FIRST_BYTES))) { done_with(f->plug); free(r); return NULL; }
+    if (!(r->url = malloc(strlen(url ? url : "") + 1))) { free(r); return NULL; }
+    if (f && !use(f->plug)) { free(r->url); free(r); return NULL; }
+    if (f && !(r->head = malloc(FIRST_BYTES))) { done_with(f->plug); free(r->url); free(r); return NULL; }
     r->kind = 1;
     r->f = f;
     r->aw = aw;
@@ -1313,7 +1322,7 @@ static struct MillFormatRun *new_run(PlugFormat *f, const char *type, const char
     r->sink = sink;
     r->depth = depth;
     snprintf(r->type, sizeof r->type, "%s", type ? type : "");
-    snprintf(r->url, sizeof r->url, "%s", url ? url : "");
+    strcpy(r->url, url ? url : "");
     snprintf(r->path, sizeof r->path, "%s", path ? path : "");
     r->listing = is_listing(r->path);
     r->prm.ref = r;

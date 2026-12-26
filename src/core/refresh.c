@@ -32,7 +32,7 @@ int refresh_parse(const char *s, long n, long *secs, char *url, int size)
     }
     if (i < n && (s[i] == '"' || s[i] == '\'')) i++;
     for (e = n; e > i && (space(s[e - 1]) || s[e - 1] == '"' || s[e - 1] == '\''); e--) {}
-    if (e - i >= size) e = i + size - 1;
+    if (e - i >= size) return -1;   /* never a cut address */
     memcpy(url, s + i, e - i);
     url[e - i] = 0;
     *secs = v;
