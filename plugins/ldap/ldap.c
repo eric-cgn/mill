@@ -537,12 +537,18 @@ OSErr ldap_request(MillPlugIn *self, MillRequest *r)
     me->in.ref = me;
     strncpy(me->host, r->host, NAMEN - 1);
     me->host[NAMEN - 1] = 0;
-    if (!ldap_url(r->path, &me->u)) { H->Fail(me->r, "The scope must be base, one, or sub."); return noErr; }
+    if ((code = ldap_url(r->path, &me->u)) < 0) return millTooLong;
+    if (!code) { H->Fail(me->r, "The scope must be base, one, or sub."); return noErr; }
     me->table = me->u.table >= 0 ? me->u.table : H->GetSetting("ldap", "layout", v, sizeof v) > 0 && !strcmp(v, "Table");
     me->most = H->GetSetting("ldap", "most", v, sizeof v) > 0 ? number(v) : 100;
     if (me->most < 1) me->most = 1;
     me->budget = (H->GetSetting("ldap", "budget", v, sizeof v) > 0 ? number(v) : 1) * 1024L;
     if (me->budget < 1024) me->budget = 1024;
+    /* the search must fit in one request (with the longest message ID), or the address
+       is too long */
+    ldap_out(&o, me->req_buf, REQ);
+    if (!ldap_search(&o, 0x7FFFFFFFL, me->u.dn, me->u.scope, me->most, 0, me->u.filter, me->u.attrs) && o.full)
+        return millTooLong;
     /* who: the login kept for this server (its key: ldap://host:port), else anonymous */
     a[0] = (long)r->host;
     a[1] = r->port ? r->port : 389;

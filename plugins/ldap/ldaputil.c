@@ -306,6 +306,7 @@ long ldap_result(LdapIn *in, long len, char *msg, long size)
 
 /* ------------------------------------------------------------ addresses */
 
+/* It returns the length. If it didn't all fit, out is cut and it returns -1. */
 static long decode(const char *s, long n, char *out, long size)
 {
     long i, o = 0;
@@ -315,10 +316,11 @@ static long decode(const char *s, long n, char *out, long size)
             c = (char)(hexval(s[i + 1]) * 16 + hexval(s[i + 2]));
             i += 2;
         }
-        if (o < size - 1) out[o++] = c;
+        if (o >= size - 1) break;
+        out[o++] = c;
     }
     out[o] = 0;
-    return o;
+    return i < n ? -1 : o;
 }
 
 static short same_ci(const char *a, const char *b, long n)
@@ -334,6 +336,7 @@ short ldap_url(const char *path, LdapUrl *u)
     long len[5];
     short n = 0, i;
     char scope[8];
+    long fit;
     memset(u, 0, sizeof *u);
     u->table = -1;
     if (*p == '/') p++;
@@ -341,10 +344,9 @@ short ldap_url(const char *path, LdapUrl *u)
     for (; *p; p++) if (*p == '?' && n < 4) { len[n] = p - part[n]; part[++n] = p + 1; }
     len[n] = p - part[n];
     for (i = n + 1; i < 5; i++) { part[i] = ""; len[i] = 0; }
-    decode(part[0], len[0], u->dn, sizeof u->dn);
-    decode(part[1], len[1], u->attrs, sizeof u->attrs);
-    decode(part[2], len[2], scope, sizeof scope);
-    decode(part[3], len[3], u->filter, sizeof u->filter);
+    fit = decode(part[0], len[0], u->dn, sizeof u->dn) | decode(part[1], len[1], u->attrs, sizeof u->attrs) |
+          decode(part[3], len[3], u->filter, sizeof u->filter);
+    decode(part[2], len[2], scope, sizeof scope);       /* a scope too long is none of the three */
     if (!scope[0] || same_ci(scope, "base", 5)) u->scope = kLdapBase;
     else if (same_ci(scope, "one", 4)) u->scope = kLdapOne;
     else if (same_ci(scope, "sub", 4)) u->scope = kLdapSub;
@@ -355,11 +357,11 @@ short ldap_url(const char *path, LdapUrl *u)
         if (!e) e = part[4] + len[4];
         if (*p == '!') p++;
         eq = memchr(p, '=', e - p);
-        if (eq && eq - p == 8 && same_ci(p, "bindname", 8)) decode(eq + 1, e - eq - 1, u->bindname, sizeof u->bindname);
+        if (eq && eq - p == 8 && same_ci(p, "bindname", 8)) fit |= decode(eq + 1, e - eq - 1, u->bindname, sizeof u->bindname);
         else if (eq && eq - p == 8 && same_ci(p, "x-layout", 8)) u->table = (e - eq - 1 == 5 && same_ci(eq + 1, "table", 5));
         p = e + 1;
     }
-    return 1;
+    return fit < 0 ? -1 : 1;
 }
 
 long ldap_escape(const char *s, char *out, long size)
