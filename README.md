@@ -95,7 +95,7 @@ In color, an image takes about 8 times the memory it takes in black and white.
 
 ## Capabilities
 
-- HTML 3.2: text, lists, tables, images (incl. maps), and forms
+- HTML 3.2: text, lists, tables, images (incl. maps), and forms, plus frames and buttons from HTML 4.0
 - Non-standard common extensions: bgcolor, font face
 - Character sets: UTF-8, ISO 8859-1, and Mac Roman
 - Image formats: GIF (static) and JPEG (baseline), dithered for one-bit screens, or to the 216
