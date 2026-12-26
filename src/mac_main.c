@@ -4444,6 +4444,9 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     }
     if (!failed && !source && h.refresh_len > 0 && !refresh_to(resp.buf + h.refresh, h.refresh_len, &refresh_secs))
         refresh_long = refresh_secs == -2;
+    /* the page and its address change together: with no memory for the address, the page
+       being left stays */
+    if (!url_set(&pg->page_url, shown_url)) { out_of_memory(); show_url(pg->page_url); goto done; }
 
     set_status("Formatting\311");
     page_k = resp.size / 1024;      /* if it was cut, it's the first this much */
@@ -4498,7 +4501,6 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
         forms_restore(&pg->forms, &pg->doc, state + 1);
         if (state[0] == 'S') pg->form_base = forms_save(&pg->forms, &pg->doc);
     }
-    if (!url_set(&pg->page_url, shown_url)) out_of_memory();
     strcpy(pg->page_login, fetched_login);
     {
         /* the Plug-In that made this page stays loaded while it shows */
