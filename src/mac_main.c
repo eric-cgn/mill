@@ -4207,9 +4207,11 @@ static Boolean same_page(const char *url, int how, Boolean record, const char *f
     size_t n = doc_part(url);
     const char *frag = url[n] == '#' ? url + n : NULL;
     long i;
-    if (!pg->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || !url_scroll_only(url, pg->page_url, how) ||
-        !url_set(&pg->page_url, url))
+    char *was = pg->page_url;   /* from may be this, so it's freed only after remember */
+    if (!pg->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || !url_scroll_only(url, pg->page_url, how))
         return false;
+    pg->page_url = NULL;
+    if (!url_set(&pg->page_url, url)) { pg->page_url = was; return false; }
     coming_back = false;
     forms_kept = false;     /* the page's fields stay as they are */
     blur();
@@ -4221,6 +4223,7 @@ static Boolean same_page(const char *url, int how, Boolean record, const char *f
     }
     show_url(url);
     if (record) remember(url, from ? from : "");
+    if (was != no_url) free(was);
     update_scroll();
     redraw_page();
     return true;
