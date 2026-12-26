@@ -29,4 +29,8 @@ int config_section(const ConfigIO *io, const char *body, long len, char *sec, in
 int config_save(const ConfigIO *io, const char *body, long len, const char *sec, char *note, int note_size,
                 char *typed, char *rules, int size);
 
+/* Saves Mill's own settings that are on the HTTP protocol's page, cookies and user_agent, from
+   that page's form. They keep their own names, not http.NAME. */
+void config_save_web(const ConfigIO *io, const char *body, long len);
+
 #endif

@@ -413,6 +413,15 @@ static void plugin_settings_form(Out *o, const PlugProto *pp, const char *saved)
     out_s(o, plugin_enabled(pp->scheme) ? ".enable\" CHECKED>" : ".enable\">");
     if (pp->description[0]) { out_s(o, " "); out_text(o, pp->description); }
     setting_rows(o, pp->scheme, pp->sets, pp->nset);
+    if (!strcmp(pp->scheme, "http")) {
+        /* Mill's own settings for web pages, saved by config_save_web */
+        out_s(o, "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
+        if (accept_cookies()) out_s(o, " CHECKED");
+        out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."
+                 "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
+        out_text(o, user_agent());
+        out_s(o, "\"><BR>Empty sends none.");
+    }
     out_s(o, "</TABLE>");
     section_end(o);
 }
@@ -815,12 +824,6 @@ static void general_page(Out *o, const char *saved, const char *shown)
                                                           : "<OPTION>Automatic<OPTION SELECTED>Off");
     out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen. Off draws them "
              "in black and white. The change takes effect the next time Mill starts."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
-    if (accept_cookies()) out_s(o, " CHECKED");
-    out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
-    out_text(o, user_agent());
-    out_s(o, "\"><BR>Empty sends none."
              "<TR><TD VALIGN=TOP WIDTH=110><B>File types</B><TD>Mac type and creator for saved files, so the Finder knows "
              "what opens them. One rule per line: MIME type, file name, TYPE/CREATOR; * matches anything, and "
              "the first match wins. Empty uses Mill\325s defaults.<BR><TEXTAREA NAME=file_types ROWS=8 COLS=36>");
@@ -1024,6 +1027,7 @@ static void config(Out *o, const Url *u, const char *body, long len)
                 if (typed[0]) shown = typed;
                 if (!strcmp(sec, CONFIG_GENERAL)) { fonts_choose(); net_keep_secs = keep_alive_secs(); }
             } else if (!plugin_settings_save(sec, body, len, note, sizeof note)) sec[0] = 0;
+            else if (!strcmp(sec, "http")) config_save_web(&io, body, len);
             if (sec[0] && !note[0]) {
                 OSErr err = settings_write();
                 if (err == noErr) {
