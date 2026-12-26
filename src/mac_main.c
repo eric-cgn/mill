@@ -119,13 +119,22 @@ static void watch_cursor(void)
     if (c) SetCursor(*c);
 }
 
-/* Drawing limited to r, within the part of the page that shows; returns the clip to put back */
+/* Drawing limited to r, within the part of the page that shows and within the clip already
+   set, so a part of the page drawn again (draw_page_area) stays in its part; returns the clip
+   to put back */
 RgnHandle clip_to(const Rect *r)
 {
-    RgnHandle save = keep_clip();
+    RgnHandle save = keep_clip(), in;
     Rect c;
     SectRect(r, &pg->shown_r, &c);
-    ClipRect(&c);
+    if (save && (in = NewRgn())) {
+        RectRgn(in, &c);
+        SectRgn(in, save, in);
+        SetClip(in);
+        DisposeRgn(in);
+    } else {
+        ClipRect(&c);
+    }
     return save;
 }
 
@@ -1216,31 +1225,25 @@ static void draw_button(const Rect *b, const char *label)
     DrawText((Ptr)label, 0, strlen(label));
 }
 
-/* Put the typing area over a field, keeping any sideways scroll it has */
-static void place_te(const Rect *inner, Boolean wrap)
-{
-    Rect old = (*br->field_te)->viewRect;
-    (*br->field_te)->viewRect = *inner;
-    OffsetRect(&(*br->field_te)->destRect, inner->left - old.left, inner->top - old.top);
-    if (wrap) (*br->field_te)->destRect.right = (*br->field_te)->destRect.left + (inner->right - inner->left);
-}
+static void fit_te(const Field *f, const Rect *inner, Boolean fresh);
+static void fit_focus(void);
 
 static void draw_text_box(const Field *f, const Rect *box, Boolean focused)
 {
     Rect inner = text_part(f, *box), frame = inner;
     RgnHandle save;
+    short lh = f->type == FIELD_TEXTAREA ? ctl_line(NULL) : 0;
     InsetRect(&frame, -CD(2), -CD(2));
     EraseRect(&frame);
     FrameRect(&frame);
     save = clip_to(&inner);
     if (focused && f->type != FIELD_PASSWORD) {
-        place_te(&inner, f->type == FIELD_TEXTAREA);
+        fit_te(f, &inner, false);
         TEUpdate(&inner, br->field_te);
         br->focus_shown = true;
-        SectRect(&inner, &pg->view_r, &br->focus_clip);
     } else if (f->type == FIELD_TEXTAREA) {
         Rect from = inner;
-        from.top -= (short)f->scroll;   /* the lines scrolled past are drawn above, and clipped */
+        from.top -= (short)(f->scroll * lh);   /* the lines scrolled past are drawn above, and clipped */
         TETextBox(f->value, strlen(f->value), &from, teFlushLeft);
     } else {
         const char *v = f->value ? f->value : "";
@@ -1256,9 +1259,9 @@ static void draw_text_box(const Field *f, const Rect *box, Boolean focused)
     }
     unclip(save);
     if (f->type == FIELD_TEXTAREA) {
-        long top = focused ? (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top : f->scroll;
+        long top = focused ? (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top : f->scroll * lh;
         save = clip_to(box);
-        if (!printing) areas_draw(f - pg->forms.fields, box, top, area_height(f, &inner), inner.bottom - inner.top, ctl_line(NULL));
+        if (!printing) areas_draw(f - pg->forms.fields, box, top, area_height(f, &inner), inner.bottom - inner.top, lh);
         unclip(save);
     }
 }
@@ -1817,6 +1820,7 @@ static int relayout(void)
     SetPort(br->win);
     fit_hbar();
     if (pg->niframes) frames_place_iframes();
+    fit_focus();
     return err;
 }
 
@@ -1944,7 +1948,8 @@ static void keep_typing(void)
             forms_set_value(f, v);
             free(v);
         }
-        f->scroll = (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top;
+        short lh = (*br->field_te)->lineHeight;
+        f->scroll = lh > 0 ? ((*br->field_te)->viewRect.top - (*br->field_te)->destRect.top + lh / 2) / lh : 0;
     }
 }
 
@@ -1953,10 +1958,21 @@ static void keep_typing(void)
 static void blur(void)
 {
     if (br->focus >= 0) {
+        Page *was = pg;
+        long i = br->focus;
+        Rect box;
+        GrafPtr old;
         keep_typing();
         TEDeactivate(br->field_te);
         br->focus = -1;
         br->focus_shown = false;
+        /* the field is drawn again as the page draws it, without what typing showed in it */
+        pg = br->cur;
+        GetPort(&old);
+        SetPort(br->win);
+        if (control_box(br->cur->forms.fields[i].node, &box)) draw_page_area(&box);
+        SetPort(old);
+        pg = was;
     }
     if (br->focus < -1) {
         br->focus = -1;
@@ -2011,9 +2027,9 @@ static short te_width(TEHandle te, short n)
     return w;
 }
 
-/* Scroll a one-line te sideways so the insertion point shows, and no further left
-   than its text needs */
-static void te_show_caret(TEHandle te)
+/* How far a one-line te must move right (left if less than 0) so the insertion point shows,
+   and no further left than its text needs */
+static short caret_shift(TEHandle te)
 {
     Rect view = (*te)->viewRect;
     short left = (*te)->destRect.left, room = view.right - view.left - 2;
@@ -2023,7 +2039,68 @@ static void te_show_caret(TEHandle te)
     if (x < to) to = x;
     if (to > end - room) to = end - room;     /* no empty space after the text */
     if (to < 0) to = 0;
-    if (to != view.left - left) TEScroll(view.left - left - to, 0, te);
+    return view.left - left - to;
+}
+
+/* Scroll a one-line te sideways so the insertion point shows */
+static void te_show_caret(TEHandle te)
+{
+    short d = caret_shift(te);
+    if (d) TEScroll(d, 0, te);
+}
+
+/* TextEdit draws a line a pixel to the right of its destRect's left edge, at every size. A
+   text area's text is drawn by TextEdit whether it's typed in or not, but a one-line field's
+   isn't, so the record for one is placed this far to the left. */
+#define TE_LEFT 1
+
+/* Bring the typing area in line with field f as it's laid out now, its text part at inner: the
+   control font at this zoom, the box's place and width, and line breaks for them. Its text
+   draws where the page draws the field's. The same top line stays in view, a one-line field
+   still shows its insertion point, and the selection stays. With fresh, it's a field just
+   chosen: its text is set, and it starts where it was scrolled to, or at its start. When nothing has changed,
+   it only compares. */
+static void fit_te(const Field *f, const Rect *inner, Boolean fresh)
+{
+    TEHandle te = br->field_te;
+    Boolean area = f->type == FIELD_TEXTAREA, restyle = (*te)->txSize != CT(9);
+    short w = inner->right - inner->left, old_lh = (*te)->lineHeight;
+    Rect *dest = &(*te)->destRect, view = *inner;
+    long top, sideways;
+    Boolean rewrap = fresh || restyle || (area && dest->right - dest->left != w);
+    if (!area) OffsetRect(&view, -TE_LEFT, 0);
+    SectRect(inner, &pg->view_r, &br->focus_clip);
+    if (!rewrap && EqualRect(&(*te)->viewRect, &view)) return;
+    top = (*te)->viewRect.top - dest->top;          /* how far it's scrolled up */
+    sideways = (*te)->viewRect.left - dest->left;   /* and, in one line, to the left */
+    if (restyle) {
+        te_ctl_style(te);
+        if (old_lh > 0) top = top * (*te)->lineHeight / old_lh;
+    }
+    if (fresh) {
+        top = f->scroll * (*te)->lineHeight;
+        sideways = 0;
+    }
+    (*te)->viewRect = view;
+    dest = &(*te)->destRect;
+    dest->left = view.left - (short)sideways;
+    dest->top = view.top - (short)top;
+    dest->right = dest->left + (area ? w : 2000);   /* a one-line field is one long line */
+    dest->bottom = dest->top + (view.bottom - view.top);
+    if (rewrap) TECalText(te);
+    if (!area && !fresh) OffsetRect(&(*te)->destRect, caret_shift(te), 0);
+}
+
+/* After a layout: the field being typed in, if it's on this page, is fitted to it at once,
+   so typing before the window is drawn again goes to the field where it is now */
+static void fit_focus(void)
+{
+    Field *f;
+    Rect box;
+    if (!br || br->focus < 0 || pg != br->cur || (f = &pg->forms.fields[br->focus])->type == FIELD_PASSWORD) return;
+    if (!control_box(f->node, &box)) return;
+    box = text_part(f, box);
+    fit_te(f, &box, false);
 }
 
 /* While a selection is dragged past a field's edge, scroll toward the mouse: called by
@@ -2100,13 +2177,9 @@ void focus_field(long i, const Point *click, Boolean shift)
     if (f->type != FIELD_PASSWORD) {
         Rect inner = text_part(f, box);
         te_ctl_style(br->field_te);
-        (*br->field_te)->viewRect = inner;
-        (*br->field_te)->destRect = inner;
-        if (f->type != FIELD_TEXTAREA) (*br->field_te)->destRect.right = inner.left + 2000;  /* one long line */
-        else OffsetRect(&(*br->field_te)->destRect, 0, (short)-f->scroll);
         TEAutoView(false, br->field_te);       /* (starting where it was scrolled to) */
         TESetText(f->value, strlen(f->value), br->field_te);
-        TECalText(br->field_te);
+        fit_te(f, &inner, true);
         TEActivate(br->field_te);
         if (click) te_click(*click, shift, br->field_te);
         else TESetSelect(0, 32767, br->field_te);
@@ -4500,8 +4573,10 @@ static void go_history(short delta)
 {
     short to = br->hist_pos + delta;
     if (to < 0 || to >= br->hist_len) return;
-    pg = &br->top;      /* any of its frames may go */
-    if (!may_leave("Leave this page?")) { pg = br->cur; return; }
+    /* asked about: the page it loads into, the window's own or one frame's */
+    pg = br->hist_where ? frames_history_page(to) : &br->top;
+    if (pg && !may_leave("Leave this page?")) { pg = br->cur; return; }
+    pg = &br->top;
     keep_form_state(false);     /* while hist_pos is still this page's */
     forms_kept = true;
     if (br->hist_where) {
@@ -4582,7 +4657,8 @@ static void refresh_due(void)
     if (pg->refresh_url[0]) {
         strcpy(to, pg->refresh_url);
         load(to, true, pg->page_url, NULL, NULL);
-    } else if (pg == &br->top) {
+    } else if (pg == (br->hist_where ? frames_entry_page() : &br->top)) {
+        /* the page the current history entry went to: Reload, which asks for it as it was first asked for */
         refresh_y = pg->scroll_y;
         reload();
         refresh_y = -1;
@@ -5973,6 +6049,7 @@ static void zoom_page(void)
     pg->scroll_y = pg->lay.height * before / height;      /* the same part of the page */
     if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
     update_scroll();
+    fit_focus();    /* at the page's new place */
 }
 
 static void zoom_by(int dir)

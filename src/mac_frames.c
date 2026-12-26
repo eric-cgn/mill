@@ -1070,6 +1070,20 @@ static void replay(short from, short to, short at, short top)
     }
 }
 
+/* The page that Back or Forward to history entry to (a step from this one) loads into, as
+   frames_history does: the window's own, if it goes to another of the window's pages, or else
+   the frame of the entry it steps over. NULL if that frame has no page now. */
+Page *frames_history_page(short to)
+{
+    short from = br->hist_pos;
+    Frame *f;
+    frames_in_use = 1;
+    if (whole(from) != whole(to) && whole(to) >= 0) return &br->top;
+    f = frame_of(WHERE(to > from ? to : from));
+    if (f == &br->root) return &br->top;
+    return f ? f->page : NULL;
+}
+
 /* Back or Forward to history entry to, once the window has had frames: each frame that
    changed loads again as it was then. Going to another page of the whole window loads it,
    and then its frames as they were. */

@@ -172,6 +172,7 @@ void frames_remember(const char *url, const char *from);
 Boolean frames_here(void);
 Page *frames_entry_page(void);
 void frames_history(short to);
+Page *frames_history_page(short to);
 
 /* mac_areas.c: text areas' scroll bars */
 void areas_draw(long i, const Rect *box, long top, long height, long view, short line);
