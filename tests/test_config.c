@@ -137,6 +137,14 @@ int main(void)
     assert(!strcmp(get("print_headers"), "yes") && !strcmp(get("print_backgrounds"), "no"));
     assert(!strcmp(get("net_check"), "no"));
 
+    /* None in a font menu sends an empty name, which is saved as it is and means the default */
+    start();
+    keep();
+    assert(save("section=general&font_prop=&font_fixed=", note) == 1 && !note[0]);
+    assert(!strcmp(get("font_prop"), "") && !strcmp(get("font_fixed"), ""));
+    others_unchanged(" font_prop font_fixed welcome scale_text_only full_screen_bars load_images cookies"
+                     " decode_macbinary upload_ext net_check ");
+
     /* General with its boxes ticked */
     start();
     keep();
