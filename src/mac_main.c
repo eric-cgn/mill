@@ -5232,6 +5232,24 @@ static Boolean press(const Rect *r)
     return inside;
 }
 
+/* A menu item's text from a page or a bookmark, which may hold anything. The item must already
+   exist (AppendMenu with a space). SetMenuItemText takes no metacharacters, but the Menu Manager
+   still draws an item whose text starts with a hyphen as a dividing line, so a hyphen there goes
+   after a nonbreaking space. Empty text keeps the space, because an item of no length would end
+   the menu's list of items there. */
+static void menu_item_text(MenuHandle m, short i, const unsigned char *s)
+{
+    Str255 t;
+    if (!s[0]) return;
+    if (s[1] == '-') {
+        t[0] = s[0] < 255 ? s[0] + 1 : 255;
+        t[1] = 0xCA;
+        memcpy(t + 2, s + 1, t[0] - 1);
+        s = t;
+    }
+    SetMenuItemText(m, i, s);
+}
+
 static void choose_option(Field *f, const Rect *box)
 {
     MenuHandle m = NewMenu(MENU_POPUP, "\p");
@@ -5246,9 +5264,7 @@ static void choose_option(Field *f, const Rect *box)
         item[0] = (unsigned char)strlen(label);
         memcpy(item + 1, label, item[0]);
         AppendMenu(m, "\p ");
-        /* The text goes in as is, with no menu metacharacters. An empty option keeps the space,
-           because an item of no length would end the menu's list of items there. */
-        if (item[0]) SetMenuItemText(m, i + 1, item);
+        menu_item_text(m, i + 1, item);
         if (f->selected[i]) { CheckItem(m, i + 1, true); if (current == 1) current = i + 1; }
     }
     InsertMenu(m, -1);
@@ -5694,7 +5710,7 @@ static void choose_slot(DialogPtr d)
         Str255 s;
         slot_text(n, s);
         AppendMenu(m, "\p ");
-        SetMenuItemText(m, n + 1, s);
+        menu_item_text(m, n + 1, s);
     }
     CheckItem(m, bd_slot + 1, true);
     InsertMenu(m, -1);
@@ -5897,7 +5913,7 @@ static void refresh_menus(void)
             pstr_of("Empty", s);
             DisableItem(m, BM_FIRST + n);
         }
-        SetMenuItemText(m, BM_FIRST + n, s);
+        menu_item_text(m, BM_FIRST + n, s);
     }
     if (br && br->top.page_url[0]) EnableItem(m, BM_ADD);
     else DisableItem(m, BM_ADD);
