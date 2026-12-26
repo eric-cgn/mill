@@ -14,12 +14,12 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/segments.h
     COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/segments.py ${CMAKE_CURRENT_SOURCE_DIR}/mill.segmap ${CMAKE_CURRENT_BINARY_DIR}/segments.h
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/tools/segments.py ${CMAKE_CURRENT_SOURCE_DIR}/mill.segmap)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
-set_source_files_properties(src/mac_plugin.c PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/segments.h)
+set_source_files_properties(src/mac_plugin.c src/mac_main.c PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/segments.h)
 add_application(Mill
     src/mac_start.c src/mac_main.c src/mac_net.c src/mac_local.c src/mac_save.c src/mac_sys.c src/mac_login.c
-    src/mac_init.c src/mac_memreport.c src/mac_upload.c src/mac_events.c src/mac_color.c src/mac_screen.c src/mac_pages.c src/mac_plugin.c src/plug_http.c src/plug_https.c src/plug_file.c
+    src/mac_init.c src/mac_memreport.c src/mac_upload.c src/mac_events.c src/mac_color.c src/mac_frames.c src/mac_areas.c src/mac_screen.c src/mac_pages.c src/mac_plugin.c src/plug_http.c src/plug_https.c src/plug_file.c
     src/plug_gif.c src/plug_jpeg.c src/plug_gzip.c
-    src/core/auth.c src/core/bookmarks.c src/core/httpauth.c src/core/http11.c src/core/charset.c src/core/config.c src/core/cookie.c src/core/filetypes.c src/core/fmt.c src/core/fontsize.c src/core/form.c src/core/gif.c src/core/inflate.c src/core/jpeg.c src/core/macenc.c src/core/migrate.c src/core/pixels.c src/core/range.c src/core/resume.c src/core/refresh.c src/core/html.c src/core/imagemap.c src/core/image.c src/core/layout.c src/core/update.c src/core/url.c
+    src/core/auth.c src/core/bookmarks.c src/core/httpauth.c src/core/http11.c src/core/charset.c src/core/config.c src/core/cookie.c src/core/filetypes.c src/core/fmt.c src/core/fontsize.c src/core/form.c src/core/frameset.c src/core/gif.c src/core/inflate.c src/core/jpeg.c src/core/macenc.c src/core/migrate.c src/core/pixels.c src/core/range.c src/core/resume.c src/core/refresh.c src/core/html.c src/core/imagemap.c src/core/image.c src/core/layout.c src/core/update.c src/core/url.c
     src/third_party/tjpgd/tjpgd.c
     src/mill.r
     CREATOR "MiLL")

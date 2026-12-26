@@ -23,6 +23,8 @@
 #include "mac_screen.h"
 #include "mac_login.h"
 #include "mac_net.h"
+#include "mac_page.h"
+#include "segments.h"
 #include "mac_memreport.h"
 #include "mac_plugin.h"
 #include "mac_save.h"
@@ -35,13 +37,11 @@ enum { MENU_APPLE = 128, MENU_FILE, MENU_EDIT, MENU_VIEW, MENU_GO, MENU_BOOKMARK
 enum { FILE_NEW = 1, FILE_LOCATION, FILE_OPEN, FILE_CLOSE, FILE_PAGE_SETUP = 6, FILE_PRINT, FILE_QUIT = 9 };
 enum { EDIT_CUT = 3, EDIT_COPY, EDIT_PASTE, EDIT_SELECT_ALL, EDIT_FIND, EDIT_FIND_AGAIN, EDIT_PREFERENCES = 10, EDIT_CLEAR_LOGINS };
 enum { GO_BACK = 1, GO_FORWARD, GO_RELOAD, GO_HOME, GO_STOP = 6 };
-enum { VIEW_LARGER = 1, VIEW_SMALLER, VIEW_PAGE_SOURCE = 4, VIEW_FULL_SCREEN = 6 };
+enum { VIEW_LARGER = 1, VIEW_SMALLER, VIEW_NORMAL, VIEW_PAGE_SOURCE = 5, VIEW_FULL_SCREEN = 7 };
 enum { BM_ADD = 1, BM_FIRST = 3, BM_EDIT = BM_FIRST + BOOKMARKS + 1 };  /* the slots follow a line */
 #define BAR 14          /* toolbar height: the address's highlight, and a pixel each side */
 #define STATUS_SECS 5   /* a message shows this long once Mill is idle */
-#define SCROLL 16
 #define PAGE_STEP (16L * 1024)  /* a page's buffer starts this big and grows by this much */
-#define HISTORY MILL_HISTORY_MAX    /* history_size() says how many are kept */
 #define FILE_MSG "Web pages can\325t open this Mac\325s files or Mill\325s own pages. Type the address to go there."
 #define FORM_MSG "Forms can only send to the same kind of address as their page."
 #define ALERT_MEMORY 202
@@ -51,69 +51,19 @@ enum { BM_ADD = 1, BM_FIRST = 3, BM_EDIT = BM_FIRST + BOOKMARKS + 1 };  /* the s
 #define ALERT_RESUME 207
 enum { UNSENT_STAY = 1, UNSENT_LEAVE };
 
-/* One per distinct image on the page (the same SRC at the same size is fetched once) */
-typedef struct {
-    char *url;
-    short aw, ah;       /* WIDTH and HEIGHT from the page, -1 when not given */
-    char state;         /* IMAGE_WAITING, IMAGE_SHOWN, IMAGE_FAILED */
-    Boolean owned;      /* its bits are its own, not the image memory's */
-    Boolean unplaced;   /* shown, but the page hasn't made room for it yet: it gave no size */
-    Image bm;
-} PageImage;
-enum { IMAGE_WAITING, IMAGE_SHOWN, IMAGE_FAILED };
 
-/* A browser window and its page */
-typedef struct Browser {
-    struct Browser *next;
-    WindowPtr win;
-    TEHandle url_te;
-    TEHandle field_te;          /* typing in a text field or text area happens here */
-    ControlHandle vscroll, hscroll;   /* hscroll shows only when the page is wider than the view */
-    Boolean hbar, loading;
-    Rect back_r, fwd_r, reload_r, mill_r, view_r, status_r;
-    char status_text[128];
-    Boolean status_up, status_held;  /* showing; held by the mouse on a link */
-    long status_tick;                /* when it last changed */
-    short mill_frame;
-    long mill_tick;
-    Doc doc;
-    Layout lay;
-    Forms forms;
-    Boolean have_page;
-    long scroll_y;              /* page pixels above the view */
-    long scroll_x;              /* page pixels left of the view */
-    short page_w;               /* how wide the laid-out page is */
-    short scroll_scale;         /* page pixels per scroll bar unit (control values are 16-bit) */
-    char page_url[300];
-    char page_owner[32];        /* the Plug-In that marked this page as its own, or "" */
-    char page_login[256];       /* the key of the login it was fetched with, or "" */
-    Plug *held;                 /* the Plug-In that made it, kept loaded while it shows */
-    char *history[HISTORY];     /* see remember */
-    short hist_len, hist_pos;
-    char *form_base;            /* form state brought back that had been sent, or NULL */
-    PageImage *images;
-    short nimages;
-    short *image_of;            /* IMG node -> index in images + 1, or 0 */
-    long focus;                 /* the field being typed in, -1 for the address, or -2 for the page */
-    long sel_a, sel_b;          /* with -2, the page's text selected: Doc.text offsets, either order */
-    Boolean focus_shown;        /* the focused field was on screen at the last draw */
-    Rect focus_clip;            /* and where */
-    unsigned long refresh_at;   /* client pull: the TickCount to load again at, 0 for none */
-    char refresh_url[300];      /* ...the address to load, "" for this page */
-    Boolean relayout_due;       /* images came that need room, after a click stopped them */
-} Browser;
-
-static Browser *browsers;       /* every window, front or not */
-static Browser *br;             /* the one being worked on */
+Browser *browsers;              /* every window, front or not */
+Browser *br;                    /* the one being worked on */
+Page *pg;                       /* its page being worked on: the chosen frame's, or one being drawn or loaded */
 static Boolean quitting = false;
 static Jar jar;         /* cookies, while Mill runs */
-#define PAGE_LEFT (br->view_r.left - (short)br->scroll_x)  /* where page x 0 is in the window */
+#define PAGE_LEFT (pg->view_r.left - (short)pg->scroll_x)  /* where page x 0 is in the window */
 
 /* Full screen (see full_screen): the front window covers the whole screen, the menu bar
    hidden; just the page, and its scroll bars if the setting says so */
-static Browser *full;           /* that window, or NULL */
+Browser *full;                  /* that window, or NULL */
 static Rect full_was;           /* its content before, in global coordinates */
-static Boolean full_bars;       /* the setting, as it was when full screen began */
+Boolean full_bars;              /* the setting, as it was when full screen began */
 static short bar_height;        /* the menu bar's height while it's hidden, else 0 */
 static RgnHandle bar_rgn;       /* the menu bar's rectangle, added to the desktop while it's hidden */
 static long loaded_tick;        /* when loading last ended: an Escape from before then was a Stop */
@@ -121,35 +71,41 @@ static long loaded_tick;        /* when loading last ended: an Escape from befor
 
 /* ------------------------------------------------------------ geometry */
 
+/* The toolbar's buttons, and the window's own page's view below it, which is the root frame's
+   rectangle less the scroll bars */
 static void geometry(void)
 {
     Rect r = br->win->portRect;
+    Page *t = &br->top;
     if (br == full) {   /* no toolbar: its buttons are nowhere */
         SetRect(&br->back_r, 0, 0, 0, 0);
         br->fwd_r = br->reload_r = br->mill_r = br->back_r;
-        SetRect(&br->view_r, 0, 0, r.right - (full_bars ? SCROLL - 1 : 0), r.bottom - (br->hbar ? SCROLL - 1 : 0));
-        return;
+        SetRect(&br->root.r, 0, 0, r.right, r.bottom);
+        SetRect(&t->view_r, 0, 0, r.right - (full_bars ? SCROLL - 1 : 0), r.bottom - (t->hbar ? SCROLL - 1 : 0));
+    } else {
+        SetRect(&br->back_r, 3, 3, 3 + TOOL_ICON, 3 + TOOL_ICON);  /* level with the address's text */
+        br->fwd_r = br->back_r;
+        OffsetRect(&br->fwd_r, 13, 0);
+        br->reload_r = br->fwd_r;
+        OffsetRect(&br->reload_r, 13, 0);
+        SetRect(&br->mill_r, r.right - SCROLL + 1, 0, r.right - SCROLL + 1 + MILL_ICON, MILL_H);  /* above the scroll bar */
+        SetRect(&br->root.r, 0, BAR + 1, r.right, r.bottom);
+        SetRect(&t->view_r, 0, BAR + 1, r.right - SCROLL + 1, r.bottom - (t->hbar ? SCROLL - 1 : 0));
     }
-    SetRect(&br->back_r, 3, 3, 3 + TOOL_ICON, 3 + TOOL_ICON);  /* level with the address's text */
-    br->fwd_r = br->back_r;
-    OffsetRect(&br->fwd_r, 13, 0);
-    br->reload_r = br->fwd_r;
-    OffsetRect(&br->reload_r, 13, 0);
-    SetRect(&br->mill_r, r.right - SCROLL + 1, 0, r.right - SCROLL + 1 + MILL_ICON, MILL_H);  /* above the scroll bar */
-    SetRect(&br->view_r, 0, BAR + 1, r.right - SCROLL + 1, r.bottom - (br->hbar ? SCROLL - 1 : 0));
+    t->shown_r = t->view_r;
 }
 
 /* The clip as it is, to put back with unclip. NULL if there wasn't the memory for a
    region (drawing on a NULL region would write over low memory); unclip then sets the
    clip to the whole window. */
-static RgnHandle keep_clip(void)
+RgnHandle keep_clip(void)
 {
     RgnHandle save = NewRgn();
     if (save) GetClip(save);
     return save;
 }
 
-static void unclip(RgnHandle save)
+void unclip(RgnHandle save)
 {
     if (!save) { ClipRect(&qd.thePort->portRect); return; }
     SetClip(save);
@@ -163,14 +119,24 @@ static void watch_cursor(void)
     if (c) SetCursor(*c);
 }
 
-/* Drawing limited to r, within the page view; returns the clip to put back */
-static RgnHandle clip_to(const Rect *r)
+/* Drawing limited to r, within the part of the page that shows; returns the clip to put back */
+RgnHandle clip_to(const Rect *r)
 {
     RgnHandle save = keep_clip();
     Rect c;
-    SectRect(r, &br->view_r, &c);
+    SectRect(r, &pg->shown_r, &c);
     ClipRect(&c);
     return save;
+}
+
+/* each_page (mac_frames.c) for the window br: fn is called with pg set to each of its pages,
+   and pg comes back to the page being worked on. A window without frames has just its own. */
+static void each_page_of(void (*fn)(void))
+{
+    Page *was = pg;
+    if (br->root.kids || br->top.niframes) frames_each(&br->root, fn);
+    else { pg = &br->top; fn(); }
+    pg = was;
 }
 
 /* ------------------------------------------------------------ icons */
@@ -227,12 +193,18 @@ static void draw_toolbar(void)
     LineTo(r.right, BAR);
 }
 
-/* Something is loading, or has finished: the reload button turns to a stop sign and back */
+/* Something is loading, or has finished: the reload button turns to a stop sign and back.
+   A FRAMESET's frames load inside its own loading, so it stays a stop sign until they're done. */
 static void set_loading(Boolean on)
 {
     GrafPtr old;
-    br->loading = on;
-    if (!on) loaded_tick = TickCount();
+    if (on) {
+        if (br->loading++) return;
+    } else {
+        if (br->loading != 1) { if (br->loading) br->loading--; return; }
+        br->loading = 0;
+        loaded_tick = TickCount();
+    }
     if (br == full) return;
     GetPort(&old);
     SetPort(br->win);
@@ -253,21 +225,31 @@ static void draw_page(short only);
 
 static void status_box(Rect *r)
 {
-    short w;
+    short w, room;
+    const Rect *v = br->root.kids ? &frames_status_page()->view_r : &br->top.view_r;    /* the bottom left page's */
     TextFont(kFontIDGeneva);
     TextSize(9);
     TextFace(0);
     w = TextWidth(br->status_text, 0, strlen(br->status_text)) + 9;
-    if (w > br->view_r.right - br->view_r.left) w = br->view_r.right - br->view_r.left;
-    SetRect(r, br->view_r.left, br->view_r.bottom - 13, br->view_r.left + w, br->view_r.bottom);
+    /* with frames it starts in the bottom left frame but may run across the frames beside it,
+       as far as the window's own scroll bar column, so a narrow frame doesn't cut it off */
+    room = br->root.kids ? br->root.r.right - SCROLL + 1 - v->left : v->right - v->left;
+    if (w > room) w = room;
+    SetRect(r, v->left, v->bottom - 13, v->left + w, v->bottom);
 }
+
+short drawing_page;             /* an IFRAME's page is being drawn in its own (frames_draw_iframe) */
+Boolean printing;               /* draw_page is drawing on paper */
 
 static void draw_status(void)
 {
     RgnHandle save;
-    if (!br->status_up || br == full) return;
+    Rect c;
+    if (!br->status_up || br == full || drawing_page) return;
     status_box(&br->status_r);
-    save = clip_to(&br->status_r);
+    save = keep_clip();
+    SectRect(&br->status_r, &br->root.r, &c);
+    ClipRect(&c);
     EraseRect(&br->status_r);
     /* a line along the top and down the right, so it reads as its own patch */
     MoveTo(br->status_r.left, br->status_r.top);
@@ -278,12 +260,18 @@ static void draw_status(void)
     unclip(save);
 }
 
-/* Draw the page again where r covered it */
+static void draw_limited(void)
+{
+    if (pg->frame->holder) return;  /* drawn with the page it's in */
+    draw_page(-1);
+}
+
+/* Draw the pages again where r covered them */
 static void draw_page_area(const Rect *r)
 {
     page_limit = *r;
     page_limited = true;
-    draw_page(-1);
+    each_page_of(draw_limited);
     page_limited = false;
 }
 
@@ -295,10 +283,11 @@ static void hide_status(void)
     GetPort(&old);
     SetPort(br->win);
     draw_page_area(&br->status_r);
+    if (br->root.kids) frames_draw_chrome(&br->root);
     SetPort(old);
 }
 
-static void set_status(const char *msg)
+void set_status(const char *msg)
 {
     GrafPtr old;
     Rect was = br->status_r;
@@ -316,6 +305,7 @@ static void set_status(const char *msg)
         /* the part a longer message covered */
         was.left = br->status_r.right;
         draw_page_area(&was);
+        if (br->root.kids) frames_draw_chrome(&br->root);
     }
     draw_status();
     SetPort(old);
@@ -941,24 +931,24 @@ static Boolean kept_add(const char *url, short aw, short ah, const Image *bm)
 static void images_free(void)
 {
     short i;
-    br->relayout_due = false;
-    for (i = 0; i < br->nimages; i++) {
-        PageImage *p = &br->images[i];
+    pg->relayout_due = false;
+    for (i = 0; i < pg->nimages; i++) {
+        PageImage *p = &pg->images[i];
         Kept *k;
         if (p->owned) stage.dispose(&p->bm);
         else if (p->state == IMAGE_SHOWN && (k = kept_find(p->url, p->aw, p->ah))) k->users--;
         free(p->url);
     }
-    free(br->images);
-    free(br->image_of);
-    br->images = NULL;
-    br->image_of = NULL;
-    br->nimages = 0;
+    free(pg->images);
+    free(pg->image_of);
+    pg->images = NULL;
+    pg->image_of = NULL;
+    pg->nimages = 0;
 }
 
 static short px_attr(const Node *n, const char *name)
 {
-    const char *v = html_attr(&br->doc, n, name);
+    const char *v = html_attr(&pg->doc, n, name);
     return v && !strchr(v, '%') && atoi(v) > 0 ? (short)atoi(v) : -1;
 }
 
@@ -986,26 +976,34 @@ static Boolean plugin_url(const char *url)
 static Boolean images_collect(void)
 {
     long i;
-    int kind = kind_of(br->page_url);
-    br->image_of = calloc(br->doc.nnodes, sizeof(short));
-    if (!br->image_of) return false;
-    for (i = 0; i < br->doc.nnodes; i++) {
-        const Node *n = NODE_AT(&br->doc, i);
+    int kind = kind_of(pg->page_url);
+    pg->image_of = calloc(pg->doc.nnodes, sizeof(short));
+    if (!pg->image_of) return false;
+    for (i = 0; i < pg->doc.nnodes; i++) {
+        const Node *n = NODE_AT(&pg->doc, i);
         const char *src;
         char url[300];
         short k, aw, ah;
         PageImage *p;
-        if (n->tag != TAG_IMG || !(src = html_attr(&br->doc, n, "src")) || url_resolve(br->page_url, src, url, sizeof url)) continue;
+        if (n->tag != TAG_IMG) {
+            /* a FRAMESET or an IFRAME, or a link or form that names a frame, needs the frames' code */
+            if (n->tag == TAG_IFRAME) pg->targets |= TARGET_IFRAME;
+            else if (n->tag == TAG_FRAMESET) pg->targets |= TARGET_FRAMESET;
+            else if ((n->tag == TAG_A || n->tag == TAG_AREA || n->tag == TAG_FORM || n->tag == TAG_BASE) && html_attr(&pg->doc, n, "target"))
+                pg->targets |= TARGET_LINKS;
+            continue;
+        }
+        if (!(src = html_attr(&pg->doc, n, "src")) || url_resolve(pg->page_url, src, url, sizeof url)) continue;
         /* no images from another kind of address (but Mill's own listing icons, for its listings) */
         if (kind_of(url) != kind && !plugin_url(url) && strncmp(url, "mill://icon/", 12)) continue;
         aw = px_attr(n, "width");
         ah = px_attr(n, "height");
-        for (k = 0; k < br->nimages; k++) if (br->images[k].aw == aw && br->images[k].ah == ah && !strcmp(br->images[k].url, url)) break;
-        if (k == br->nimages) {
+        for (k = 0; k < pg->nimages; k++) if (pg->images[k].aw == aw && pg->images[k].ah == ah && !strcmp(pg->images[k].url, url)) break;
+        if (k == pg->nimages) {
             Kept *keep;
-            if (!(p = realloc(br->images, (br->nimages + 1) * sizeof(PageImage)))) return false;
-            br->images = p;
-            p = &br->images[br->nimages];
+            if (!(p = realloc(pg->images, (pg->nimages + 1) * sizeof(PageImage)))) return false;
+            pg->images = p;
+            p = &pg->images[pg->nimages];
             memset(p, 0, sizeof *p);
             if (!(p->url = malloc(strlen(url) + 1))) return false;
             strcpy(p->url, url);
@@ -1018,9 +1016,9 @@ static Boolean images_collect(void)
                 keep->used = page_number;
                 keep->users++;
             }
-            br->nimages++;
+            pg->nimages++;
         }
-        br->image_of[i] = k + 1;
+        pg->image_of[i] = k + 1;
     }
     return true;
 }
@@ -1029,8 +1027,8 @@ static int qd_image_size(void *ctx, long node, short *w, short *h)
 {
     const PageImage *p;
     (void)ctx;
-    if (!br->image_of || !br->image_of[node]) return 0;
-    p = &br->images[br->image_of[node] - 1];
+    if (!pg->image_of || !pg->image_of[node]) return 0;
+    p = &pg->images[pg->image_of[node] - 1];
     if (p->state != IMAGE_SHOWN) return 0;
     *w = p->bm.w;
     *h = p->bm.h;
@@ -1039,10 +1037,9 @@ static int qd_image_size(void *ctx, long node, short *w, short *h)
 
 /* ------------------------------------------------------------ form controls */
 
-#define LINE_H CT(11)   /* a line of Geneva 9, which every control uses, at the zoom */
 #define CHOOSE "Choose\311"
 
-#define AREA_BAR CD(16)          /* a text area's scroll bar, wide as the Mac's */
+#define AREA_BAR SCROLL          /* a text area's scroll bar, the Mac's own */
 
 static void control_font(void)
 {
@@ -1059,30 +1056,42 @@ static short ctl_asc(void)
     return fi.ascent;
 }
 
-/* A TextEdit record in the control font, for a field being typed in or measured */
-static void te_ctl_style(TEHandle te)
+/* The control font's line height, from its FontInfo, so it fits the font at every zoom. It also
+   sets the control font, and gives its ascent in *asc if asc isn't NULL. */
+static short ctl_line(short *asc)
 {
     FontInfo fi;
     control_font();
     GetFontInfo(&fi);
+    if (asc) *asc = fi.ascent;
+    return fi.ascent + fi.descent + fi.leading;
+}
+
+/* A TextEdit record in the control font, for a field being typed in or measured */
+static void te_ctl_style(TEHandle te)
+{
+    short a, lh = ctl_line(&a);
     (*te)->txFont = kFontIDGeneva;
     (*te)->txSize = CT(9);
-    (*te)->lineHeight = fi.ascent + fi.descent + fi.leading;
-    (*te)->fontAscent = fi.ascent;
+    (*te)->lineHeight = lh;
+    (*te)->fontAscent = a;
 }
+
+/* Whether field f is the one being typed in: the window's focus is in its chosen frame */
+#define FOCUSED(f) (pg == br->cur && (f) - pg->forms.fields == br->focus)
 
 static Field *field_of(long node)
 {
-    long i = br->forms.n ? forms_find(&br->forms, node) : -1;
-    return i >= 0 ? &br->forms.fields[i] : NULL;
+    long i = pg->forms.n ? forms_find(&pg->forms, node) : -1;
+    return i >= 0 ? &pg->forms.fields[i] : NULL;
 }
 
 static const char *button_label(const Field *f)
 {
-    const char *v = html_attr(&br->doc, NODE(&br->doc, f->node), "value");
+    const char *v = html_attr(&pg->doc, NODE(&pg->doc, f->node), "value");
     if (v && *v) return v;
     if (f->type == FIELD_RESET) return "Reset";
-    if (f->type == FIELD_IMAGE && (v = html_attr(&br->doc, NODE(&br->doc, f->node), "alt")) && *v) return v;
+    if (f->type == FIELD_IMAGE && (v = html_attr(&pg->doc, NODE(&pg->doc, f->node), "alt")) && *v) return v;
     return "Submit";
 }
 
@@ -1096,13 +1105,12 @@ static short list_rows(const Field *f)
 static int qd_control_size(void *ctx, long node, short *w, short *h, short *asc)
 {
     Field *f = field_of(node);
-    short cw, i, most = br->view_r.right - br->view_r.left - CD(24);
+    short cw, i, lh, a, most = pg->view_r.right - pg->view_r.left - CD(24);
     (void)ctx;
     if (!f || f->type == FIELD_HIDDEN) return 0;
-    control_font();
+    lh = ctl_line(&a);
     cw = CharWidth('n');
-    *h = LINE_H + CD(4);
-    *asc = LINE_H;
+    *h = lh + CD(4);
     switch (f->type) {
     case FIELD_CHECKBOX: case FIELD_RADIO:
         *w = *h = CT(11);
@@ -1118,27 +1126,32 @@ static int qd_control_size(void *ctx, long node, short *w, short *h, short *asc)
         char label[100];
         for (i = 0; i < f->noptions; i++) {
             short lw;
-            forms_option_label(&br->doc, f->options[i], label, sizeof label);
+            forms_option_label(&pg->doc, f->options[i], label, sizeof label);
             if ((lw = TextWidth(label, 0, strlen(label))) > widest) widest = lw;
         }
-        if (list_rows(f)) { *w = widest + CD(8); *h = list_rows(f) * LINE_H + CD(4); *asc = *h - CD(4); }
+        if (list_rows(f)) { *w = widest + CD(8); *h = list_rows(f) * lh + CD(4); }
         else *w = widest + CD(24);
         break;
     }
     case FIELD_TEXTAREA:
         *w = (f->cols > 0 ? f->cols : 20) * cw + CD(8) + AREA_BAR;
-        *h = (f->rows > 0 ? f->rows : 2) * LINE_H + CD(4);
-        *asc = *h - CD(4);
+        *h = (f->rows > 0 ? f->rows : 2) * lh + CD(4);
         break;
     default:  /* text, password, file */
         *w = (f->size > 0 ? f->size : 20) * cw + CD(6);
         if (f->type == FIELD_FILE) *w += TextWidth(CHOOSE, 0, strlen(CHOOSE)) + CD(20);
     }
+    /* The baseline of its last line: the top inset, the lines above it, and the font's ascent
+       (CD(4) can be one less than twice CD(2) at some zooms) */
+    *asc = *h - CD(4) + CD(2) - (lh - a);
     if (*w > most) *w = most > CD(20) ? most : CD(20);
     return 1;
 }
 
-static short zoom_step;         /* page zoom, 0 (normal) to 6: the size ladder's step; every window */
+static short zoom_step;         /* page zoom, -5 to 6 (0 is normal): its step in ZOOM; every window */
+/* The zooms, over 9: HTML 3.2's size ladder above normal, and five steps below it */
+static const short ZOOMS[12] = { 3, 5, 6, 7, 8, 9, 10, 12, 14, 18, 24, 36 };
+#define ZOOM (ZOOMS + 5)       /* ZOOM[zoom_step], from ZOOM[-5] to ZOOM[6] */
 /* The zoom distances and images have: the text's, unless only the text is scaled */
 static int qd_adds_up(void *ctx, const MStyle *s)
 {
@@ -1147,18 +1160,18 @@ static int qd_adds_up(void *ctx, const MStyle *s)
 }
 
 static Metrics qd_m = { qd_width, qd_metrics, qd_image_size, qd_control_size, NULL, NULL, qd_font_by_name, 0, 0, qd_adds_up };
-static short dist_zoom(void) { return qd_m.text_only || qd_m.zoom < 9 ? 9 : qd_m.zoom; }
+static short dist_zoom(void) { return qd_m.text_only || !qd_m.zoom ? 9 : qd_m.zoom; }
 
 /* Where a control is in the window right now; false if it isn't laid out */
 static Boolean control_box(long node, Rect *box)
 {
     long i, k;
-    for (i = 0; i < br->lay.nlines; i++) {
-        const MLine *ln = &br->lay.lines[i];
+    for (i = 0; i < pg->lay.nlines; i++) {
+        const MLine *ln = &pg->lay.lines[i];
         for (k = ln->first; k < ln->first + ln->count; k++) {
-            const Run *r = &br->lay.runs[k];
+            const Run *r = &pg->lay.runs[k];
             if (r->kind == RUN_CONTROL && r->text == node) {
-                short top = br->view_r.top + (short)(ln->y - br->scroll_y) + ln->ascent - r->font;
+                short top = pg->view_r.top + (short)(ln->y - pg->scroll_y) + ln->ascent - r->font;
                 SetRect(box, PAGE_LEFT + r->x, top, PAGE_LEFT + r->x + r->width, top + r->size);
                 return true;
             }
@@ -1176,20 +1189,12 @@ static Rect text_part(const Field *f, Rect box)
     return box;
 }
 
-/* A text area's scroll bar, along its right side */
-static Rect area_bar(const Rect *box)
-{
-    Rect bar;
-    SetRect(&bar, box->right - AREA_BAR, box->top, box->right, box->bottom);
-    return bar;
-}
-
 /* How tall a text area's text is, laid out in inner, in pixels */
 static long area_height(const Field *f, const Rect *inner)
 {
     TEHandle te;
     long h;
-    if (f - br->forms.fields == br->focus) return (long)(*br->field_te)->nLines * (*br->field_te)->lineHeight;
+    if (FOCUSED(f)) return (long)(*br->field_te)->nLines * (*br->field_te)->lineHeight;
     if (!(te = TENew(inner, inner))) return 0;
     te_ctl_style(te);
     TESetText(f->value, strlen(f->value), te);
@@ -1199,41 +1204,11 @@ static long area_height(const Field *f, const Rect *inner)
     return h;
 }
 
-/* The scroll bar, for text scrolled up by top of height in a view of view pixels:
-   arrows at the ends, a gray track and its thumb between, all blank if it all fits */
-static void draw_area_bar(const Rect *box, long top, long height, long view)
-{
-    Rect bar = area_bar(box), up, down, track, thumb;
-    short i, n = CD(4), x = bar.left + AREA_BAR / 2;
-    EraseRect(&bar);
-    FrameRect(&bar);
-    if (height <= view) return;
-    if (top > height - view) top = height - view;
-    if (top < 0) top = 0;
-    SetRect(&up, bar.left, bar.top, bar.right, bar.top + AREA_BAR);
-    SetRect(&down, bar.left, bar.bottom - AREA_BAR, bar.right, bar.bottom);
-    FrameRect(&up);
-    FrameRect(&down);
-    for (i = 0; i < n; i++) {
-        MoveTo(x - i, up.top + CD(4) + i); LineTo(x + i, up.top + CD(4) + i);
-        MoveTo(x - i, down.bottom - CD(5) - i); LineTo(x + i, down.bottom - CD(5) - i);
-    }
-    SetRect(&track, bar.left + 1, up.bottom, bar.right - 1, down.top);
-    if (track.bottom - track.top < AREA_BAR) return;
-    FillRect(&track, &qd.gray);
-    thumb = track;
-    thumb.top += (short)((track.bottom - track.top - AREA_BAR) * top / (height - view));
-    thumb.bottom = thumb.top + AREA_BAR;
-    InsetRect(&thumb, -1, 0);
-    EraseRect(&thumb);
-    FrameRect(&thumb);
-}
-
 static void draw_button(const Rect *b, const char *label)
 {
     EraseRoundRect(b, CD(8), CD(8));
     FrameRoundRect(b, CD(8), CD(8));
-    MoveTo(b->left + (b->right - b->left - TextWidth((Ptr)label, 0, strlen(label))) / 2, b->bottom - CD(4));
+    MoveTo(b->left + (b->right - b->left - TextWidth((Ptr)label, 0, strlen(label))) / 2, b->top + CD(2) + ctl_asc());
     DrawText((Ptr)label, 0, strlen(label));
 }
 
@@ -1258,7 +1233,7 @@ static void draw_text_box(const Field *f, const Rect *box, Boolean focused)
         place_te(&inner, f->type == FIELD_TEXTAREA);
         TEUpdate(&inner, br->field_te);
         br->focus_shown = true;
-        SectRect(&inner, &br->view_r, &br->focus_clip);
+        SectRect(&inner, &pg->view_r, &br->focus_clip);
     } else if (f->type == FIELD_TEXTAREA) {
         Rect from = inner;
         from.top -= (short)f->scroll;   /* the lines scrolled past are drawn above, and clipped */
@@ -1279,7 +1254,7 @@ static void draw_text_box(const Field *f, const Rect *box, Boolean focused)
     if (f->type == FIELD_TEXTAREA) {
         long top = focused ? (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top : f->scroll;
         save = clip_to(box);
-        draw_area_bar(box, top, area_height(f, &inner), inner.bottom - inner.top);
+        if (!printing) areas_draw(f - pg->forms.fields, box, top, area_height(f, &inner), inner.bottom - inner.top, ctl_line(NULL));
         unclip(save);
     }
 }
@@ -1289,13 +1264,13 @@ static void draw_popup(const Field *f, const Rect *box)
     char label[100] = "";
     short i, n = CD(4), x = box->right - CD(12);
     Rect in = *box;
-    for (i = 0; i < f->noptions; i++) if (f->selected[i]) { forms_option_label(&br->doc, f->options[i], label, sizeof label); break; }
+    for (i = 0; i < f->noptions; i++) if (f->selected[i]) { forms_option_label(&pg->doc, f->options[i], label, sizeof label); break; }
     EraseRect(box);
     FrameRect(box);
     in.right -= CD(14);
     {
         RgnHandle save = clip_to(&in);
-        MoveTo(box->left + CD(4), box->bottom - CD(4));
+        MoveTo(box->left + CD(4), box->top + CD(2) + ctl_asc());
         DrawText(label, 0, strlen(label));
         unclip(save);
     }
@@ -1307,15 +1282,15 @@ static void draw_popup(const Field *f, const Rect *box)
 
 static void draw_list(const Field *f, const Rect *box)
 {
-    short i, rows = list_rows(f);
+    short i, rows = list_rows(f), a, lh = ctl_line(&a);
     char label[100];
     EraseRect(box);
     FrameRect(box);
     for (i = 0; i < rows && i < f->noptions; i++) {
         Rect row;
-        SetRect(&row, box->left + 1, box->top + CD(2) + i * LINE_H, box->right - 1, box->top + CD(2) + (i + 1) * LINE_H);
-        forms_option_label(&br->doc, f->options[i], label, sizeof label);
-        MoveTo(row.left + CD(3), row.bottom - CD(2));
+        SetRect(&row, box->left + 1, box->top + CD(2) + i * lh, box->right - 1, box->top + CD(2) + (i + 1) * lh);
+        forms_option_label(&pg->doc, f->options[i], label, sizeof label);
+        MoveTo(row.left + CD(3), row.top + a);
         DrawText(label, 0, strlen(label));
         if (f->selected[i]) InvertRect(&row);
     }
@@ -1357,7 +1332,7 @@ static void draw_control(const Run *r, short top)
         break;
     }
     default:
-        draw_text_box(f, &box, f - br->forms.fields == br->focus);
+        draw_text_box(f, &box, FOCUSED(f));
     }
     if (f->disabled) {          /* dimmed, as the Control Manager dims a control */
         PenPat(&qd.gray);
@@ -1424,7 +1399,7 @@ static void draw_mark(const Run *r, short base)
 static void draw_image(const Run *r, short top)
 {
     Rect box, in;
-    const PageImage *p = br->image_of && br->image_of[r->text] ? &br->images[br->image_of[r->text] - 1] : NULL;
+    const PageImage *p = pg->image_of && pg->image_of[r->text] ? &pg->images[pg->image_of[r->text] - 1] : NULL;
     SetRect(&box, PAGE_LEFT + r->x, top, PAGE_LEFT + r->x + r->width, top + r->size);
     in = box;
     if (r->face) {
@@ -1436,7 +1411,7 @@ static void draw_image(const Run *r, short top)
     if (p && p->state == IMAGE_SHOWN && !p->unplaced) stage.draw(&p->bm, &in);
     else {
         /* not here (yet): a gray frame, the image icon, and the ALT text if they fit */
-        const char *alt = html_attr(&br->doc, NODE(&br->doc, r->text), "alt");
+        const char *alt = html_attr(&pg->doc, NODE(&pg->doc, r->text), "alt");
         short text_x = in.left + 3;
         PenPat(&qd.gray);
         FrameRect(&in);
@@ -1463,16 +1438,16 @@ static void draw_image(const Run *r, short top)
 /* Where images[which] shows in the view, all its places together; false if nowhere */
 static Boolean image_area(short which, Rect *area)
 {
-    long i, k, top = br->scroll_y, bottom = br->scroll_y + (br->view_r.bottom - br->view_r.top);
+    long i, k, top = pg->scroll_y, bottom = pg->scroll_y + (pg->view_r.bottom - pg->view_r.top);
     Boolean any = false;
     SetRect(area, 0, 0, 0, 0);
-    for (i = layout_line_at(&br->lay, top); i < br->lay.nlines && br->lay.lines[i].y < bottom; i++) {
-        const MLine *ln = &br->lay.lines[i];
-        short base = br->view_r.top + (short)(ln->y - br->scroll_y) + ln->ascent;
+    for (i = layout_line_at(&pg->lay, top); i < pg->lay.nlines && pg->lay.lines[i].y < bottom; i++) {
+        const MLine *ln = &pg->lay.lines[i];
+        short base = pg->view_r.top + (short)(ln->y - pg->scroll_y) + ln->ascent;
         for (k = ln->first; k < ln->first + ln->count; k++) {
-            const Run *r = &br->lay.runs[k];
+            const Run *r = &pg->lay.runs[k];
             Rect box;
-            if (r->kind != RUN_IMAGE || !br->image_of || br->image_of[r->text] != which + 1) continue;
+            if (r->kind != RUN_IMAGE || !pg->image_of || pg->image_of[r->text] != which + 1) continue;
             SetRect(&box, PAGE_LEFT + r->x, base - r->font, PAGE_LEFT + r->x + r->width, base - r->font + r->size);
             if (any) UnionRect(area, &box, area);
             else *area = box;
@@ -1487,7 +1462,7 @@ static short run_width(const Run *r, long n)
 {
     MStyle s;
     s.font = r->font; s.size = r->size; s.face = r->face;
-    return (short)qd_width(NULL, &s, br->doc.text + r->text, n);
+    return (short)qd_width(NULL, &s, pg->doc.text + r->text, n);
 }
 
 /* Invert the page's text between Doc.text offsets a and b where it shows */
@@ -1495,13 +1470,13 @@ static void sel_invert(long a, long b)
 {
     long i, k, s, e;
     if (a > b) { s = a; a = b; b = s; }
-    for (i = layout_line_at(&br->lay, br->scroll_y); i < br->lay.nlines && br->lay.lines[i].y < br->scroll_y + br->view_r.bottom; i++) {
-        const MLine *ln = &br->lay.lines[i];
+    for (i = layout_line_at(&pg->lay, pg->scroll_y); i < pg->lay.nlines && pg->lay.lines[i].y < pg->scroll_y + pg->view_r.bottom; i++) {
+        const MLine *ln = &pg->lay.lines[i];
         Rect rc;
-        rc.top = br->view_r.top + (short)(ln->y - br->scroll_y);
+        rc.top = pg->view_r.top + (short)(ln->y - pg->scroll_y);
         rc.bottom = rc.top + ln->height;
         for (k = ln->first; k < ln->first + ln->count; k++) {
-            const Run *r = &br->lay.runs[k];
+            const Run *r = &pg->lay.runs[k];
             s = a > r->text ? a : r->text;
             e = b < r->text + r->len ? b : r->text + r->len;
             if (r->kind != RUN_TEXT || s >= e) continue;
@@ -1564,12 +1539,12 @@ const Paint *painter = &mono_paint;
 /* Draw the page's visible part; with only >= 0, just the runs showing that image */
 static void draw_page(short only)
 {
-    long i, top = br->scroll_y, bottom = br->scroll_y + (br->view_r.bottom - br->view_r.top);
+    long i, top = pg->scroll_y, bottom = pg->scroll_y + (pg->view_r.bottom - pg->view_r.top);
     RgnHandle save;
-    Rect area = br->view_r, under;
+    Rect area = pg->shown_r, under;
     Boolean part = page_limited;
-    if (page_limited) SectRect(&br->view_r, &page_limit, &area);
-    if (only >= 0 && br->have_page && br->images[only].bm.mask_h) {
+    if (page_limited) SectRect(&pg->shown_r, &page_limit, &area);
+    if (only >= 0 && pg->have_page && pg->images[only].bm.mask_h) {
         /* an image the page shows through: the page under it is drawn again first,
            over what stood in for it while it loaded */
         if (!image_area(only, &under) || !SectRect(&area, &under, &area)) return;
@@ -1578,43 +1553,49 @@ static void draw_page(short only)
     }
     save = keep_clip();
     ClipRect(&area);
-    painter->page(&br->lay);  /* the page's background, which EraseRect fills */
-    if (only < 0) { EraseRect(&area); if (!part) br->focus_shown = false; }
-    if (br->have_page) {
+    painter->page(&pg->lay);  /* the page's background, which EraseRect fills */
+    if (only < 0) {
+        EraseRect(&area);
+        if (!part && pg == br->cur) br->focus_shown = false;
+        /* the controls drawn with the page are put where it draws them */
+        if (pg->area_bars && !printing) areas_park();
+        if (pg->niframes && !printing) frames_park_iframes(pg);
+    }
+    if (pg->have_page) {
         /* fills first, last to first so outer cells go under inner ones; then frames */
-        for (i = br->lay.nboxes - 1; i >= 0 && only < 0; i--) {
-            const Box *b = &br->lay.boxes[i];
+        for (i = pg->lay.nboxes - 1; i >= 0 && only < 0; i--) {
+            const Box *b = &pg->lay.boxes[i];
             Rect r;
             if (b->thick > 0 || plain_cells || b->y + b->h <= top || b->y >= bottom) continue;
-            SetRect(&r, PAGE_LEFT + b->x, br->view_r.top + (short)(b->y - br->scroll_y),
-                    PAGE_LEFT + b->x + b->w, br->view_r.top + (short)(b->y - br->scroll_y) + b->h);
-            painter->fill(&br->lay, i, &r);
+            SetRect(&r, PAGE_LEFT + b->x, pg->view_r.top + (short)(b->y - pg->scroll_y),
+                    PAGE_LEFT + b->x + b->w, pg->view_r.top + (short)(b->y - pg->scroll_y) + b->h);
+            painter->fill(&pg->lay, i, &r);
         }
         painter->frames();
-        for (i = 0; i < br->lay.nboxes && only < 0; i++) {
-            const Box *b = &br->lay.boxes[i];
+        for (i = 0; i < pg->lay.nboxes && only < 0; i++) {
+            const Box *b = &pg->lay.boxes[i];
             Rect r;
             if (b->thick <= 0 || b->y + b->h <= top || b->y >= bottom) continue;
-            SetRect(&r, PAGE_LEFT + b->x, br->view_r.top + (short)(b->y - br->scroll_y),
-                    PAGE_LEFT + b->x + b->w, br->view_r.top + (short)(b->y - br->scroll_y) + b->h);
+            SetRect(&r, PAGE_LEFT + b->x, pg->view_r.top + (short)(b->y - pg->scroll_y),
+                    PAGE_LEFT + b->x + b->w, pg->view_r.top + (short)(b->y - pg->scroll_y) + b->h);
             PenSize(b->thick, b->thick);
             FrameRect(&r);
             PenNormal();
         }
-        for (i = layout_line_at(&br->lay, top); i < br->lay.nlines && br->lay.lines[i].y < bottom; i++) {
-            const MLine *ln = &br->lay.lines[i];
+        for (i = layout_line_at(&pg->lay, top); i < pg->lay.nlines && pg->lay.lines[i].y < bottom; i++) {
+            const MLine *ln = &pg->lay.lines[i];
             long k;
-            short base = br->view_r.top + (short)(ln->y - br->scroll_y) + ln->ascent;
+            short base = pg->view_r.top + (short)(ln->y - pg->scroll_y) + ln->ascent;
             if (ln->y + ln->height <= top) continue;
             for (k = ln->first; k < ln->first + ln->count; k++) {
-                const Run *r = &br->lay.runs[k];
-                Boolean white = painter->run(&br->lay, k);
+                const Run *r = &pg->lay.runs[k];
+                Boolean white = painter->run(&pg->lay, k);
                 if (only >= 0) {
-                    if (r->kind == RUN_IMAGE && br->image_of && br->image_of[r->text] == only + 1) draw_image(r, base - r->font);
+                    if (r->kind == RUN_IMAGE && pg->image_of && pg->image_of[r->text] == only + 1) draw_image(r, base - r->font);
                     continue;
                 }
                 if (r->kind == RUN_RULE) {
-                    short y = br->view_r.top + (short)(ln->y - br->scroll_y) + ln->height / 2, t = r->size < 1 ? 1 : r->size;
+                    short y = pg->view_r.top + (short)(ln->y - pg->scroll_y) + ln->height / 2, t = r->size < 1 ? 1 : r->size;
                     Rect bar;
                     SetRect(&bar, PAGE_LEFT + r->x, y - t / 2, PAGE_LEFT + r->x + r->width, y - t / 2 + t);
                     if (t == 1) { MoveTo(bar.left, y); LineTo(bar.right - 1, y); }
@@ -1625,6 +1606,7 @@ static void draw_page(short only)
                 if (r->kind == RUN_IMAGE) { draw_image(r, base - r->font); continue; }
                 if (r->kind == RUN_CONTROL) { draw_control(r, base - r->font); continue; }
                 if (r->kind == RUN_MARK) { draw_mark(r, base); continue; }
+                if (r->kind == RUN_FRAME) { frames_draw_iframe(r, base - r->font); ClipRect(&area); painter->page(&pg->lay); continue; }
                 {
                     MStyle rs;
                     Face f;
@@ -1637,7 +1619,7 @@ static void draw_page(short only)
                     short up = layout_shift(r->size, r->face);
                     if (white) TextMode(srcBic);  /* white, on a dark cell */
                     MoveTo(PAGE_LEFT + r->x, base - up);
-                    if (f.plug && (pw = plug_run(&f, &rs, r->kind == RUN_GEN ? br->lay.gen + r->text : br->doc.text + r->text,
+                    if (f.plug && (pw = plug_run(&f, &rs, r->kind == RUN_GEN ? pg->lay.gen + r->text : pg->doc.text + r->text,
                                                  r->len, millFontDraw, PAGE_LEFT + r->x, base - up, white ? srcBic : srcOr)) >= 0) {
                         if (r->face & FACE_UNDERLINE) {         /* QuickDraw's place for it, a pixel under the baseline */
                             if (white) PenMode(patBic);
@@ -1648,7 +1630,7 @@ static void draw_page(short only)
                     } else {
                         was = font_enter(&f);
                         ol = outline_enter(&f);
-                        DrawText(r->kind == RUN_GEN ? br->lay.gen + r->text : br->doc.text + r->text, 0, r->len);
+                        DrawText(r->kind == RUN_GEN ? pg->lay.gen + r->text : pg->doc.text + r->text, 0, r->len);
                         outline_leave(ol);
                         font_leave(was);
                     }
@@ -1663,7 +1645,7 @@ static void draw_page(short only)
                 TextMode(srcOr);
             }
         }
-        if (only < 0 && br->focus < -1) sel_invert(br->sel_a, br->sel_b);
+        if (only < 0 && br->focus < -1 && pg == br->cur) sel_invert(br->sel_a, br->sel_b);
     }
     painter->done();
     unclip(save);
@@ -1672,18 +1654,36 @@ static void draw_page(short only)
 
 static void draw_view(void) { draw_page(-1); }
 
-static long max_scroll(void)
+/* Draw page p, an IFRAME's in the page being drawn */
+void draw_page_in(Page *p)
 {
-    long m = br->have_page ? br->lay.height - (br->view_r.bottom - br->view_r.top) : 0;
+    Page *was = pg;
+    pg = p;
+    draw_page(-1);
+    pg = was;
+}
+
+long max_scroll(void)
+{
+    long m = pg->have_page ? pg->lay.height - (pg->view_r.bottom - pg->view_r.top) : 0;
     return m > 0 ? m : 0;
 }
 
-static void update_scroll(void)
+/* A page's scroll bar's maximum (unless max < 0) and value. A frame may have none, and an
+   IFRAME's is drawn only where it shows (mac_frames.c). */
+static void set_bar(ControlHandle c, short max, short value)
+{
+    if (!c) return;
+    if (pg->frame->holder) { frames_set_bar(c, max, value); return; }
+    if (max >= 0) SetControlMaximum(c, max);
+    SetControlValue(c, value);
+}
+
+void update_scroll(void)
 {
     long m = max_scroll();
-    br->scroll_scale = (short)(m / 30000 + 1);
-    SetControlMaximum(br->vscroll, (short)(m / br->scroll_scale));
-    SetControlValue(br->vscroll, (short)(br->scroll_y / br->scroll_scale));
+    pg->scroll_scale = (short)(m / 30000 + 1);
+    set_bar(pg->vscroll, (short)(m / pg->scroll_scale), (short)(pg->scroll_y / pg->scroll_scale));
 }
 
 static void scroll_to(long y)
@@ -1691,16 +1691,16 @@ static void scroll_to(long y)
     long m = max_scroll(), dy;
     if (y > m) y = m;
     if (y < 0) y = 0;
-    dy = br->scroll_y - y;
+    dy = pg->scroll_y - y;
     if (!dy) return;
-    br->scroll_y = y;
-    SetControlValue(br->vscroll, (short)(br->scroll_y / br->scroll_scale));
+    pg->scroll_y = y;
+    set_bar(pg->vscroll, -1, (short)(pg->scroll_y / pg->scroll_scale));
     draw_view();
 }
 
-static long max_scroll_x(void)
+long max_scroll_x(void)
 {
-    long m = br->hbar || NO_BARS ? br->page_w - (br->view_r.right - br->view_r.left) : 0;
+    long m = pg->hbar || NO_BARS || pg->scrolling == SCROLL_NO ? pg->page_w - (pg->view_r.right - pg->view_r.left) : 0;
     return m > 0 ? m : 0;
 }
 
@@ -1708,8 +1708,8 @@ static long max_scroll_x(void)
 static void place_hbar(void)
 {
     Rect r = br->win->portRect;
-    MoveControl(br->hscroll, -1, r.bottom - SCROLL + 1);
-    SizeControl(br->hscroll, r.right - SCROLL + 3, SCROLL);
+    MoveControl(br->top.hscroll, -1, r.bottom - SCROLL + 1);
+    SizeControl(br->top.hscroll, r.right - SCROLL + 3, SCROLL);
 }
 
 /* The vertical one down the right, below the toolbar and above the grow box; in full
@@ -1717,29 +1717,31 @@ static void place_hbar(void)
 static void place_vbar(void)
 {
     Rect r = br->win->portRect;
-    short top = br == full ? -1 : BAR, bottom = br == full && !br->hbar ? r.bottom + 1 : r.bottom - SCROLL + 2;
-    MoveControl(br->vscroll, r.right - SCROLL + 1, top);
-    SizeControl(br->vscroll, SCROLL, bottom - top);
+    short top = br == full ? -1 : BAR, bottom = br == full && !br->top.hbar ? r.bottom + 1 : r.bottom - SCROLL + 2;
+    MoveControl(br->top.vscroll, r.right - SCROLL + 1, top);
+    SizeControl(br->top.vscroll, SCROLL, bottom - top);
 }
 
 /* Show the horizontal scroll bar when the page is wider than the view, else give its
-   room to the page */
+   room to the page. A frame's is mac_frames.c's. */
 static void fit_hbar(void)
 {
-    Boolean need = br->have_page && !NO_BARS && br->page_w > br->view_r.right - br->view_r.left;
-    if (need != br->hbar) {
-        br->hbar = need;
+    Boolean need;
+    if (pg != &br->top) { frames_fit_hbar(); return; }
+    need = pg->have_page && !NO_BARS && pg->page_w > pg->view_r.right - pg->view_r.left;
+    if (need != pg->hbar) {
+        pg->hbar = need;
         geometry();
         place_hbar();
         if (br == full) place_vbar();
-        if (br->hbar) ShowControl(br->hscroll);
-        else HideControl(br->hscroll);
-        if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
+        if (pg->hbar) ShowControl(pg->hscroll);
+        else HideControl(pg->hscroll);
+        if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
         update_scroll();
     }
-    if (br->scroll_x > max_scroll_x()) br->scroll_x = max_scroll_x();
-    SetControlMaximum(br->hscroll, (short)max_scroll_x());
-    SetControlValue(br->hscroll, (short)br->scroll_x);
+    if (pg->scroll_x > max_scroll_x()) pg->scroll_x = max_scroll_x();
+    SetControlMaximum(pg->hscroll, (short)max_scroll_x());
+    SetControlValue(pg->hscroll, (short)pg->scroll_x);
 }
 
 static void scroll_x_to(long x)
@@ -1747,16 +1749,16 @@ static void scroll_x_to(long x)
     long m = max_scroll_x();
     if (x > m) x = m;
     if (x < 0) x = 0;
-    if (x == br->scroll_x) return;
-    br->scroll_x = x;
-    SetControlValue(br->hscroll, (short)br->scroll_x);
+    if (x == pg->scroll_x) return;
+    pg->scroll_x = x;
+    set_bar(pg->hscroll, -1, (short)pg->scroll_x);
     draw_view();
 }
 
 /* While a page loads, Stop (or running out of memory) stops laying it out too; once
    loading has stopped, what's there is laid out whole */
 static Boolean stop_asked(void);
-static Boolean stopped;     /* loading was stopped (see below) */
+Boolean stopped;            /* loading was stopped (see below) */
 static Boolean layout_stops;
 
 static int laying_out(void *ctx, int percent)
@@ -1777,36 +1779,46 @@ static int relayout(void)
     long i;
     int err;
     LayoutRoom room;
-    if (!br->have_page) return 0;
-    room = br->lay.used;    /* the page's last layout, if it had one, says how much room to start with */
-    layout_free(&br->lay);
+    if (!pg->have_page) return 0;
+    room = pg->lay.used;    /* the page's last layout, if it had one, says how much room to start with */
+    layout_free(&pg->lay);
     set_status("Laying out\311");
-    br->have_page = false;   /* nothing draws the layout while it's being made */
+    pg->have_page = false;   /* nothing draws the layout while it's being made */
     layout_stops = br->loading && !stopped;
     qd_m.progress = laying_out;
-    err = layout_doc_room(&br->lay, &br->doc, &qd_m, br->view_r.right - br->view_r.left, &room);
-    while (err == -1 && make_room()) {
-        /* room made: try again */
-        layout_free(&br->lay);
-        err = layout_doc_room(&br->lay, &br->doc, &qd_m, br->view_r.right - br->view_r.left, &room);
+    qd_m.margins = pg->margins;
+    qd_m.margin_w = pg->margin_w;
+    qd_m.margin_h = pg->margin_h;
+    for (;;) {
+        err = layout_doc_room(&pg->lay, &pg->doc, &qd_m, pg->view_r.right - pg->view_r.left, &room);
+        while (err == -1 && make_room()) {
+            /* room made: try again */
+            layout_free(&pg->lay);
+            err = layout_doc_room(&pg->lay, &pg->doc, &qd_m, pg->view_r.right - pg->view_r.left, &room);
+        }
+        /* a frame that scrolls only when it must is laid out again with its scroll bar, or without */
+        if (pg->scrolling != SCROLL_AUTO || err || !frames_rebar()) break;
+        layout_free(&pg->lay);
     }
     qd_m.progress = NULL;
-    br->have_page = true;
-    painter->links(&br->lay, br->page_url, br->history, br->hist_len);
-    for (i = 0; i < br->nimages; i++) br->images[i].unplaced = false;   /* each has its room now */
+    qd_m.margins = 0;
+    pg->have_page = true;
+    painter->links(&pg->lay, pg->page_url, br->history, br->hist_len);
+    for (i = 0; i < pg->nimages; i++) pg->images[i].unplaced = false;   /* each has its room now */
     /* the page's width: its widest run or frame, and the margin to its right */
-    br->page_w = 0;
-    for (i = 0; i < br->lay.nruns; i++) if (br->lay.runs[i].x + br->lay.runs[i].width > br->page_w) br->page_w = br->lay.runs[i].x + br->lay.runs[i].width;
-    for (i = 0; i < br->lay.nboxes; i++) if (br->lay.boxes[i].x + br->lay.boxes[i].w > br->page_w) br->page_w = br->lay.boxes[i].x + br->lay.boxes[i].w;
-    br->page_w += dist_zoom() * 8 / 9;
+    pg->page_w = 0;
+    for (i = 0; i < pg->lay.nruns; i++) if (pg->lay.runs[i].x + pg->lay.runs[i].width > pg->page_w) pg->page_w = pg->lay.runs[i].x + pg->lay.runs[i].width;
+    for (i = 0; i < pg->lay.nboxes; i++) if (pg->lay.boxes[i].x + pg->lay.boxes[i].w > pg->page_w) pg->page_w = pg->lay.boxes[i].x + pg->lay.boxes[i].w;
+    pg->page_w += (dist_zoom() * (pg->margins ? pg->margin_w : 8) + 4) / 9;     /* the margin, rounded as the layout rounds it */
     SetPort(br->win);
     fit_hbar();
+    if (pg->niframes) frames_place_iframes();
     return err;
 }
 
 /* Just the grow box: DrawGrowIcon also outlines a horizontal scroll bar that's often
    not there */
-static void draw_grow(void)
+void draw_grow(void)
 {
     Rect g = br->win->portRect;
     RgnHandle save;
@@ -1819,17 +1831,32 @@ static void draw_grow(void)
     unclip(save);
 }
 
-/* The whole window, now rather than at the next update event */
+/* The whole window, now rather than at the next update event. Each control is drawn by
+   what it's in, so a text area's scroll bar under the toolbar stays hidden. */
 static void redraw(void)
 {
+    Page *was = pg;
     SetPort(br->win);
     EraseRect(&br->win->portRect);
     draw_toolbar();
-    draw_view();
-    DrawControls(br->win);
+    if (br->root.kids) frames_draw(&br->root);
+    else {
+        pg = &br->top;
+        draw_view();
+        Draw1Control(pg->vscroll);
+        Draw1Control(pg->hscroll);
+        pg = was;
+    }
     draw_grow();
     draw_status();
     ValidRect(&br->win->portRect);
+}
+
+/* The page being worked on, now: the whole window for its own page, else just its frame */
+static void redraw_page(void)
+{
+    if (pg == &br->top) redraw();
+    else frames_redraw_page();
 }
 
 /* ------------------------------------------------------------ windows */
@@ -1851,6 +1878,7 @@ static Browser *need(void);
 static void use(Browser *x)
 {
     br = x;
+    pg = x ? x->cur : NULL;
     if (x) SetPort(x->win);
 }
 
@@ -1865,6 +1893,7 @@ static Browser *front(void)
 static void update_window(WindowPtr w)
 {
     Browser *was = br, *x = browser_of(w);
+    Page *was_pg = pg;
     GrafPtr old;
     GetPort(&old);
     BeginUpdate(w);
@@ -1872,6 +1901,7 @@ static void update_window(WindowPtr w)
     else if (w == print_win) draw_print_win();
     EndUpdate(w);
     br = was;
+    pg = was_pg;
     SetPort(old);
 }
 
@@ -1883,10 +1913,12 @@ static void activate(WindowPtr w, Boolean on)
     TEHandle te;
     if (!x) return;
     use(x);
-    te = x->focus >= 0 && x->forms.fields[x->focus].type != FIELD_PASSWORD ? x->field_te : x->url_te;
+    te = x->focus >= 0 && pg->forms.fields[x->focus].type != FIELD_PASSWORD ? x->field_te : x->url_te;
     if (x->focus > -2) { if (on) TEActivate(te); else TEDeactivate(te); }
-    HiliteControl(x->vscroll, on ? 0 : 255);
-    HiliteControl(x->hscroll, on ? 0 : 255);
+    HiliteControl(x->top.vscroll, on ? 0 : 255);
+    HiliteControl(x->top.hscroll, on ? 0 : 255);
+    if (x->root.kids || x->top.niframes) frames_activate(on);
+    else if (x->top.area_bars) { pg = &x->top; areas_hilite(on); }
     draw_grow();
     use(was ? was : x);
 }
@@ -1897,7 +1929,7 @@ static void activate(WindowPtr w, Boolean on)
 static void keep_typing(void)
 {
     Field *f;
-    if (br->focus < 0 || (f = &br->forms.fields[br->focus])->type == FIELD_PASSWORD) return;
+    if (br->focus < 0 || (f = &br->cur->forms.fields[br->focus])->type == FIELD_PASSWORD) return;
     {
         CharsHandle h = TEGetText(br->field_te);
         long n = (*br->field_te)->teLength;
@@ -1912,7 +1944,8 @@ static void keep_typing(void)
     }
 }
 
-/* Keep what's been typed, and give the keyboard back to the address */
+/* Keep what's been typed, and give the keyboard back to the address. The field or the
+   selection is in the chosen frame's page. */
 static void blur(void)
 {
     if (br->focus >= 0) {
@@ -1923,9 +1956,24 @@ static void blur(void)
     }
     if (br->focus < -1) {
         br->focus = -1;
-        if (br->sel_a != br->sel_b) { br->sel_a = br->sel_b; draw_view(); }
+        if (br->sel_a != br->sel_b) {
+            Page *was = pg;
+            br->sel_a = br->sel_b;
+            pg = br->cur;
+            draw_view();
+            pg = was;
+        }
     }
     TEActivate(br->url_te);
+}
+
+/* Another frame is chosen, by a click in it: what's typed or selected in the last one is let go */
+static void choose_page(Page *p)
+{
+    if (p == br->cur) return;
+    blur();
+    br->sel_a = br->sel_b = 0;
+    br->cur = pg = p;
 }
 
 /* Redraw the scroll bar of the text area being typed in */
@@ -1937,8 +1985,8 @@ static void area_bar_update(const Field *f)
     inner = text_part(f, box);
     save = clip_to(&box);
     control_font();
-    draw_area_bar(&box, (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top, area_height(f, &inner),
-                  inner.bottom - inner.top);
+    areas_draw(f - pg->forms.fields, &box, (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top, area_height(f, &inner),
+                  inner.bottom - inner.top, (*br->field_te)->lineHeight);
     unclip(save);
 }
 
@@ -2024,9 +2072,9 @@ static void te_click(Point p, Boolean shift, TEHandle te)
 }
 
 /* Type in a field: a text field, password field, or text area */
-static void focus_field(long i, const Point *click, Boolean shift)
+void focus_field(long i, const Point *click, Boolean shift)
 {
-    Field *f = &br->forms.fields[i];
+    Field *f = &pg->forms.fields[i];
     Rect box;
     if (br->focus == i) {
         if (click && f->type != FIELD_PASSWORD) {
@@ -2041,8 +2089,8 @@ static void focus_field(long i, const Point *click, Boolean shift)
     TEDeactivate(br->url_te);
     br->focus = i;
     if (!control_box(f->node, &box)) return;
-    if (box.top < br->view_r.top || box.bottom > br->view_r.bottom) {
-        scroll_to(br->scroll_y + (box.top - br->view_r.top) - 20);
+    if (box.top < pg->view_r.top || box.bottom > pg->view_r.bottom) {
+        scroll_to(pg->scroll_y + (box.top - pg->view_r.top) - 20);
         control_box(f->node, &box);
     }
     if (f->type != FIELD_PASSWORD) {
@@ -2066,17 +2114,17 @@ static void focus_field(long i, const Point *click, Boolean shift)
 /* Tab: the next field to type in, or the previous one with Shift */
 static void next_field(int step)
 {
-    long i, n = br->forms.n;
+    long i, n = pg->forms.n;
     for (i = 1; i <= n; i++) {
         long k = ((br->focus < 0 ? (step > 0 ? -1 : 0) : br->focus) + i * step + n * 2) % n;
-        char t = br->forms.fields[k].type;
-        if ((t == FIELD_TEXT || t == FIELD_PASSWORD || t == FIELD_TEXTAREA) && !br->forms.fields[k].disabled) { focus_field(k, NULL, false); return; }
+        char t = pg->forms.fields[k].type;
+        if ((t == FIELD_TEXT || t == FIELD_PASSWORD || t == FIELD_TEXTAREA) && !pg->forms.fields[k].disabled) { focus_field(k, NULL, false); return; }
     }
 }
 
 static void type_in_field(char c, EventRecord *ev)
 {
-    Field *f = &br->forms.fields[br->focus];
+    Field *f = &br->cur->forms.fields[br->focus];
     RgnHandle save;
     if (f->type == FIELD_PASSWORD) {
         long n = strlen(f->value);
@@ -2203,6 +2251,19 @@ static void response_dispose(Response *r)
     r->full = false;
 }
 
+/* Let go of the page's document, its layout, images, and forms, and its text areas'
+   scroll bars */
+void page_drop(void)
+{
+    if (pg->have_page) { layout_free(&pg->lay); images_free(); html_free(&pg->doc); }
+    if (pg->area_bars) areas_dispose();
+    forms_free(&pg->forms);
+    free(pg->form_base);
+    pg->form_base = NULL;
+    pg->have_page = false;
+    pg->targets = 0;
+}
+
 static Boolean leaving;      /* a new page is loading, and the one shown can go */
 static const char *loading;  /* the address a page is loading from (load's), NULL if none */
 
@@ -2212,8 +2273,8 @@ static Boolean images_unshow(void)
 {
     short i;
     Boolean any = false;
-    for (i = 0; i < br->nimages; i++) {
-        PageImage *p = &br->images[i];
+    for (i = 0; i < pg->nimages; i++) {
+        PageImage *p = &pg->images[i];
         Kept *k;
         if (p->state != IMAGE_SHOWN) continue;
         if (p->owned) stage.dispose(&p->bm);
@@ -2239,22 +2300,24 @@ static Boolean make_room(void)
     /* each kept connection holds 16K; but not the one the page loading will use, which
        its request would only open again (and log in again) */
     if (plugin_keep_room(br, loading)) return true;
-    if (!leaving || !br->have_page) return false;
+    if (!leaving) return false;
     GetPort(&old);
     SetPort(br->win);
+    if (pg->frame->kids || pg->niframes) {
+        /* the frames being left go first */
+        frames_free(pg->frame);
+        InvalRect(&pg->frame->r);
+        SetPort(old);
+        return true;
+    }
+    if (!pg->have_page) { SetPort(old); return false; }
     if (images_unshow()) kept_release();
     else {
-        layout_free(&br->lay);
-        images_free();
-        forms_free(&br->forms);
-        html_free(&br->doc);
-        free(br->form_base);
-        br->form_base = NULL;
-        br->have_page = false;
-        br->scroll_x = br->scroll_y = 0;
+        page_drop();
+        pg->scroll_x = pg->scroll_y = 0;
         update_scroll();
     }
-    InvalRect(&br->view_r);
+    InvalRect(&pg->view_r);
     SetPort(old);
     return true;
 }
@@ -2313,7 +2376,6 @@ static Boolean response_room(Response *r, long need)
 }
 
 static char activity[40];   /* what's loading, ahead of the network's progress */
-static Boolean stopped;
 static Boolean ran_out;     /* memory ran out while loading, which stopped it */
 static Boolean scroll_while_loading;   /* load_images: the page scrolls while its images load */
 static Boolean click_stopped;          /* ...and a click that leaves the page stopped them */
@@ -2351,13 +2413,28 @@ static Boolean leaves_page(Point p, const EventRecord *ev);
    gray is held */
 static void track_scroll(ControlHandle c, short part, Point p)
 {
+    RgnHandle save;
+    Boolean cut = pg->frame->holder && frames_clip(pg, &save);   /* an IFRAME's: only where it shows */
     if (part == inThumb) {
         TrackControl(c, p, NULL);
-        if (c == br->hscroll) scroll_x_to(GetControlValue(c));
-        else scroll_to((long)GetControlValue(c) * br->scroll_scale);
+        if (cut) { unclip(save); cut = false; }
+        if (c == pg->hscroll) scroll_x_to(GetControlValue(c));
+        else scroll_to((long)GetControlValue(c) * pg->scroll_scale);
     } else {
         TrackControl(c, p, (ControlActionUPP)scroll_action);
     }
+    if (cut) unclip(save);
+}
+
+/* The page whose frame holds p (an IFRAME's, if it's in one), or NULL for a frame's border;
+   and in *c, the page's own scroll bar that p is on, with its part, or NULL. Without frames,
+   it's the window's own page, whose scroll bars are the window's. */
+static Page *page_at(Point p, ControlHandle *c, short *part)
+{
+    *c = NULL;
+    if (br->root.kids || br->top.niframes) return frames_page_at(p, c, part);
+    if ((*part = FindControl(p, br->win, c)) && *c != br->top.vscroll && *c != br->top.hscroll) *c = NULL;
+    return &br->top;
 }
 
 /* Page Up, Page Down, Home, End, and the up and down arrows move the page, except that the
@@ -2365,20 +2442,20 @@ static void track_scroll(ControlHandle c, short part, Point p)
    the left and right arrows and Space move it too. Returns whether c moved the page. */
 static Boolean scroll_key(char c, short modifiers)
 {
-    long page = (br->view_r.bottom - br->view_r.top) * 2 / 3;    /* as a click in the scroll bar's gray */
-    Boolean in_area = br->focus >= 0 && br->forms.fields[br->focus].type == FIELD_TEXTAREA;
+    long page = (pg->view_r.bottom - pg->view_r.top) * 2 / 3;    /* as a click in the scroll bar's gray */
+    Boolean in_area = br->focus >= 0 && br->cur->forms.fields[br->focus].type == FIELD_TEXTAREA;
     switch (c) {
-    case 0x0B: scroll_to(br->scroll_y - page); return true;   /* page up */
-    case 0x0C: scroll_to(br->scroll_y + page); return true;   /* page down */
+    case 0x0B: scroll_to(pg->scroll_y - page); return true;   /* page up */
+    case 0x0C: scroll_to(pg->scroll_y + page); return true;   /* page down */
     case 0x01: scroll_to(0); return true;                 /* home */
     case 0x04: scroll_to(max_scroll()); return true;      /* end */
-    case 0x1E: if (!in_area) { scroll_to(br->scroll_y - 16); return true; } break;  /* up arrow */
-    case 0x1F: if (!in_area) { scroll_to(br->scroll_y + 16); return true; } break;  /* down arrow */
+    case 0x1E: if (!in_area) { scroll_to(pg->scroll_y - 16); return true; } break;  /* up arrow */
+    case 0x1F: if (!in_area) { scroll_to(pg->scroll_y + 16); return true; } break;  /* down arrow */
     }
     if (br == full && br->focus < 0) {
-        if (c == 0x1C) { scroll_x_to(br->scroll_x - 16); return true; }     /* left arrow */
-        if (c == 0x1D) { scroll_x_to(br->scroll_x + 16); return true; }     /* right arrow */
-        if (c == ' ') { scroll_to(br->scroll_y + ((modifiers & shiftKey) ? -page : page)); return true; }
+        if (c == 0x1C) { scroll_x_to(pg->scroll_x - 16); return true; }     /* left arrow */
+        if (c == 0x1D) { scroll_x_to(pg->scroll_x + 16); return true; }     /* right arrow */
+        if (c == ' ') { scroll_to(pg->scroll_y + ((modifiers & shiftKey) ? -page : page)); return true; }
     }
     return false;
 }
@@ -2411,12 +2488,16 @@ static Boolean stop_asked(void)
                 InvertRect(&br->reload_r);
                 stopped = true;
             } else if (scroll_while_loading && w == FrontWindow()) {
-                if ((part = FindControl(p, w, &c))) {
+                /* any frame scrolls, and a link in any of them stops loading */
+                Page *was = pg, *at = page_at(p, &c, &part);
+                if (at) pg = at;
+                if (c) {
                     GetNextEvent(mDownMask, &e);
                     track_scroll(c, part, p);
                 } else if (leaves_page(p, &e)) {
                     stopped = click_stopped = true;
                 }
+                pg = was;
             }
         }
     }
@@ -2426,8 +2507,11 @@ static Boolean stop_asked(void)
             GetNextEvent(keyDownMask | autoKeyMask, &e);
             stopped = true;
         } else if (scroll_while_loading && br->win == FrontWindow() && !(e.modifiers & cmdKey)) {
+            Page *was = pg;
             SetPort(br->win);
+            pg = br->cur;   /* the keys scroll the chosen frame */
             if (scroll_key(c, e.modifiers)) GetNextEvent(keyDownMask | autoKeyMask, &e);
+            pg = was;
         }
     }
     SetPort(old);
@@ -3367,8 +3451,10 @@ static Boolean saved_url(const FSSpec *spec, char *out, int size)
 }
 
 
+/* The address shown: the window's own page's, which is a FRAMESET's when it has frames */
 static void show_url(const char *url)
 {
+    if (pg != &br->top) return;
     /* from the start, however far the last address was scrolled */
     (*br->url_te)->destRect.left = (*br->url_te)->viewRect.left;
     (*br->url_te)->destRect.right = (*br->url_te)->viewRect.left + 2000;
@@ -3381,11 +3467,13 @@ static void show_url(const char *url)
    layout, or images; Back loads the page again): the address; the page it came from
    ("" for none), so Reload can say the same again; and what was typed in its forms when
    it was left ("" for nothing), 'S' if that was sent or 'K' if not, then forms_save's
-   text. At most history_size() are kept, oldest going first. */
+   text. At most history_size() are kept, oldest going first. Once a window has frames, which
+   frame each entry went to is kept beside it (hist_where, mac_frames.c). */
 static void remember(const char *url, const char *from)
 {
     short i, keep = history_size();
     char *e;
+    if (pg != &br->top || br->hist_where) { frames_remember(url, from); return; }
     if (br->hist_pos >= 0 && !strcmp(br->history[br->hist_pos], url)) return;
     for (i = br->hist_pos + 1; i < br->hist_len; i++) free(br->history[i]);
     br->hist_len = br->hist_pos + 1;
@@ -3411,15 +3499,19 @@ static const char *entry_forms(const char *e)
     return e + strlen(e) + 1;
 }
 
+/* Whether the current history entry went to the page being worked on: with frames, which
+   frame it went to says */
+#define ENTRY_HERE() (!br->hist_where || frames_here())
+
 /* Keep what's typed in the page being left with its history entry, for Back and
    Forward to bring back; sent says the form is being submitted */
 static void keep_form_state(Boolean sent)
 {
     char *e, *state = NULL;
     long head;
-    if (!br->have_page || br->hist_pos < 0 || strcmp(br->history[br->hist_pos], br->page_url)) return;
+    if (!pg->have_page || br->hist_pos < 0 || strcmp(br->history[br->hist_pos], pg->page_url) || !ENTRY_HERE()) return;
     keep_typing();
-    if (br->forms.n) state = forms_save(&br->forms, &br->doc);
+    if (pg->forms.n) state = forms_save(&pg->forms, &pg->doc);
     e = br->history[br->hist_pos];
     head = entry_forms(e) - e;
     if (!state && !e[head]) return;     /* nothing then, nothing now */
@@ -3591,7 +3683,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
                 /* every scheme but mill: is a Plug-In's (http: and https: too). A page may only
                    use plugin://NAME/ if NAME marked it as its own; typed addresses and mill:
                    pages always may. */
-                const char *owner = from && br && !strcmp(from, br->page_url) ? br->page_owner : "";
+                const char *owner = from && br && !strcmp(from, pg->page_url) ? pg->page_owner : "";
                 strcpy(asked, u->host[0] ? u->host : "this Mac");
                 if (u->scheme == SCHEME_OTHER && !strcmp(u->name, "plugin") && from && strncmp(from, "mill:", 5) &&
                     strcmp(owner, u->host)) {
@@ -3766,10 +3858,10 @@ static int decode_image(PageImage *p, Response *resp, long body)
 static Boolean room_for_images(void)
 {
     Boolean ok = true;
-    br->relayout_due = false;
-    if (!br->have_page) return true;
+    pg->relayout_due = false;
+    if (!pg->have_page) return true;
     if (relayout() == -1) ok = false;
-    if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
+    if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
     update_scroll();
     SetPort(br->win);
     draw_view();
@@ -3790,11 +3882,11 @@ static void load_images(Response *resp, short which)
 {
     short i, waiting = 0, n = 0;
     Boolean resized = false;
-    for (i = 0; i < br->nimages; i++) if (wanted(&br->images[i], which, i)) waiting++;
+    for (i = 0; i < pg->nimages; i++) if (wanted(&pg->images[i], which, i)) waiting++;
     scroll_while_loading = true;
     click_stopped = false;
-    for (i = 0; i < br->nimages && !stop_asked(); i++) {
-        PageImage *p = &br->images[i];
+    for (i = 0; i < pg->nimages && !stop_asked(); i++) {
+        PageImage *p = &pg->images[i];
         char target[300];
         Url u;
         Head h;
@@ -3832,7 +3924,7 @@ static void load_images(Response *resp, short which)
             resp->image = p;
             strcpy(target, p->url);
             /* an image alone on a page is that page: no page asked for it */
-            err = fetch(target, strcmp(p->url, br->page_url) ? br->page_url : NULL, NULL, NULL, resp, &u, &h, false);
+            err = fetch(target, strcmp(p->url, pg->page_url) ? pg->page_url : NULL, NULL, NULL, resp, &u, &h, false);
             if (err == memFullErr) out_of_memory();
             if (resp->run) {
                 if (!stopped) progress("Drawing\311");     /* the rest is decoded and drawn */
@@ -3865,7 +3957,7 @@ static void load_images(Response *resp, short which)
     if (resized) {
         /* a click that stopped the images is aimed at the page as it is now: the main
            loop makes room for them after that click, if it didn't leave the page */
-        if (click_stopped) br->relayout_due = true;
+        if (click_stopped) pg->relayout_due = true;
         else if (!room_for_images()) out_of_memory();
     }
     if (stopped) set_status("Stopped.");
@@ -3874,6 +3966,7 @@ static void load_images(Response *resp, short which)
 static void set_title(const char *t)
 {
     Str255 title;
+    if (pg != &br->top) return;     /* a frame's page doesn't name the window */
     title[0] = (unsigned char)(strlen(t) > 250 ? 250 : strlen(t));
     memcpy(title + 1, t, title[0]);
     SetWTitle(br->win, title);
@@ -3963,7 +4056,7 @@ static long fetch_for_page(const char *url, char *buf, long size, char *why, int
     return n;
 }
 
-static Boolean coming_back;     /* load: Back or Forward, so the page's forms come back too */
+Boolean coming_back;            /* load: Back or Forward, so the page's forms come back too */
 static Boolean forms_kept;      /* load: the page being left has had its forms kept already */
 
 static Boolean reloading;       /* load: Reload, so the page is asked for again */
@@ -3979,23 +4072,23 @@ static Boolean same_page(const char *url, int how, Boolean record, const char *f
     size_t n = doc_part(url);
     const char *frag = url[n] == '#' ? url + n : NULL;
     long i;
-    if (!br->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || strlen(url) >= sizeof br->page_url ||
-        !url_scroll_only(url, br->page_url, how))
+    if (!pg->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || strlen(url) >= sizeof pg->page_url ||
+        !url_scroll_only(url, pg->page_url, how))
         return false;
     coming_back = false;
     forms_kept = false;     /* the page's fields stay as they are */
     blur();
-    br->scroll_y = 0;
+    pg->scroll_y = 0;
     if (frag && frag[1]) {
-        for (i = 0; i < br->lay.nanchors; i++)
-            if (!strcmp(br->lay.anchors[i].name, frag + 1)) { br->scroll_y = br->lay.anchors[i].y; break; }
-        if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
+        for (i = 0; i < pg->lay.nanchors; i++)
+            if (!strcmp(pg->lay.anchors[i].name, frag + 1)) { pg->scroll_y = pg->lay.anchors[i].y; break; }
+        if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
     }
-    strcpy(br->page_url, url);
+    strcpy(pg->page_url, url);
     show_url(url);
     if (record) remember(url, from ? from : "");
     update_scroll();
-    redraw();
+    redraw_page();
     return true;
 }
 
@@ -4050,10 +4143,19 @@ static Boolean save_url(const char *url, const char *from, Boolean browse);
 static void arm_refresh(long secs, Boolean back);
 static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Boolean resume, Boolean browse);
 
+/* A segment's code (the frames'), moved high before it's first called, so it doesn't split the free memory
+   below it. The jump table then finds it loaded and locks it there (as plugin_load does for a
+   built-in). */
+static void seg_high(const unsigned char *name, short in_use)
+{
+    Handle h;
+    if (!in_use && (h = GetNamedResource('CODE', name)) != NULL) MoveHHi(h);
+}
+
 /* Whether the last load showed a page without an error: all of a 2xx reply */
 static Boolean page_whole;
 
-static Boolean load(const char *url, Boolean record, const char *from, const char *content_type, Body *body)
+Boolean load(const char *url, Boolean record, const char *from, const char *content_type, Body *body)
 {
     /* view-source:address shows what address sends, as text */
     Boolean source = !strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE));
@@ -4076,6 +4178,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
     char then[320]; /* what's next: the saved copy to browse, or (save_after) the archive to save */
     short save_after = 0;
     Boolean resume_later = false, resume_browse = false;
+    Boolean framed = false;     /* the page was a FRAMESET: its frames load next */
     FSSpec resume_spec;
     then[0] = 0;
 
@@ -4083,7 +4186,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
     refresh_y = -1;
     page_whole = false;
     if (!body && same_page(url, again ? URL_OPEN_RELOAD : record ? URL_OPEN_LINK : URL_OPEN_HISTORY, record, from)) return true;
-    br->refresh_at = 0;     /* leaving, or stopped: a refresh asked for is off */
+    pg->refresh_at = 0;     /* leaving, or stopped: a refresh asked for is off */
     coming_back = false;
     blur();
     snprintf(referrer, sizeof referrer, "%s", from ? from : "");  /* from may be this window's page_url */
@@ -4125,7 +4228,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
             resume_spec = resp.spec;
             snprintf(then, sizeof then, "%.*s", (int)strcspn(target, "#"), target);
         }
-        show_url(br->page_url);
+        show_url(pg->page_url);
         goto done;
     }
     if (resp.range_failed && resp.fmt) {
@@ -4133,7 +4236,7 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
         char name[64];
         Boolean after;
         filetype_name(target, name, sizeof name);
-        show_url(br->page_url);
+        show_url(pg->page_url);
         if (archive_dialog(name, resp.fmt, resp.total > 0 ? resp.total - resp.body : -1,
                            "This server stopped sending parts. It may only be browsed after saving.", false, true, &after) == AD_SAVE) {
             snprintf(then, sizeof then, "%.*s", (int)strcspn(target, "#"), target);
@@ -4143,15 +4246,15 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
     }
     if (err == FETCH_SILENT) {
         /* a cancelled login: the page and its history stay as they were, as after Stop */
-        show_url(br->page_url);
+        show_url(pg->page_url);
         goto done;
     }
     show_url(shown_url);
-    if (err == memFullErr) { out_of_memory(); show_url(br->page_url); goto done; }
+    if (err == memFullErr) { out_of_memory(); show_url(pg->page_url); goto done; }
     if (stopped || err == userCanceledErr) {
         /* the page being left stays; but if it went to make room, what came of the new
            one shows instead */
-        if (br->have_page || !resp.headed || resp.code < 200 || resp.code >= 300) { set_status("Stopped."); goto done; }
+        if (pg->have_page || !resp.headed || resp.code < 200 || resp.code >= 300) { set_status("Stopped."); goto done; }
         split_response(resp.buf, resp.len, &h);
         err = noErr;
     }
@@ -4166,16 +4269,15 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
         failed = true;
     }
     if (!failed && !source && h.refresh_len > 0 &&
-        !refresh_parse(resp.buf + h.refresh, h.refresh_len, &refresh_secs, br->refresh_url, sizeof br->refresh_url))
+        !refresh_parse(resp.buf + h.refresh, h.refresh_len, &refresh_secs, pg->refresh_url, sizeof pg->refresh_url))
         refresh_secs = -1;
 
     set_status("Formatting\311");
     page_k = resp.size / 1024;      /* if it was cut, it's the first this much */
     /* the end of the buffer the page didn't use is room for the page itself */
     if (resp.len + 1 < resp.size) { SetHandleSize(resp.hold, resp.len + 1); resp.size = resp.len + 1; }
-    if (br->have_page) { layout_free(&br->lay); images_free(); forms_free(&br->forms); html_free(&br->doc); br->have_page = false; }
-    free(br->form_base);
-    br->form_base = NULL;
+    if (pg->frame->kids || pg->niframes) frames_free(pg->frame);
+    page_drop();
     /* The buffer moves up out of the way, then stays put while the page is read from it,
        so the page's own memory goes as low in the heap as it can. */
     HUnlock(resp.hold);
@@ -4198,56 +4300,65 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
             page = pre_page("", text, n, &len);
         }
         if (page) {
-            parsed = html_parse_charset(&br->doc, page, len, cs);
+            parsed = html_parse_charset(&pg->doc, page, len, cs);
             free(page);
         }
     } else {
-        parsed = html_parse_charset(&br->doc, resp.buf + h.body, resp.len - h.body, h.charset);
+        parsed = html_parse_charset(&pg->doc, resp.buf + h.body, resp.len - h.body, h.charset);
         while (parsed && make_room()) {
             /* room made: try again */
-            html_free(&br->doc);
-            parsed = html_parse_charset(&br->doc, resp.buf + h.body, resp.len - h.body, h.charset);
+            html_free(&pg->doc);
+            parsed = html_parse_charset(&pg->doc, resp.buf + h.body, resp.len - h.body, h.charset);
         }
     }
     /* the source is in the page now; images get buffers of their own */
     response_dispose(&resp);
     if (parsed) out_of_memory();
     /* out of memory partway, the page is what was read so far */
-    br->have_page = br->doc.nnodes > 0;
-    if (!br->have_page) { html_free(&br->doc); set_status("Stopped."); goto done; }
-    if (forms_build(&br->forms, &br->doc)) { forms_free(&br->forms); out_of_memory(); }
-    else if (back && br->forms.n && br->hist_pos >= 0 && *entry_forms(br->history[br->hist_pos])) {
+    pg->have_page = pg->doc.nnodes > 0;
+    if (!pg->have_page) { html_free(&pg->doc); set_status("Stopped."); goto done; }
+    if (forms_build(&pg->forms, &pg->doc)) { forms_free(&pg->forms); out_of_memory(); }
+    else if (back && pg->forms.n && br->hist_pos >= 0 && *entry_forms(br->history[br->hist_pos]) && ENTRY_HERE()) {
         /* back to a page left with things typed in it: they come back. If they'd been
            sent, they aren't changes to warn about until something else is changed. */
         const char *state = entry_forms(br->history[br->hist_pos]);
-        forms_restore(&br->forms, &br->doc, state + 1);
-        if (state[0] == 'S') br->form_base = forms_save(&br->forms, &br->doc);
+        forms_restore(&pg->forms, &pg->doc, state + 1);
+        if (state[0] == 'S') pg->form_base = forms_save(&pg->forms, &pg->doc);
     }
-    strcpy(br->page_url, shown_url);
-    strcpy(br->page_login, fetched_login);
+    strcpy(pg->page_url, shown_url);
+    strcpy(pg->page_login, fetched_login);
     {
         /* the Plug-In that made this page stays loaded while it shows */
-        Plug *was = br->held;
-        br->held = plugin_hold(shown_url);
+        Plug *was = pg->held;
+        pg->held = plugin_hold(shown_url);
         plugin_drop(was);
-        strcpy(br->page_owner, source ? "" : resp.owner);
+        strcpy(pg->page_owner, source ? "" : resp.owner);
     }
     if (record) remember(shown_url, referrer);
-    set_title(br->doc.title[0] ? br->doc.title : shown_url);
+    set_title(pg->doc.title[0] ? pg->doc.title : shown_url);
     if (!images_collect()) out_of_memory();
-    br->scroll_x = 0;
+    pg->scroll_x = 0;
+    if ((pg->targets & (TARGET_FRAMESET | TARGET_IFRAME)) && !source) {
+        /* a FRAMESET becomes its frames, and its own document goes; an IFRAME is a frame in the page */
+        seg_high(SEGMENT_mac_frames, frames_in_use);
+        if ((framed = frames_parsed())) {
+            page_whole = !failed && h.code >= 200 && h.code < 300 && !resp.closed;
+            shown = true;
+            goto done;
+        }
+    }
     if (relayout() == -1) out_of_memory();
-    br->scroll_y = 0;
+    pg->scroll_y = 0;
     if (*url_anchor(shown_url)) {
         long i;
         const char *anchor = url_anchor(shown_url);
-        for (i = 0; i < br->lay.nanchors; i++)
-            if (!strcmp(br->lay.anchors[i].name, anchor)) { br->scroll_y = br->lay.anchors[i].y; break; }
-        if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
+        for (i = 0; i < pg->lay.nanchors; i++)
+            if (!strcmp(pg->lay.anchors[i].name, anchor)) { pg->scroll_y = pg->lay.anchors[i].y; break; }
+        if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
     }
-    if (keep_y >= 0) br->scroll_y = keep_y > max_scroll() ? max_scroll() : keep_y;
+    if (keep_y >= 0) pg->scroll_y = keep_y > max_scroll() ? max_scroll() : keep_y;
     update_scroll();
-    redraw();
+    redraw_page();
     cut = resp.cut;
     closed = resp.closed;
     response_init(&resp);   /* images are never saved */
@@ -4261,8 +4372,8 @@ static Boolean load(const char *url, Boolean record, const char *from, const cha
     page_whole = !failed && !stopped && h.code >= 200 && h.code < 300 && !closed;
     if (!failed && !source && !stopped) {
         const char *m;
-        if (refresh_secs < 0 && (m = refresh_meta(&br->doc)) &&
-            !refresh_parse(m, strlen(m), &refresh_secs, br->refresh_url, sizeof br->refresh_url))
+        if (refresh_secs < 0 && (m = refresh_meta(&pg->doc)) &&
+            !refresh_parse(m, strlen(m), &refresh_secs, pg->refresh_url, sizeof pg->refresh_url))
             refresh_secs = -1;
         arm_refresh(refresh_secs, back);
     }
@@ -4272,12 +4383,14 @@ done:
     plugin_drop(making);
     /* the window keeps a connection only to its page's server (a page that failed may have
        kept one to another) */
-    plugin_page_shown(br, br->page_url + (strncmp(br->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? 0 : strlen(VIEW_SOURCE)));
+    plugin_page_shown(br, pg->page_url + (strncmp(pg->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? 0 : strlen(VIEW_SOURCE)));
     leaving = false;
     response_dispose(&resp);
+    /* then a FRAMESET's frames, or a page's IFRAMEs, one after another, unless it was stopped */
+    if (shown && !stopped && (framed || pg->niframes)) frames_load_more(framed);
     set_loading(false);
     InitCursor();
-    InvalRect(&br->win->portRect);
+    InvalRect(pg == &br->top ? &br->win->portRect : &pg->frame->r);
     if (ran_out) out_of_memory_alert("it stopped loading this page.");
     /* Browse after saving: the saved copy, read by parts (file: always can be) */
     if (save_after) return save_url(then, referrer[0] ? referrer : NULL, save_after == 2) && shown;
@@ -4286,21 +4399,34 @@ done:
     return shown;
 }
 
-/* A page with a form that's been changed and not sent: ask before what (such as "Leave
-   this page?") happens. True to go ahead. */
-static Boolean forms_unsent(void)
+/* Whether the page being worked on has a form that's been changed and not sent */
+static Boolean page_unsent(void)
 {
-    if (!br || !br->have_page || !br->forms.n) return false;
-    keep_typing();
-    if (!forms_changed(&br->forms, &br->doc)) return false;
-    if (br->form_base) {
+    if (!pg->have_page || !pg->forms.n || !forms_changed(&pg->forms, &pg->doc)) return false;
+    if (pg->form_base) {
         /* brought back by Back as it was sent, and not changed since */
-        char *now = forms_save(&br->forms, &br->doc);
-        Boolean same = now && !strcmp(now, br->form_base);
+        char *now = forms_save(&pg->forms, &pg->doc);
+        Boolean same = now && !strcmp(now, pg->form_base);
         free(now);
         if (same) return false;
     }
     return true;
+}
+
+static Boolean unsent;
+static void unsent_in(void) { if (page_unsent()) unsent = true; }
+
+/* The page being worked on, or a frame or IFRAME in it, has a form that's been changed and
+   not sent: ask before what (such as "Leave this page?") happens. The window's own page is
+   all of its frames. True to go ahead. */
+static Boolean forms_unsent(void)
+{
+    if (!br) return false;
+    keep_typing();
+    if (!pg->frame->kids && !pg->niframes) return page_unsent();
+    unsent = false;
+    frames_each(pg->frame, unsent_in);
+    return unsent;
 }
 
 static Boolean may_leave(const char *what)
@@ -4315,16 +4441,31 @@ static Boolean may_leave(const char *what)
 }
 
 /* What you type, choose from a menu, or go back to opens anything; pages can't reach
-   across kinds of address. from is the page a link was on, or NULL. */
-static Boolean go(const char *url, Boolean record, const char *from)
+   across kinds of address. from is the page a link was on, or NULL, and then it opens in
+   the whole window, not a frame. */
+__attribute__((noinline)) Boolean go(const char *url, Boolean record, const char *from)
 {
-    if (!may_leave("Leave this page?")) return false;
-    return load(url, record, from, NULL, NULL);
+    Boolean shown;
+    if (!from) pg = &br->top;
+    if (!may_leave("Leave this page?")) { pg = br->cur; return false; }
+    shown = load(url, record, from, NULL, NULL);
+    if (!from) pg = br->cur;
+    return shown;
+}
+
+/* Ask before closing the window, if any of its frames has a form not sent */
+static Boolean may_close(void)
+{
+    Boolean ok;
+    pg = &br->top;
+    ok = may_leave("Close this window?");
+    pg = br->cur;
+    return ok;
 }
 
 static Boolean same_kind(const char *url)
 {
-    return kind_of(url) == kind_of(br->page_url);
+    return kind_of(url) == kind_of(pg->page_url);
 }
 
 /* file: and mill: are this Mac's own: a web page (http: or https:) can't link
@@ -4332,9 +4473,9 @@ static Boolean same_kind(const char *url)
    may change kind. Images, forms, and redirects stay with their page's own kind. */
 static Boolean local_scheme(int scheme) { return scheme == SCHEME_FILE || scheme == SCHEME_MILL; }
 
-static Boolean may_follow(const char *url)
+Boolean may_follow(const char *url)
 {
-    return local_scheme(scheme_of(br->page_url)) || !local_scheme(scheme_of(url));
+    return local_scheme(scheme_of(pg->page_url)) || !local_scheme(scheme_of(url));
 }
 
 static void go_typed(void)
@@ -4353,24 +4494,39 @@ static void go_typed(void)
 
 static void go_history(short delta)
 {
-    if (br->hist_pos + delta < 0 || br->hist_pos + delta >= br->hist_len || !may_leave("Leave this page?")) return;
+    short to = br->hist_pos + delta;
+    if (to < 0 || to >= br->hist_len) return;
+    pg = &br->top;      /* any of its frames may go */
+    if (!may_leave("Leave this page?")) { pg = br->cur; return; }
     keep_form_state(false);     /* while hist_pos is still this page's */
     forms_kept = true;
-    br->hist_pos += delta;
+    if (br->hist_where) {
+        /* a frame may have gone somewhere: it comes back, a frame at a time */
+        frames_history(to);
+        pg = br->cur;
+        return;
+    }
+    br->hist_pos = to;
     coming_back = true;
     /* always a GET: a page that came from a POST is asked for again without its body */
+    pg = &br->top;
     load(br->history[br->hist_pos], false, NULL, NULL, NULL);
+    pg = br->cur;
 }
 
-/* Reload sends the Referer the page first had; Back and Forward send none */
+/* Reload sends the Referer the page first had; Back and Forward send none. It loads the
+   frame the page went to, or the whole window. */
 static void reload(void)
 {
     const char *h;
     if (br->hist_pos < 0) return;
     h = br->history[br->hist_pos];
-    if (!may_leave("Leave this page?")) return;
-    reloading = true;
-    load(h, false, h + strlen(h) + 1, NULL, NULL);
+    pg = br->hist_where ? frames_entry_page() : &br->top;
+    if (may_leave("Leave this page?")) {
+        reloading = true;
+        load(h, false, h + strlen(h) + 1, NULL, NULL);
+    }
+    pg = br->cur;
 }
 
 static void go_home(void)
@@ -4379,50 +4535,69 @@ static void go_home(void)
 }
 
 /* Client pull (Refresh, from the header or a META tag): the page just shown asks to be
-   loaded again in secs (-1: it doesn't), or to load br->refresh_url. Back and Forward
+   loaded again in secs (-1: it doesn't), or to load pg->refresh_url. Back and Forward
    don't go on to another address, so they can't be trapped; this page is refreshed at
    most every REFRESH_MIN seconds. */
 #define REFRESH_MIN 5
 static void arm_refresh(long secs, Boolean back)
 {
     char to[300];
-    br->refresh_at = 0;
+    pg->refresh_at = 0;
     if (secs < 0) return;
-    if (br->refresh_url[0]) {
+    if (pg->refresh_url[0]) {
         size_t n;
-        if (url_resolve(br->page_url, br->refresh_url, to, sizeof to) || !may_follow(to)) return;
+        if (url_resolve(pg->page_url, pg->refresh_url, to, sizeof to) || !may_follow(to)) return;
         n = doc_part(to);
-        if (n == doc_part(br->page_url) && !strncmp(to, br->page_url, n)) br->refresh_url[0] = 0;
+        if (n == doc_part(pg->page_url) && !strncmp(to, pg->page_url, n)) pg->refresh_url[0] = 0;
         else if (back) return;
-        else strcpy(br->refresh_url, to);
+        else strcpy(pg->refresh_url, to);
     }
-    if (!br->refresh_url[0] && secs < REFRESH_MIN) secs = REFRESH_MIN;
-    br->refresh_at = TickCount() + secs * 60 + 1;
+    if (!pg->refresh_url[0] && secs < REFRESH_MIN) secs = REFRESH_MIN;
+    pg->refresh_at = TickCount() + secs * 60 + 1;
 }
 
 /* Idle, in the front window: a refresh that's due, unless a field is being typed in or a
    form has unsent changes (then it waits until neither is so) */
+static Page *due;   /* refresh_due: a page whose refresh is due */
+
+static void find_due(void)
+{
+    if (!due && pg->refresh_at && (long)(TickCount() - pg->refresh_at) >= 0) due = pg;
+}
+
 static void refresh_due(void)
 {
     char to[300];
-    if (!br->refresh_at || (long)(TickCount() - br->refresh_at) < 0 || br->loading) return;
-    if (br->focus >= 0 || forms_unsent()) return;
-    br->refresh_at = 0;
-    if (br->refresh_url[0]) {
-        strcpy(to, br->refresh_url);
-        load(to, true, br->page_url, NULL, NULL);
-    } else {
-        refresh_y = br->scroll_y;
+    if (br->loading || br->focus >= 0) return;
+    due = NULL;
+    each_page_of(find_due);
+    if (!due) return;
+    pg = due;
+    if (forms_unsent()) { pg = br->cur; return; }
+    pg->refresh_at = 0;
+    if (pg->refresh_url[0]) {
+        strcpy(to, pg->refresh_url);
+        load(to, true, pg->page_url, NULL, NULL);
+    } else if (pg == &br->top) {
+        refresh_y = pg->scroll_y;
         reload();
         refresh_y = -1;
+    } else {
+        /* a frame's page, asked for again where it is */
+        strcpy(to, pg->page_url);
+        refresh_y = pg->scroll_y;
+        reloading = true;
+        load(to, false, NULL, NULL, NULL);
+        refresh_y = -1;
     }
+    pg = br->cur;
 }
 
 /* Fetch one image a page opened without */
 static void load_image(short which)
 {
     Response resp;
-    if (!br->have_page || br->loading) return;
+    if (!pg->have_page || br->loading) return;
     resp.buf = NULL;    /* load_images makes its own */
     resp.hold = NULL;
     resp.size = 0;
@@ -4433,7 +4608,7 @@ static void load_image(short which)
     stopped = ran_out = false;
     watch_cursor();
     load_images(&resp, which);
-    if (!stopped) set_status(br->images[which].state == IMAGE_SHOWN ? "Done." : "Mill couldn\325t load that image.");
+    if (!stopped) set_status(pg->images[which].state == IMAGE_SHOWN ? "Done." : "Mill couldn\325t load that image.");
     set_loading(false);
     InitCursor();
     if (ran_out) out_of_memory_alert("it couldn\325t load that image.");
@@ -4543,8 +4718,8 @@ static void submit(long form, long by, short x, short y)
     char target[300], content_type[80];
     char *q;
     blur();
-    if (forms_submit(&br->forms, &br->doc, form, by, x, y, &s)) { out_of_memory_alert("it couldn\325t send the form."); return; }
-    if (url_resolve(br->page_url, s.action[0] ? s.action : br->page_url, target, sizeof target)) {
+    if (forms_submit(&pg->forms, &pg->doc, form, by, x, y, &s)) { out_of_memory_alert("it couldn\325t send the form."); return; }
+    if (url_resolve(pg->page_url, s.action[0] ? s.action : pg->page_url, target, sizeof target)) {
         set_status("Mill can\325t send this form to that address.");
     } else if (!same_kind(target)) {
         set_status(FORM_MSG);
@@ -4559,7 +4734,8 @@ static void submit(long form, long by, short x, short y)
                 strcpy(content_type, body_type(body));
                 keep_form_state(true);
                 forms_kept = true;
-                load(target, true, br->page_url, content_type, body);
+                if (pg->targets & TARGET_LINKS) frames_go(target, NULL, form, content_type, body);
+                else load(target, true, pg->page_url, content_type, body);
                 body_free(body);
             }
             UnloadSeg((void *)body_new);    /* sending's code, only while it's used */
@@ -4571,7 +4747,8 @@ static void submit(long form, long by, short x, short y)
                 strcat(target, s.data);
                 keep_form_state(true);
                 forms_kept = true;
-                load(target, true, br->page_url, NULL, NULL);
+                if (pg->targets & TARGET_LINKS) frames_go(target, NULL, form, "", NULL);
+                else load(target, true, pg->page_url, NULL, NULL);
             }
         }
     }
@@ -4591,8 +4768,8 @@ static void choose_file(Field *f)
 
 static const Run *run_at(Point p)
 {
-    if (!br->have_page || !PtInRect(p, &br->view_r)) return NULL;
-    return layout_hit(&br->lay, br->scroll_y + (p.v - br->view_r.top), p.h - PAGE_LEFT);
+    if (!pg->have_page || !PtInRect(p, &pg->view_r)) return NULL;
+    return layout_hit(&pg->lay, pg->scroll_y + (p.v - pg->view_r.top), p.h - PAGE_LEFT);
 }
 
 static const Run *link_at(Point p)
@@ -4605,35 +4782,38 @@ static const Run *link_at(Point p)
 static const Run *waiting_image_at(Point p)
 {
     const Run *r = run_at(p);
-    return r && r->kind == RUN_IMAGE && !r->link && br->image_of && br->image_of[r->text] &&
-           br->images[br->image_of[r->text] - 1].state == IMAGE_WAITING ? r : NULL;
+    return r && r->kind == RUN_IMAGE && !r->link && pg->image_of && pg->image_of[r->text] &&
+           pg->images[pg->image_of[r->text] - 1].state == IMAGE_WAITING ? r : NULL;
 }
 
 static void follow(const Run *r)
 {
     char target[300];
-    if (url_resolve(br->page_url, br->lay.links[r->link - 1], target, sizeof target)) {
+    if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target)) {
         set_status("Mill can\325t open this kind of address.");
         return;
     }
     if (!may_follow(target)) { set_status(FILE_MSG); return; }
-    go(target, true, br->page_url);
+    if (pg->targets & TARGET_LINKS) frames_go(target, r, -1, NULL, NULL);
+    else go(target, true, pg->page_url);
 }
 
 /* A run's box in the window */
 static Boolean run_box(const Run *r, Rect *box)
 {
-    long k = r - br->lay.runs, i;
-    for (i = 0; i < br->lay.nlines; i++) {
-        const MLine *ln = &br->lay.lines[i];
+    long k = r - pg->lay.runs, i;
+    for (i = 0; i < pg->lay.nlines; i++) {
+        const MLine *ln = &pg->lay.lines[i];
         if (k >= ln->first && k < ln->first + ln->count) {
-            short top = br->view_r.top + (short)(ln->y - br->scroll_y) + ln->ascent - r->font;
+            short top = pg->view_r.top + (short)(ln->y - pg->scroll_y) + ln->ascent - r->font;
             SetRect(box, PAGE_LEFT + r->x, top, PAGE_LEFT + r->x + r->width, top + r->size);
             return true;
         }
     }
     return false;
 }
+
+static long map_area = -1;      /* map_target: the AREA it found, or -1 */
 
 /* Where a point on an image map goes: a client-side map's AREA (USEMAP), or a link with
    the point added (ISMAP: "?x,y"). 1 with the address in out; -1 for a part of a map
@@ -4646,14 +4826,16 @@ static int map_target(Point p, const Run *r, char *out, int size)
     if (!r || r->kind != RUN_IMAGE || !run_box(r, &box)) return 0;
     x = p.h - box.left - r->face;  /* in the image, inside its border */
     y = p.v - box.top - r->face;
-    if (dist_zoom() > 9) { x = (short)((long)x * 9 / dist_zoom()); y = (short)((long)y * 9 / dist_zoom()); }   /* back to the image's own pixels */
-    if ((map = imagemap_for(&br->doc, r->text)) >= 0) {
-        if ((area = imagemap_hit(&br->doc, map, x, y)) < 0) return -1;
-        return url_resolve(br->page_url, html_attr(&br->doc, NODE(&br->doc, area), "href"), out, size) ? -1 : 1;
+    if (dist_zoom() != 9) { x = (short)((long)x * 9 / dist_zoom()); y = (short)((long)y * 9 / dist_zoom()); }   /* back to the image's own pixels */
+    map_area = -1;
+    if ((map = imagemap_for(&pg->doc, r->text)) >= 0) {
+        if ((area = imagemap_hit(&pg->doc, map, x, y)) < 0) return -1;
+        map_area = area;
+        return url_resolve(pg->page_url, html_attr(&pg->doc, NODE(&pg->doc, area), "href"), out, size) ? -1 : 1;
     }
-    if (r->link && html_attr(&br->doc, NODE(&br->doc, r->text), "ismap")) {
+    if (r->link && html_attr(&pg->doc, NODE(&pg->doc, r->text), "ismap")) {
         long n;
-        if (url_resolve(br->page_url, br->lay.links[r->link - 1], out, size)) return -1;
+        if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], out, size)) return -1;
         n = strcspn(out, "?#");
         snprintf(out + n, size - n, "?%d,%d", x < 0 ? 0 : x, y < 0 ? 0 : y);
         return 1;
@@ -4664,7 +4846,8 @@ static int map_target(Point p, const Run *r, char *out, int size)
 static void go_map(const char *target)
 {
     if (!may_follow(target)) set_status(FILE_MSG);
-    else go(target, true, br->page_url);
+    else if (pg->targets & TARGET_LINKS) frames_go(target, NULL, map_area, NULL, NULL);
+    else go(target, true, pg->page_url);
 }
 
 enum { CM_LOAD_IMAGE = 1, CM_VIEW_IMAGE, CM_SAVE_IMAGE, CM_NEW_WINDOW, CM_SAVE_LINK, CM_VIEW_SOURCE, CM_SAVE_SOURCE, CM_VIEW_LINK, CM_COPY_IMAGE, CM_COPY_LINK };
@@ -4711,14 +4894,14 @@ static void context_menu(Point p, const Run *r)
     short codes[8], n = 0;
     long choice;
     Point where = p;
-    const char *page = !strncmp(br->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? br->page_url + strlen(VIEW_SOURCE) : br->page_url;
-    short img = r && r->kind == RUN_IMAGE && br->image_of && br->image_of[r->text] ? br->image_of[r->text] - 1 : -1;
+    const char *page = !strncmp(pg->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? pg->page_url + strlen(VIEW_SOURCE) : pg->page_url;
+    short img = r && r->kind == RUN_IMAGE && pg->image_of && pg->image_of[r->text] ? pg->image_of[r->text] - 1 : -1;
     char target[320];
-    if (!m || !br->have_page) return;
+    if (!m || !pg->have_page) return;
     if (img >= 0) {
         AppendMenu(m, "\pLoad Image");
         codes[n++] = CM_LOAD_IMAGE;
-        if (br->images[img].state == IMAGE_SHOWN) DisableItem(m, n);
+        if (pg->images[img].state == IMAGE_SHOWN) DisableItem(m, n);
         AppendMenu(m, "\pView Image");
         codes[n++] = CM_VIEW_IMAGE;
         AppendMenu(m, "\pSave Image As\311");
@@ -4739,7 +4922,7 @@ static void context_menu(Point p, const Run *r)
     if (!n) {
         AppendMenu(m, "\pView Source");
         codes[n++] = CM_VIEW_SOURCE;
-        if (page != br->page_url) DisableItem(m, n);  /* already */
+        if (page != pg->page_url) DisableItem(m, n);  /* already */
         AppendMenu(m, "\pSave Page Source As\311");
         codes[n++] = CM_SAVE_SOURCE;
     }
@@ -4757,32 +4940,32 @@ static void context_menu(Point p, const Run *r)
     if (!LoWord(choice)) return;
     switch (codes[LoWord(choice) - 1]) {
     case CM_LOAD_IMAGE:
-        br->images[img].state = IMAGE_WAITING;  /* one that failed can be tried again */
+        pg->images[img].state = IMAGE_WAITING;  /* one that failed can be tried again */
         load_image(img);
         break;
     case CM_VIEW_IMAGE:
-        go(br->images[img].url, true, br->page_url);  /* on a page of its own */
+        go(pg->images[img].url, true, pg->page_url);  /* on a page of its own */
         break;
     case CM_SAVE_IMAGE:
-        save_url(br->images[img].url, br->page_url, false);
+        save_url(pg->images[img].url, pg->page_url, false);
         break;
     case CM_COPY_IMAGE:
-        put_scrap(br->images[img].url, strlen(br->images[img].url));
+        put_scrap(pg->images[img].url, strlen(pg->images[img].url));
         break;
     case CM_NEW_WINDOW: case CM_SAVE_LINK: case CM_VIEW_LINK: case CM_COPY_LINK:
-        if (url_resolve(br->page_url, br->lay.links[r->link - 1], target, sizeof target)) set_status("Mill can\325t open this kind of address.");
+        if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target)) set_status("Mill can\325t open this kind of address.");
         else if (codes[LoWord(choice) - 1] == CM_COPY_LINK) put_scrap(target, strlen(target));
         else if (!may_follow(target)) set_status(FILE_MSG);
-        else if (codes[LoWord(choice) - 1] == CM_SAVE_LINK) save_url(target, br->page_url, false);
+        else if (codes[LoWord(choice) - 1] == CM_SAVE_LINK) save_url(target, pg->page_url, false);
         else if (codes[LoWord(choice) - 1] == CM_VIEW_LINK) {
             /* what it sends, as text: View Source, for the link */
             char source[340];
             snprintf(source, sizeof source, "%s%s", VIEW_SOURCE, target);
-            go(source, true, br->page_url);
+            go(source, true, pg->page_url);
         }
         else {
             char from[300];
-            strcpy(from, br->page_url);     /* the new window becomes br */
+            strcpy(from, pg->page_url);     /* the new window becomes br */
             if (new_browser((WindowPtr)-1)) go(target, true, from);
         }
         break;
@@ -4802,7 +4985,7 @@ static void page_focus(void)
     RgnHandle save;
     hide_status();
     if (br->focus > -2) { blur(); TEDeactivate(br->url_te); br->focus = -2; }
-    save = clip_to(&br->view_r);
+    save = clip_to(&pg->view_r);
     sel_invert(br->sel_a, br->sel_b);
     unclip(save);
     br->sel_a = br->sel_b = 0;
@@ -4811,14 +4994,14 @@ static void page_focus(void)
 /* The Doc.text offset in the page's text nearest p, or -1 if there's none on its line */
 static long sel_at(Point p)
 {
-    long y = br->scroll_y + (p.v - br->view_r.top), i, k;
+    long y = pg->scroll_y + (p.v - pg->view_r.top), i, k;
     short x = p.h - PAGE_LEFT, n, w0 = 0, w1;
     const Run *best = NULL;
-    for (i = layout_line_at(&br->lay, y); i < br->lay.nlines && br->lay.lines[i].y <= y; i++) {
-        const MLine *ln = &br->lay.lines[i];
+    for (i = layout_line_at(&pg->lay, y); i < pg->lay.nlines && pg->lay.lines[i].y <= y; i++) {
+        const MLine *ln = &pg->lay.lines[i];
         if (y >= ln->y + ln->height) continue;
         for (k = ln->first; k < ln->first + ln->count; k++) {
-            const Run *r = &br->lay.runs[k];
+            const Run *r = &pg->lay.runs[k];
             if (r->kind == RUN_TEXT && r->x <= x && (!best || r->x > best->x)) best = r;
         }
     }
@@ -4831,7 +5014,7 @@ static long sel_at(Point p)
 /* Select text from p while the button is down; the page scrolls at the view's edges */
 static void drag_select(Point p)
 {
-    Rect v = br->view_r;
+    Rect v = pg->view_r;
     unsigned long t = 0;
     long at;
     RgnHandle save;
@@ -4841,8 +5024,8 @@ static void drag_select(Point p)
         GetMouse(&p);
         if (TickCount() - t > 2) {
             t = TickCount();
-            scroll_to(br->scroll_y + (p.v <= v.top ? -16 : p.v >= v.bottom - 1 ? 16 : 0));
-            scroll_x_to(br->scroll_x + (p.h <= v.left ? -16 : p.h >= v.right - 1 ? 16 : 0));
+            scroll_to(pg->scroll_y + (p.v <= v.top ? -16 : p.v >= v.bottom - 1 ? 16 : 0));
+            scroll_x_to(pg->scroll_x + (p.h <= v.left ? -16 : p.h >= v.right - 1 ? 16 : 0));
         }
         if (p.v < v.top) p.v = v.top;
         if (p.v >= v.bottom) p.v = v.bottom - 1;
@@ -4861,15 +5044,15 @@ static void copy_sel(void)
 {
     long a = br->sel_a < br->sel_b ? br->sel_a : br->sel_b, b = br->sel_a + br->sel_b - a, k, n = 0, s, e;
     short px = 0;
-    char *buf = malloc(b - a + br->lay.nruns);
+    char *buf = malloc(b - a + pg->lay.nruns);
     if (!buf) return;
-    for (k = 0; k < br->lay.nruns; k++) {
-        const Run *r = &br->lay.runs[k];
+    for (k = 0; k < pg->lay.nruns; k++) {
+        const Run *r = &pg->lay.runs[k];
         s = a > r->text ? a : r->text;
         e = b < r->text + r->len ? b : r->text + r->len;
         if (r->kind != RUN_TEXT || s >= e) continue;
         if (n && r->x != px) buf[n++] = r->x < px ? '\r' : ' ';
-        memcpy(buf + n, br->doc.text + s, e - s);
+        memcpy(buf + n, pg->doc.text + s, e - s);
         n += e - s;
         px = r->x + r->width;
     }
@@ -4933,22 +5116,22 @@ static void page_click(Point p, EventRecord *ev)
 static pascal void scroll_action(ControlHandle c, short part)
 {
     /* a click in the gray: 2/3 of the view, so some of what was seen stays in sight */
-    long page = (br->view_r.bottom - br->view_r.top) * 2 / 3, line = 16;
-    if (c == br->hscroll) {
-        page = (br->view_r.right - br->view_r.left) * 2 / 3;
+    long page = (pg->view_r.bottom - pg->view_r.top) * 2 / 3, line = 16;
+    if (c == pg->hscroll) {
+        page = (pg->view_r.right - pg->view_r.left) * 2 / 3;
         switch (part) {
-        case inUpButton: scroll_x_to(br->scroll_x - line); break;
-        case inDownButton: scroll_x_to(br->scroll_x + line); break;
-        case inPageUp: scroll_x_to(br->scroll_x - page); break;
-        case inPageDown: scroll_x_to(br->scroll_x + page); break;
+        case inUpButton: scroll_x_to(pg->scroll_x - line); break;
+        case inDownButton: scroll_x_to(pg->scroll_x + line); break;
+        case inPageUp: scroll_x_to(pg->scroll_x - page); break;
+        case inPageDown: scroll_x_to(pg->scroll_x + page); break;
         }
         return;
     }
     switch (part) {
-    case inUpButton: scroll_to(br->scroll_y - line); break;
-    case inDownButton: scroll_to(br->scroll_y + line); break;
-    case inPageUp: scroll_to(br->scroll_y - page); break;
-    case inPageDown: scroll_to(br->scroll_y + page); break;
+    case inUpButton: scroll_to(pg->scroll_y - line); break;
+    case inDownButton: scroll_to(pg->scroll_y + line); break;
+    case inPageUp: scroll_to(pg->scroll_y - page); break;
+    case inPageDown: scroll_to(pg->scroll_y + page); break;
     }
 }
 
@@ -4976,7 +5159,7 @@ static void choose_option(Field *f, const Rect *box)
     if (!m) return;
     for (i = 0; i < f->noptions; i++) {
         Str255 item;
-        forms_option_label(&br->doc, f->options[i], label, sizeof label);
+        forms_option_label(&pg->doc, f->options[i], label, sizeof label);
         item[0] = (unsigned char)strlen(label);
         memcpy(item + 1, label, item[0]);
         AppendMenu(m, "\p ");
@@ -4998,51 +5181,6 @@ static void choose_option(Field *f, const Rect *box)
     draw_view();
 }
 
-/* A click in text area i's scroll bar at p: a line at a time on the arrows, a view at a
-   time on the track, for as long as the button is held. The area takes the typing. */
-static void area_scroll(long i, Point p)
-{
-    Field *f = &br->forms.fields[i];
-    Rect box, inner, bar;
-    long view, most, by, wait;
-    if (br->focus != i) {
-        focus_field(i, NULL, false);
-        TEAutoView(false, br->field_te);
-        TESetSelect(0, 0, br->field_te);
-        TEAutoView(true, br->field_te);
-    }
-    if (!control_box(f->node, &box)) return;
-    inner = text_part(f, box);
-    bar = area_bar(&box);
-    view = inner.bottom - inner.top;
-    most = area_height(f, &inner) - view;
-    if (most <= 0) return;
-    if (p.v < bar.top + AREA_BAR) by = -(*br->field_te)->lineHeight;
-    else if (p.v >= bar.bottom - AREA_BAR) by = (*br->field_te)->lineHeight;
-    else {
-        long top = (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top;
-        short thumb = bar.top + AREA_BAR + (short)((bar.bottom - bar.top - 3 * AREA_BAR) * top / most);
-        by = (view / (*br->field_te)->lineHeight - 1) * (*br->field_te)->lineHeight;
-        if (by < (*br->field_te)->lineHeight) by = (*br->field_te)->lineHeight;
-        if (p.v < thumb) by = -by;
-    }
-    for (wait = 15; ; wait = 4) {   /* a pause before it repeats, as the Mac's scroll bars */
-        long top = (*br->field_te)->viewRect.top - (*br->field_te)->destRect.top, to = top + by;
-        unsigned long until = TickCount() + wait;
-        RgnHandle save;
-        if (to < 0) to = 0;
-        if (to > most) to = most;
-        if (to != top) {
-            save = clip_to(&br->focus_clip);
-            TEScroll(0, (short)(top - to), br->field_te);
-            unclip(save);
-            area_bar_update(f);
-        }
-        while (TickCount() < until && StillDown()) {}
-        if (!StillDown()) break;
-    }
-}
-
 /* A click on a form control: true if it was one */
 static Boolean click_control(Point p, EventRecord *ev)
 {
@@ -5050,30 +5188,26 @@ static Boolean click_control(Point p, EventRecord *ev)
     long i;
     Field *f;
     Rect box;
-    if (!r || r->kind != RUN_CONTROL || (i = forms_find(&br->forms, r->text)) < 0 || !control_box(r->text, &box)) return false;
-    f = &br->forms.fields[i];
+    if (!r || r->kind != RUN_CONTROL || (i = forms_find(&pg->forms, r->text)) < 0 || !control_box(r->text, &box)) return false;
+    f = &pg->forms.fields[i];
     if (f->disabled) return true;
-    if (f->type == FIELD_TEXTAREA) {
-        Rect bar = area_bar(&box);
-        if (PtInRect(p, &bar)) { area_scroll(i, p); return true; }
-    }
     switch (f->type) {
     case FIELD_CHECKBOX: case FIELD_RADIO:
-        if (press(&box)) { forms_click(&br->forms, &br->doc, i); draw_view(); }
+        if (press(&box)) { forms_click(&pg->forms, &pg->doc, i); draw_view(); }
         break;
     case FIELD_SUBMIT: case FIELD_IMAGE:
         if (press(&box)) submit(f->form, i, p.h - box.left, p.v - box.top);
         break;
     case FIELD_RESET:
         if (press(&box)) {
-            if (br->focus >= 0 && br->forms.fields[br->focus].form == f->form) { TEDeactivate(br->field_te); br->focus = -1; TEActivate(br->url_te); }
-            forms_reset(&br->forms, &br->doc, f->form);
+            if (br->focus >= 0 && br->cur->forms.fields[br->focus].form == f->form) { TEDeactivate(br->field_te); br->focus = -1; TEActivate(br->url_te); }
+            forms_reset(&pg->forms, &pg->doc, f->form);
             draw_view();
         }
         break;
     case FIELD_SELECT:
         if (list_rows(f) && f->noptions <= list_rows(f)) {
-            short row = (p.v - box.top - CD(2)) / LINE_H;
+            short row = (p.v - box.top - CD(2)) / ctl_line(NULL);
             if (row >= 0 && row < f->noptions) {
                 if (f->multiple) f->selected[row] = !f->selected[row];
                 else { memset(f->selected, 0, f->noptions); f->selected[row] = 1; }
@@ -5229,28 +5363,32 @@ static void draw_fit(const char *t, short left, short right, short base)
    pointed at the printer's port for a moment */
 static void print_one(Layout *play, const long *starts, short n, short npages, const Rect *paper, short edge)
 {
-    Layout lay = br->lay;
+    Layout lay = pg->lay;
     const Paint *was = painter;
-    Rect view = br->view_r;
-    long sy = br->scroll_y, sx = br->scroll_x;
+    Rect view = pg->view_r, shown = pg->shown_r;
+    long sy = pg->scroll_y, sx = pg->scroll_x;
     Boolean up = br->status_up;
     long focus = br->focus;
-    br->lay = *play;
+    pg->lay = *play;
     br->focus = -1;     /* a field being typed in prints as text, not through TextEdit */
-    SetRect(&br->view_r, paper->left, paper->top + edge, paper->right, paper->top + edge + (short)(starts[n] - starts[n - 1]));
-    br->scroll_y = starts[n - 1];
-    br->scroll_x = 0;
+    SetRect(&pg->view_r, paper->left, paper->top + edge, paper->right, paper->top + edge + (short)(starts[n] - starts[n - 1]));
+    pg->shown_r = pg->view_r;
+    printing = true;    /* the window's controls stay in the window */
+    pg->scroll_y = starts[n - 1];
+    pg->scroll_x = 0;
     br->status_up = false;
     plain_cells = !print_backgrounds();
     /* without backgrounds, black and white, as at 1 bit; with them, in color on a color printer */
     painter = plain_cells ? &mono_paint : painter->print(qd.thePort);
     draw_page(-1);
+    printing = false;
     painter = was;
     plain_cells = false;
-    br->lay = lay;
-    br->view_r = view;
-    br->scroll_y = sy;
-    br->scroll_x = sx;
+    pg->lay = lay;
+    pg->view_r = view;
+    pg->shown_r = shown;
+    pg->scroll_y = sy;
+    pg->scroll_x = sx;
     br->status_up = up;
     br->focus = focus;
     if (edge) {
@@ -5261,14 +5399,14 @@ static void print_one(Layout *play, const long *starts, short n, short npages, c
         TextFont(kFontIDGeneva);
         TextSize(9);
         TextFace(0);
-        draw_fit(br->doc.title[0] ? br->doc.title : br->page_url, paper->left, paper->right, paper->top + 9);
+        draw_fit(pg->doc.title[0] ? pg->doc.title : pg->page_url, paper->left, paper->right, paper->top + 9);
         ReadDateTime(&now);
         IUDateString(now, abbrevDate, date);
         snprintf(line, sizeof line, "%.*s   Page %d of %d", date[0], (char *)date + 1, n, npages);
         w = TextWidth(line, 0, strlen(line));
         MoveTo(paper->right - w, paper->bottom - 3);
         DrawText(line, 0, strlen(line));
-        draw_fit(br->page_url, paper->left, paper->right - w - 12, paper->bottom - 3);
+        draw_fit(pg->page_url, paper->left, paper->right - w - 12, paper->bottom - 3);
     }
 }
 
@@ -5282,7 +5420,7 @@ static void print_page(void)
     short npages = 0, first, last, n, edge;
     Rect paper, r;
     int err;
-    if (!br->have_page || br->loading) return;
+    if (!pg->have_page || br->loading) return;
     keep_typing();
     PrOpen();
     if (!print_ready()) { print_trouble(PrError()); PrClose(); return; }
@@ -5299,7 +5437,7 @@ static void print_page(void)
 
     r = qd.screenBits.bounds;
     SetRect(&r, (r.right - 300) / 2, 20 + (r.bottom - 20 - 96) / 3, (r.right - 300) / 2 + 300, 20 + (r.bottom - 20 - 96) / 3 + 96);
-    snprintf(print_what, sizeof print_what, "Printing \322%.60s\323", br->doc.title[0] ? br->doc.title : br->page_url);
+    snprintf(print_what, sizeof print_what, "Printing \322%.60s\323", pg->doc.title[0] ? pg->doc.title : pg->page_url);
     print_step[0] = 0;
     print_pct = 0;
     print_win = NewWindow(NULL, &r, "\p", true, dBoxProc, (WindowPtr)-1, false, 0);
@@ -5311,8 +5449,8 @@ static void print_page(void)
     SetPort(br->win);
     qd_m.progress = print_laying_out;
     qd_m.zoom = 0;          /* a sheet is at normal size */
-    err = layout_doc_room(&play, &br->doc, &qd_m, paper.right - paper.left, &br->lay.used);
-    qd_m.zoom = zoom_step ? LADDER[zoom_step] : 0;
+    err = layout_doc_room(&play, &pg->doc, &qd_m, paper.right - paper.left, &pg->lay.used);
+    qd_m.zoom = ZOOM[zoom_step];
     qd_m.progress = NULL;
     if (!err && !(starts = paginate(&play, paper.bottom - paper.top - 2 * edge, &npages))) err = -1;
     if (err) {
@@ -5366,8 +5504,8 @@ static Boolean may_quit(void)
     Browser *x;
     for (x = browsers; x; x = x->next) {
         use(x);
-        keep_typing();
-        if (x->have_page && x->forms.n && forms_changed(&x->forms, &x->doc)) {
+        pg = &x->top;
+        if (forms_unsent()) {
             if (x != full) leave_full();    /* another window comes in front to ask */
             SelectWindow(x->win);
             redraw();
@@ -5504,8 +5642,8 @@ static void bookmark_dialog(short slot)
     Str255 s;
     char url[300], title[100], msg[80];
     Cred *login = NULL;
-    if (!br->page_url[0]) return;
-    if (br->page_login[0]) login = auth_find(&keyring, br->page_login);
+    if (!br->top.page_url[0]) return;
+    if (br->top.page_login[0]) login = auth_find(&keyring, br->top.page_login);
     blur();
     if (slot < 0) {
         for (slot = 0; slot < BOOKMARKS && bookmark(slot, url, sizeof url, title, sizeof title); slot++) {}
@@ -5518,10 +5656,10 @@ static void bookmark_dialog(short slot)
     SetDialogItem(d, BD_SLOT, type, (Handle)(UserItemUPP)draw_slot, &r);
     GetDialogItem(d, BD_RING, &type, &h, &r);
     SetDialogItem(d, BD_RING, type, (Handle)(UserItemUPP)draw_ring, &r);
-    pstr_of(br->doc.title[0] ? br->doc.title : br->page_url, s);
+    pstr_of(br->top.doc.title[0] ? br->top.doc.title : br->top.page_url, s);
     GetDialogItem(d, BD_TITLE, &type, &h, &r);
     SetDialogItemText(h, s);
-    pstr_of(br->page_url, s);
+    pstr_of(br->top.page_url, s);
     GetDialogItem(d, BD_URL, &type, &h, &r);
     SetDialogItemText(h, s);
     GetDialogItem(d, BD_LOGIN, &type, &h, &r);
@@ -5617,16 +5755,16 @@ static unsigned char fold(unsigned char c)
    across only if they don't show from the left, down to a third of the way if they're not in view */
 static void find_show(const MLine *ln, const Run *r, long at, long n)
 {
-    long y = br->scroll_y, x = br->scroll_x, h = br->view_r.bottom - br->view_r.top,
-         w = br->view_r.right - br->view_r.left, px = r->x + run_width(r, at - r->text);
+    long y = pg->scroll_y, x = pg->scroll_x, h = pg->view_r.bottom - pg->view_r.top,
+         w = pg->view_r.right - pg->view_r.left, px = r->x + run_width(r, at - r->text);
     RgnHandle save;
     page_focus();
     br->sel_a = at;
     br->sel_b = at + n;
     scroll_x_to(px < w - 32 ? 0 : px < x || px >= x + w - 16 ? px - 16 : x);
     if (ln->y < y || ln->y + ln->height > y + h) scroll_to(ln->y - h / 3);
-    if (y == br->scroll_y && x == br->scroll_x) {   /* no redraw: just show the selection */
-        save = clip_to(&br->view_r);
+    if (y == pg->scroll_y && x == pg->scroll_x) {   /* no redraw: just show the selection */
+        save = clip_to(&pg->view_r);
         sel_invert(at, at + n);
         unclip(save);
     }
@@ -5636,17 +5774,17 @@ static void find_show(const MLine *ln, const Run *r, long at, long n)
    the top), going round once. A beep if there's none. */
 static void find_next(void)
 {
-    long n = find_what[0], from = 0, at, i, k, end = br->doc.text_len - n;
+    long n = find_what[0], from = 0, at, i, k, end = pg->doc.text_len - n;
     short pass;
     if (br->focus < -1) from = br->sel_a > br->sel_b ? br->sel_a : br->sel_b;
-    for (pass = 0; pass < 2 && n && br->have_page; pass++, from = 0)
+    for (pass = 0; pass < 2 && n && pg->have_page; pass++, from = 0)
         for (at = from; at <= end; at++) {
-            for (i = 0; i < n && fold(br->doc.text[at + i]) == fold(find_what[i + 1]); i++) {}
+            for (i = 0; i < n && fold(pg->doc.text[at + i]) == fold(find_what[i + 1]); i++) {}
             if (i < n) continue;
-            for (i = 0; i < br->lay.nlines; i++) {   /* only text that shows */
-                const MLine *ln = &br->lay.lines[i];
+            for (i = 0; i < pg->lay.nlines; i++) {   /* only text that shows */
+                const MLine *ln = &pg->lay.lines[i];
                 for (k = ln->first; k < ln->first + ln->count; k++) {
-                    const Run *r = &br->lay.runs[k];
+                    const Run *r = &pg->lay.runs[k];
                     if (r->kind == RUN_TEXT && at >= r->text && at < r->text + r->len) { find_show(ln, r, at, n); return; }
                 }
             }
@@ -5673,7 +5811,7 @@ static void refresh_menus(void)
         }
         SetMenuItemText(m, BM_FIRST + n, s);
     }
-    if (br && br->page_url[0]) EnableItem(m, BM_ADD);
+    if (br && br->top.page_url[0]) EnableItem(m, BM_ADD);
     else DisableItem(m, BM_ADD);
     {
         WindowPtr w = FrontWindow();
@@ -5681,20 +5819,21 @@ static void refresh_menus(void)
         MenuHandle file = GetMenuHandle(MENU_FILE), edit = GetMenuHandle(MENU_EDIT), nav = GetMenuHandle(MENU_GO);
         short i;
         if (br || da) EnableItem(file, FILE_CLOSE); else DisableItem(file, FILE_CLOSE);
-        if (br && br->have_page) EnableItem(file, FILE_PRINT); else DisableItem(file, FILE_PRINT);
+        if (br && pg->have_page) EnableItem(file, FILE_PRINT); else DisableItem(file, FILE_PRINT);
         /* Cut and Paste: not when the page has the keyboard */
         for (i = EDIT_CUT; i <= EDIT_PASTE; i++)
             if (da || (br && (i == EDIT_COPY || !(br->focus < -1 || (br == full && br->focus < 0))))) EnableItem(edit, i); else DisableItem(edit, i);
         /* Select All: the address or the field being typed in (a password's text has no selection) */
-        if (br && !da && !(br->focus >= 0 && br->forms.fields[br->focus].type == FIELD_PASSWORD)) EnableItem(edit, EDIT_SELECT_ALL); else DisableItem(edit, EDIT_SELECT_ALL);
+        if (br && !da && !(br->focus >= 0 && br->cur->forms.fields[br->focus].type == FIELD_PASSWORD)) EnableItem(edit, EDIT_SELECT_ALL); else DisableItem(edit, EDIT_SELECT_ALL);
         MenuHandle view = GetMenuHandle(MENU_VIEW);
         for (i = GO_BACK; i <= GO_RELOAD; i++) if (br) EnableItem(nav, i); else DisableItem(nav, i);
         if (br && br->loading) EnableItem(nav, GO_STOP); else DisableItem(nav, GO_STOP);
         if (br && zoom_step < 6) EnableItem(view, VIEW_LARGER); else DisableItem(view, VIEW_LARGER);
-        if (br && zoom_step > 0) EnableItem(view, VIEW_SMALLER); else DisableItem(view, VIEW_SMALLER);
-        if (br && !da && br->have_page) EnableItem(edit, EDIT_FIND); else DisableItem(edit, EDIT_FIND);
-        if (br && !da && br->have_page && find_what[0]) EnableItem(edit, EDIT_FIND_AGAIN); else DisableItem(edit, EDIT_FIND_AGAIN);
-        if (br && br->have_page) EnableItem(view, VIEW_PAGE_SOURCE); else DisableItem(view, VIEW_PAGE_SOURCE);
+        if (br && zoom_step > -5) EnableItem(view, VIEW_SMALLER); else DisableItem(view, VIEW_SMALLER);
+        if (br && zoom_step) EnableItem(view, VIEW_NORMAL); else DisableItem(view, VIEW_NORMAL);
+        if (br && !da && pg->have_page) EnableItem(edit, EDIT_FIND); else DisableItem(edit, EDIT_FIND);
+        if (br && !da && pg->have_page && find_what[0]) EnableItem(edit, EDIT_FIND_AGAIN); else DisableItem(edit, EDIT_FIND_AGAIN);
+        if (br && pg->have_page) EnableItem(view, VIEW_PAGE_SOURCE); else DisableItem(view, VIEW_PAGE_SOURCE);
         if (br) EnableItem(view, VIEW_FULL_SCREEN); else DisableItem(view, VIEW_FULL_SCREEN);
     }
 }
@@ -5720,7 +5859,7 @@ static short option_digit(const EventRecord *ev)
 
 static TEHandle typing_te(void)
 {
-    return br->focus >= 0 && br->forms.fields[br->focus].type != FIELD_PASSWORD ? br->field_te : br->url_te;
+    return br->focus >= 0 && br->cur->forms.fields[br->focus].type != FIELD_PASSWORD ? br->field_te : br->url_te;
 }
 
 static void zoom_by(int dir);
@@ -5746,7 +5885,7 @@ static void do_menu(long choice)
         if (item == FILE_OPEN) open_file();
         if (item == FILE_CLOSE) {
             if (w && ((WindowPeek)w)->windowKind < 0) CloseDeskAcc(((WindowPeek)w)->windowKind);
-            else if (br && may_leave("Close this window?")) close_browser(br);
+            else if (br && may_close()) close_browser(br);
         }
         if (item == FILE_PAGE_SETUP) page_setup();
         if (item == FILE_PRINT && br) print_page();
@@ -5764,7 +5903,7 @@ static void do_menu(long choice)
         }
         else if (br && (br->focus < -1 || (br == full && br->focus < 0))) {   /* the page */
             if (item == EDIT_COPY && br->sel_a != br->sel_b) copy_sel();
-            if (item == EDIT_SELECT_ALL && br->have_page) { page_focus(); br->sel_b = br->doc.text_len; draw_view(); }
+            if (item == EDIT_SELECT_ALL && pg->have_page) { page_focus(); br->sel_b = pg->doc.text_len; draw_view(); }
         }
         else if (br && !(br == full && typing_te() == br->url_te)) {   /* not the hidden address */
             /* through the Clipboard, so text goes to and comes from other applications
@@ -5773,7 +5912,7 @@ static void do_menu(long choice)
             if (item == EDIT_COPY) TECopy(typing_te());
             if (item == EDIT_CUT || item == EDIT_COPY) te_scrap(true);
             if (item == EDIT_PASTE) { te_scrap(false); TEPaste(typing_te()); }
-            if (item == EDIT_SELECT_ALL && !(br->focus >= 0 && br->forms.fields[br->focus].type == FIELD_PASSWORD)) {
+            if (item == EDIT_SELECT_ALL && !(br->focus >= 0 && br->cur->forms.fields[br->focus].type == FIELD_PASSWORD)) {
                 if (br->focus >= 0) {
                     RgnHandle save = clip_to(&br->focus_clip);
                     TESetSelect(0, 32767, br->field_te);
@@ -5788,9 +5927,10 @@ static void do_menu(long choice)
     } else if (menu == MENU_VIEW) {
         if (item == VIEW_LARGER) zoom_by(1);
         else if (item == VIEW_SMALLER) zoom_by(-1);
-        else if (item == VIEW_PAGE_SOURCE && br && br->have_page) {
+        else if (item == VIEW_NORMAL) zoom_by(-zoom_step);
+        else if (item == VIEW_PAGE_SOURCE && br && pg->have_page) {
             char target[340];
-            const char *page = !strncmp(br->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? br->page_url + strlen(VIEW_SOURCE) : br->page_url;
+            const char *page = !strncmp(pg->page_url, VIEW_SOURCE, strlen(VIEW_SOURCE)) ? pg->page_url + strlen(VIEW_SOURCE) : pg->page_url;
             snprintf(target, sizeof target, "%s%s", VIEW_SOURCE, page);
             go(target, true, NULL);
         } else if (item == VIEW_FULL_SCREEN && br) {
@@ -5809,51 +5949,91 @@ static void do_menu(long choice)
     HiliteMenu(0);
 }
 
-/* Page zoom: Command-plus (or equals) and Command-minus move along HTML 3.2's size ladder, so
-   every size and distance is the ladder's step over 9: 1, 10/9, 12/9, 14/9, 2, 24/9, 4. One zoom
-   for every window, for the session. Each window's page is laid out again, and kept at about the
-   same place. */
+/* Page zoom: Command-plus (or equals) and Command-minus move along ZOOM, so every size and
+   distance is the step's zoom over 9: 1/3, 5/9, 6/9, 7/9, 8/9, 1, 10/9, 12/9, 14/9, 2, 24/9, 4.
+   Text doesn't go below 9 points. Normal Size moves back to 1. One zoom for every window, for the
+   session. Each window's page is laid out again, and kept at about the same place. */
+static Boolean zoom_failed;
+
+/* The page laid out again at the new zoom, at about the same place */
+static void zoom_page(void)
+{
+    long before = pg->scroll_y, height = pg->lay.height > 0 ? pg->lay.height : 1;
+    if (!pg->have_page || pg->frame->holder) return;    /* an IFRAME's page is laid out with its own */
+    if (relayout() == -1) zoom_failed = true;
+    pg->scroll_y = pg->lay.height * before / height;      /* the same part of the page */
+    if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
+    update_scroll();
+}
+
 static void zoom_by(int dir)
 {
-    static const short steps[7] = { 9, 10, 12, 14, 18, 24, 36 };
     short now = zoom_step + dir;
     Browser *b, *was = br;
     Boolean failed = false;
-    if (now < 0 || now > 6 || now == zoom_step) return;
+    if (now < -5 || now > 6 || now == zoom_step) return;
     zoom_step = now;
-    qd_m.zoom = steps[now];
+    qd_m.zoom = ZOOM[now];
     for (b = browsers; b; b = b->next) {
-        long before, height;
-        if (!b->have_page) continue;
-        br = b;
-        before = br->scroll_y;
-        height = br->lay.height > 0 ? br->lay.height : 1;
+        use(b);
         watch_cursor();
-        if (relayout() == -1) failed = true;
-        br->scroll_y = br->lay.height * before / height;      /* the same part of the page */
-        if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
-        update_scroll();
+        zoom_failed = false;
+        each_page_of(zoom_page);
+        if (zoom_failed) failed = true;
         InvalRect(&br->win->portRect);
     }
-    br = was;
-    if (br) SetPort(br->win);
+    use(was);
     InitCursor();
     if (failed) out_of_memory_alert("it shows only part of this page.");
 }
 
 /* After the click that stopped a page's images: room for those that came, in any window
    whose page that click didn't replace. The main loop calls this when no click is queued. */
+static Boolean room_failed;
+
+static void room_if_due(void)
+{
+    if (pg->relayout_due && !room_for_images()) room_failed = true;
+}
+
 static void relayouts_due(void)
 {
     Browser *x, *was = br;
-    Boolean failed = false;
+    room_failed = false;
     for (x = browsers; x; x = x->next) {
-        if (!x->relayout_due) continue;
         use(x);
-        if (!room_for_images()) failed = true;
+        each_page_of(room_if_due);
     }
     use(was);
-    if (failed) out_of_memory_alert("it shows only part of this page.");
+    if (room_failed) out_of_memory_alert("it shows only part of this page.");
+}
+
+static Boolean resize_failed;
+
+static void relayout_one(void)
+{
+    if (pg->frame->holder) return;  /* an IFRAME's page is laid out with its own */
+    if (relayout() == -1) resize_failed = true;
+    if (pg->scroll_y > max_scroll()) pg->scroll_y = max_scroll();
+    update_scroll();
+}
+
+/* The page laid out again in its frame, where it was, as far as it can be */
+void relayout_page(Page *p)
+{
+    Page *was = pg;
+    pg = p;
+    relayout_one();
+    pg = was;
+}
+
+/* The window's own page in the whole view again, its frames gone (frames_free) */
+void top_place(void)
+{
+    geometry();
+    place_vbar();
+    place_hbar();
+    if (!NO_BARS) ShowControl(br->top.vscroll);
 }
 
 static void resized(void)
@@ -5863,14 +6043,14 @@ static void resized(void)
     t = (*br->url_te)->viewRect;
     t.right = br->mill_r.left - 4;
     (*br->url_te)->viewRect = t;
-    place_vbar();
-    place_hbar();
-    if (relayout() == -1) {
+    if (br->root.kids) frames_place(&br->root, &br->root.r);
+    else { place_vbar(); place_hbar(); }
+    resize_failed = false;
+    each_page_of(relayout_one);
+    if (resize_failed) {
         InvalRect(&br->win->portRect);
         out_of_memory_alert("it shows only part of this page.");
     }
-    if (br->scroll_y > max_scroll()) br->scroll_y = max_scroll();
-    update_scroll();
     InvalRect(&br->win->portRect);
 }
 
@@ -5929,9 +6109,9 @@ static void full_screen(Boolean on)
         /* the address, out of sight: its caret and anything typed draw off the screen */
         OffsetRect(&(*te)->viewRect, 0, -1000);
         OffsetRect(&(*te)->destRect, 0, -1000);
-        HideControl(br->hscroll);
-        br->hbar = false;
-        if (!full_bars) HideControl(br->vscroll);
+        HideControl(br->top.hscroll);
+        br->top.hbar = false;
+        if (!full_bars) HideControl(br->top.vscroll);
         hide_bar();
         r = qd.screenBits.bounds;
         MoveWindow(w, r.left, r.top, false);
@@ -5941,13 +6121,13 @@ static void full_screen(Boolean on)
         full = NULL;
         OffsetRect(&(*te)->viewRect, 0, 1000);
         OffsetRect(&(*te)->destRect, 0, 1000);
-        HideControl(br->hscroll);
-        br->hbar = false;
+        HideControl(br->top.hscroll);
+        br->top.hbar = false;
         show_bar();
         MoveWindow(w, full_was.left, full_was.top, false);
         SizeWindow(w, full_was.right - full_was.left, full_was.bottom - full_was.top, true);
         resized();
-        ShowControl(br->vscroll);
+        if (!br->root.kids) ShowControl(br->top.vscroll);
     }
 }
 
@@ -5989,7 +6169,10 @@ static Browser *new_browser(WindowPtr behind)
     x->win = painter->window(&r, behind);
     x->hist_pos = -1;
     x->focus = -1;
-    x->scroll_scale = 1;
+    x->top.scroll_scale = 1;
+    x->top.frame = &x->root;
+    x->top.scrolling = SCROLL_WINDOW;
+    x->root.page = x->cur = &x->top;
     x->next = browsers;
     browsers = x;
     use(x);
@@ -6004,10 +6187,16 @@ static Browser *new_browser(WindowPtr behind)
     x->field_te = TENew(&t, &t);                   /* moved over a field when one is typed in */
     TEActivate(x->url_te);
     SetRect(&t, 0, 0, 10, 10);
-    x->vscroll = NewControl(x->win, &t, "\p", true, 0, 0, 0, scrollBarProc, 0);
-    x->hscroll = NewControl(x->win, &t, "\p", false, 0, 0, 0, scrollBarProc, 0);
+    x->top.vscroll = NewControl(x->win, &t, "\p", true, 0, 0, 0, scrollBarProc, 0);
+    x->top.hscroll = NewControl(x->win, &t, "\p", false, 0, 0, 0, scrollBarProc, 0);
     resized();
     return x;
+}
+
+/* A new window, for a link whose TARGET names no frame there is */
+Browser *new_window(void)
+{
+    return new_browser((WindowPtr)-1);
 }
 
 /* Close a window and let go of its page; Mill keeps running with none */
@@ -6018,10 +6207,13 @@ static void close_browser(Browser *x)
     use(x);
     if (x == full) { full = NULL; show_bar(); }    /* the window goes: just the menu bar back */
     net_keep_close(x, NULL);
-    if (x->have_page) { layout_free(&x->lay); images_free(); forms_free(&x->forms); html_free(&x->doc); }
-    free(x->form_base);
-    plugin_drop(x->held);
+    if (x->root.kids || x->top.niframes) frames_free(&x->root);
+    pg = &x->top;
+    page_drop();
+    plugin_drop(x->top.held);
     for (i = 0; i < x->hist_len; i++) free(x->history[i]);
+    free(x->hist_where);
+    free(x->root.name);     /* the name a TARGET gave it */
     TEDispose(x->url_te);
     TEDispose(x->field_te);
     DisposeWindow(x->win);  /* and its scroll bars */
@@ -6043,7 +6235,7 @@ static void do_mouse(EventRecord *ev)
     use(browser_of(w));
     if (br == full && part == inGrow) part = inContent;    /* no grow box: that corner is page */
     switch (part) {
-    case inGoAway: if (TrackGoAway(w, ev->where) && may_leave("Close this window?")) close_browser(br); break;
+    case inGoAway: if (TrackGoAway(w, ev->where) && may_close()) close_browser(br); break;
     case inGrow: {
         Rect limits;
         long size;
@@ -6056,10 +6248,15 @@ static void do_mouse(EventRecord *ev)
         break;
     case inContent: {
         Point p = ev->where;
-        ControlHandle c;
+        ControlHandle c = NULL;
         short cpart;
+        Page *at;
         GlobalToLocal(&p);
-        if ((cpart = FindControl(p, w, &c))) track_scroll(c, cpart, p);
+        /* a click anywhere in a frame chooses it */
+        if ((at = page_at(p, &c, &cpart))) choose_page(at);
+        if (c) track_scroll(c, cpart, p);
+        else if (at && pg->area_bars && areas_click(p)) {}
+        else if (!at && br->root.kids && frames_border_click(&br->root, p)) {}
         else if (PtInRect(p, &br->back_r)) { if (br->hist_pos > 0 && press(&br->back_r)) go_history(-1); }
         else if (PtInRect(p, &br->fwd_r)) { if (br->hist_pos < br->hist_len - 1 && press(&br->fwd_r)) go_history(1); }
         else if (PtInRect(p, &br->reload_r)) { if (br->hist_pos >= 0 && press(&br->reload_r)) reload(); }
@@ -6075,9 +6272,9 @@ static void do_key(EventRecord *ev)
 {
     char c = ev->message & charCodeMask;
     Boolean in_area;
-    if (br && br->refresh_at && (c == 27 || (c == '.' && (ev->modifiers & cmdKey)))) {
+    if (br && pg->refresh_at && (c == 27 || (c == '.' && (ev->modifiers & cmdKey)))) {
         /* Stop, with nothing loading: a refresh asked for is off */
-        br->refresh_at = 0;
+        pg->refresh_at = 0;
         set_status("Stopped.");
         return;
     }
@@ -6095,14 +6292,14 @@ static void do_key(EventRecord *ev)
     if (!br) return;
     /* Escape leaves full screen; one pressed while loading stopped it (stop_asked) */
     if (c == 0x1B && br == full) { if (ev->when > loaded_tick) full_screen(false); return; }
-    in_area = br->focus >= 0 && br->forms.fields[br->focus].type == FIELD_TEXTAREA;
+    in_area = br->focus >= 0 && br->cur->forms.fields[br->focus].type == FIELD_TEXTAREA;
     /* control characters TextEdit would draw as boxes: Escape, Clear, forward delete... */
     if (((unsigned char)c < ' ' && !strchr("\b\t\r\003\001\004\013\014\034\035\036\037", c)) || c == 0x7F) return;
-    if (c == '\t' && br->forms.n) { next_field((ev->modifiers & shiftKey) ? -1 : 1); return; }
+    if (c == '\t' && pg->forms.n) { next_field((ev->modifiers & shiftKey) ? -1 : 1); return; }
     if (scroll_key(c, ev->modifiers)) return;
     if (br == full && br->focus < 0) return;    /* the address isn't there to type in */
     if (br->focus >= 0) {
-        if ((c == '\r' && !in_area) || c == 3) { submit(br->forms.fields[br->focus].form, -1, 0, 0); return; }
+        if ((c == '\r' && !in_area) || c == 3) { submit(br->cur->forms.fields[br->focus].form, -1, 0, 0); return; }
         type_in_field(c, ev);
         return;
     }
@@ -6113,19 +6310,33 @@ static void do_key(EventRecord *ev)
 }
 
 /* Show a link's address in the status line while the mouse is over it, as browsers did */
+static void hover_at(Point p);
+
 static void hover(void)
+{
+    Point p;
+    Page *was = pg;
+    ControlHandle c;
+    short part;
+    if (br->loading) return;
+    SetPort(br->win);
+    GetMouse(&p);
+    if ((pg = page_at(p, &c, &part)) == NULL) pg = br->cur;   /* (no link there) */
+    hover_at(p);
+    pg = was;
+}
+
+/* hover, in the page the mouse is in */
+static void hover_at(Point p)
 {
     static const Run *last = NULL;
     static char last_map[300];   /* on an image map: the address last shown */
     static Browser *last_br;     /* the window they were in */
-    Point p;
+    static Page *last_pg;        /* and the frame */
     const Run *r;
     char target[300];
     int m;
-    if (br->loading) return;
-    if (br != last_br) { last = NULL; last_map[0] = 0; last_br = br; }
-    SetPort(br->win);
-    GetMouse(&p);
+    if (br != last_br || pg != last_pg) { last = NULL; last_map[0] = 0; last_br = br; last_pg = pg; }
     if (!(r = link_at(p))) r = waiting_image_at(p);
     /* an image map's address changes as the mouse moves across it */
     m = r && waiting_image_at(p) ? 0 : map_target(p, run_at(p), target, sizeof target);
@@ -6151,8 +6362,8 @@ static void hover(void)
         set_status("Use the context menu to load this image.");
         br->status_held = true;
     } else if (r) {
-        if (url_resolve(br->page_url, br->lay.links[r->link - 1], target, sizeof target))
-            snprintf(target, sizeof target, "%s", br->lay.links[r->link - 1]);
+        if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target))
+            snprintf(target, sizeof target, "%s", pg->lay.links[r->link - 1]);
         set_status(target);
         br->status_held = true;
     } else if (br->status_held) {
@@ -6173,7 +6384,7 @@ static void setup_menus(void)
     AppendMenu(m, "\p(Undo/Z;(-;Cut/X;Copy/C;Paste/V;Select All/A;Find\311/F;Find Again/G;(-;Preferences\311;Clear Logins and Cookies");
     InsertMenu(m, 0);
     m = NewMenu(MENU_VIEW, "\pView");
-    AppendMenu(m, "\pLarger Text/+;Smaller Text/-;(-;Page Source;(-;Full Screen/K");
+    AppendMenu(m, "\pLarger Text/+;Smaller Text/-;Normal Size;(-;Page Source;(-;Full Screen/K");
     InsertMenu(m, 0);
     m = NewMenu(MENU_GO, "\pGo");
     AppendMenu(m, "\pBack/[;Forward/];Reload/R;Home/H;(-;Stop/.");
@@ -6192,6 +6403,20 @@ static void setup_menus(void)
     AppendMenu(m, "\p(-;Edit Bookmarks\311");
     InsertMenu(m, 0);
     DrawMenuBar();
+}
+
+/* Idle: once no window has frames, their code's segment goes, and the text areas' once no
+   window has a text area's scroll bar */
+static void segs_unload_check(void)
+{
+    Browser *x;
+    Boolean frames = false, areas = false;
+    for (x = browsers; x; x = x->next) {
+        if (x->root.kids || x->top.niframes) frames = areas = true;
+        if (x->top.area_bars) areas = true;
+    }
+    if (frames_in_use && !frames) { frames_in_use = 0; UnloadSeg((void *)frames_parsed); }
+    if (areas_in_use && !areas) { areas_in_use = 0; UnloadSeg((void *)areas_draw); }
 }
 
 static void net_progress(const char *msg) { progress(msg); }
@@ -6278,14 +6503,20 @@ int mill_run(WindowPtr splash)
         /* images a click stopped get their room once that click is out of the queue */
         if (!EventAvail(mDownMask, &down)) relayouts_due();
         use(front());
-        if (br && br->focus >= 0 && br->focus_shown && br->forms.fields[br->focus].type != FIELD_PASSWORD) {
+        if (br && br->focus >= 0 && br->focus_shown && br->cur->forms.fields[br->focus].type != FIELD_PASSWORD) {
             RgnHandle save = clip_to(&br->focus_clip);
             TEIdle(br->field_te);
             unclip(save);
         } else if (br && br->focus < 0) {
             TEIdle(br->url_te);
         }
-        if (!sys_next_event(&ev, 10)) { if (br) { hover(); status_idle(); refresh_due(); } mem_short(); net_keep_idle(); continue; }
+        if (!sys_next_event(&ev, 10)) {
+            if (br) { hover(); status_idle(); refresh_due(); }
+            mem_short();
+            net_keep_idle();
+            if (frames_in_use || areas_in_use) segs_unload_check();
+            continue;
+        }
         if (ev.what == kHighLevelEvent) AEProcessAppleEvent(&ev);   /* System 7's: mac_events.c */
         switch (ev.what) {
         case mouseDown: do_mouse(&ev); break;
@@ -6318,44 +6549,44 @@ void memreport_main(void)
         memreport_note(x->field_te, "TextEdit records", 1);
         if (x->url_te) memreport_note((*x->url_te)->hText, "TextEdit text", 1);
         if (x->field_te) memreport_note((*x->field_te)->hText, "TextEdit text", 1);
-        memreport_note(x->vscroll, "Scroll bars (controls)", 1);
-        memreport_note(x->hscroll, "Scroll bars (controls)", 1);
+        memreport_note(x->top.vscroll, "Scroll bars (controls)", 1);
+        memreport_note(x->top.hscroll, "Scroll bars (controls)", 1);
         memreport_note(((WindowPeek)x->win)->strucRgn, "Window regions", 1);
         memreport_note(((WindowPeek)x->win)->contRgn, "Window regions", 1);
         memreport_note(((WindowPeek)x->win)->updateRgn, "Window regions", 1);
         memreport_note(((WindowPeek)x->win)->titleHandle, "Window regions", 1);
         memreport_note(x->win->visRgn, "Window regions", 1);
         memreport_note(x->win->clipRgn, "Window regions", 1);
-        memreport_note(x->doc.nodes, "Page: parsed nodes", 0);
-        for (i = 0; i < (x->doc.nnodes + NODE_CHUNK - 1) >> NODE_SHIFT; i++) memreport_note(x->doc.nodes[i], "Page: parsed nodes", 0);
-        memreport_note(x->doc.text, "Page: text", 0);
-        memreport_note(x->doc.attrs, "Page: attributes", 0);
-        for (i = 0; i < x->doc.attr_chunks; i++) memreport_note(x->doc.attrs[i], "Page: attributes", 0);
-        memreport_note(x->lay.lines, "Page: layout", 0);
-        memreport_note(x->lay.runs, "Page: layout", 0);
-        memreport_note(x->lay.gen, "Page: layout", 0);
-        memreport_note(x->lay.links, "Page: layout", 0);
-        memreport_note(x->lay.anchors, "Page: layout", 0);
-        memreport_note(x->lay.boxes, "Page: layout", 0);
-        for (i = 0; i < x->lay.nlinks; i++) memreport_note(x->lay.links[i], "Page: link addresses", 0);
-        for (i = 0; i < x->lay.nanchors; i++) memreport_note(x->lay.anchors[i].name, "Page: layout", 0);
-        memreport_note(x->forms.fields, "Page: forms", 0);
-        for (i = 0; i < x->forms.n; i++) {
-            memreport_note(x->forms.fields[i].value, "Page: forms", 0);
-            memreport_note(x->forms.fields[i].options, "Page: forms", 0);
-            memreport_note(x->forms.fields[i].selected, "Page: forms", 0);
+        memreport_note(x->top.doc.nodes, "Page: parsed nodes", 0);
+        for (i = 0; i < (x->top.doc.nnodes + NODE_CHUNK - 1) >> NODE_SHIFT; i++) memreport_note(x->top.doc.nodes[i], "Page: parsed nodes", 0);
+        memreport_note(x->top.doc.text, "Page: text", 0);
+        memreport_note(x->top.doc.attrs, "Page: attributes", 0);
+        for (i = 0; i < x->top.doc.attr_chunks; i++) memreport_note(x->top.doc.attrs[i], "Page: attributes", 0);
+        memreport_note(x->top.lay.lines, "Page: layout", 0);
+        memreport_note(x->top.lay.runs, "Page: layout", 0);
+        memreport_note(x->top.lay.gen, "Page: layout", 0);
+        memreport_note(x->top.lay.links, "Page: layout", 0);
+        memreport_note(x->top.lay.anchors, "Page: layout", 0);
+        memreport_note(x->top.lay.boxes, "Page: layout", 0);
+        for (i = 0; i < x->top.lay.nlinks; i++) memreport_note(x->top.lay.links[i], "Page: link addresses", 0);
+        for (i = 0; i < x->top.lay.nanchors; i++) memreport_note(x->top.lay.anchors[i].name, "Page: layout", 0);
+        memreport_note(x->top.forms.fields, "Page: forms", 0);
+        for (i = 0; i < x->top.forms.n; i++) {
+            memreport_note(x->top.forms.fields[i].value, "Page: forms", 0);
+            memreport_note(x->top.forms.fields[i].options, "Page: forms", 0);
+            memreport_note(x->top.forms.fields[i].selected, "Page: forms", 0);
         }
-        memreport_note(x->images, "Page: image list", 0);
-        memreport_note(x->image_of, "Page: image list", 0);
-        for (i = 0; i < x->nimages; i++) {
-            memreport_note(x->images[i].url, "Page: image list", 0);
-            if (x->images[i].owned) {
-                memreport_note(x->images[i].bm.bits_h, "Page: images (not cached)", 1);
-                memreport_note(x->images[i].bm.mask_h, "Page: images (not cached)", 1);
+        memreport_note(x->top.images, "Page: image list", 0);
+        memreport_note(x->top.image_of, "Page: image list", 0);
+        for (i = 0; i < x->top.nimages; i++) {
+            memreport_note(x->top.images[i].url, "Page: image list", 0);
+            if (x->top.images[i].owned) {
+                memreport_note(x->top.images[i].bm.bits_h, "Page: images (not cached)", 1);
+                memreport_note(x->top.images[i].bm.mask_h, "Page: images (not cached)", 1);
             }
         }
         for (i = 0; i < x->hist_len; i++) memreport_note(x->history[i], "Window history", 0);
-        memreport_note(x->form_base, "Page: forms", 0);
+        memreport_note(x->top.form_base, "Page: forms", 0);
     }
     memreport_note(kept, "Image cache", 0);
     for (i = 0; i < nkept; i++) {

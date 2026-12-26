@@ -137,6 +137,7 @@ __attribute__((optimize("O2"))) static MStyle style_of(const State *S, const Ctx
     /* PRE follows the ladder like other text: Mill's own text pages use SIZE=2, 10 points,
        where Courier and Mill Mono are 6 pixels a character, so 80 columns fit a Plus's window */
     s.size = zoom_px(S->zt, SIZES[c->size_index < 1 ? 1 : c->size_index > 7 ? 7 : c->size_index]);
+    if (s.size < 9) s.size = 9;     /* zoomed out, text stops at 9 points, the smallest bitmap */
     s.face = c->face | (c->link ? FACE_UNDERLINE : 0) | (c->dark ? FACE_INVERSE : 0);
     return s;
 }
@@ -358,10 +359,10 @@ __attribute__((optimize("O2"))) static void finish_line(State *S, int force, con
         short a, d, l, up_by;
         MStyle s;
         if (r->kind == RUN_RULE) { short m = ZS(S, 4), up = (r->size + 1) / 2, dn = r->size / 2; if (asc < m) asc = m; if (desc < m) desc = m; if (asc < up) asc = up; if (desc < dn) desc = dn; continue; }
-        if (r->kind == RUN_IMAGE || r->kind == RUN_CONTROL) {
+        if (r->kind == RUN_IMAGE || r->kind == RUN_CONTROL || r->kind == RUN_FRAME) {
             /* An image keeps its VSPACE clear above and below it. A control keeps a pixel of
                white below it, so the next line doesn't touch it. */
-            short above = r->kind == RUN_IMAGE ? space_attr(S, r->text, "vspace") : 0, below = r->kind == RUN_IMAGE ? above : 1;
+            short above = r->kind != RUN_CONTROL ? space_attr(S, r->text, "vspace") : 0, below = r->kind != RUN_CONTROL ? above : 1;
             if (r->font + above > asc) asc = r->font + above;
             if (r->size - r->font + below > desc) desc = r->size - r->font + below;
             continue;
@@ -739,7 +740,8 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
     const Node *n = NODE(d, node);
     const char *alt = html_attr(d, n, "alt"), *v;
     short w = -1, h = -1, nw = 0, nh = 0, a, de, l;
-    int known = S->m->image_size && S->m->image_size(S->m->ctx, node, &nw, &nh);
+    int frame = n->tag == TAG_IFRAME;
+    int known = !frame && S->m->image_size && S->m->image_size(S->m->ctx, node, &nw, &nh);
     MStyle s = style_of(S, c);
 
     if ((v = html_attr(d, n, "width"))) {
@@ -756,6 +758,11 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
         else if (h < 0) h = nw ? (short)((long)nh * w / nw) : nh;
     }
     line_metrics(S, &s, &a, &de, &l);
+    if (frame) {
+        /* an IFRAME's size is its own, not its page's */
+        if (w < 0) w = ZS(S, 300);
+        if (h < 0) h = ZS(S, 150);
+    }
     if (w < 0 || h < 0) {
         /* not here yet and no size given: a frame around the placeholder icon (11 x 9)
            and the ALT text, or a small square */
@@ -769,8 +776,9 @@ static void image_box(State *S, long node, const Ctx *c, short *total_w, short *
     }
     if (w < 1) w = 1;
     if (h < 1) h = 1;
-    v = html_attr(d, n, "border");
-    *border = v ? (short)atol(v) : (c->link ? 1 : 0);
+    v = html_attr(d, n, frame ? "frameborder" : "border");
+    if (frame) *border = v && (!strcmp(v, "0") || (v[0] | 32) == 'n') ? 0 : 1;
+    else *border = v ? (short)atol(v) : (c->link ? 1 : 0);
     if (*border < 0 || *border > 8) *border = 1;
     *border = ZS(S, *border);
     *total_w = w + 2 * *border;
@@ -810,7 +818,7 @@ static void image(State *S, long node, const Ctx *c)
 
     sp = make_room(S, c, &s, total_w + 2 * hspace);
     if (!(r = add_run(S, c))) return;
-    r->kind = RUN_IMAGE;
+    r->kind = NODE(d, node)->tag == TAG_IFRAME ? RUN_FRAME : RUN_IMAGE;
     r->text = node;
     r->x = S->x + (short)sp + hspace;
     r->width = total_w;
@@ -840,7 +848,7 @@ static void place_float(State *S, long node, const Ctx *c)
     y = S->y;
     x = right ? line_right(S) - hspace - total_w : line_left(S) + hspace;
     if (!(r = add_run(S, c))) return;
-    r->kind = RUN_IMAGE;
+    r->kind = NODE(d, node)->tag == TAG_IFRAME ? RUN_FRAME : RUN_IMAGE;
     r->text = node;
     r->x = x;
     r->width = total_w;
@@ -987,8 +995,19 @@ static void collect(State *S, Grid *g, long parent)
     }
 }
 
-/* A color ("#rrggbb", "rrggbb", or one of HTML's sixteen names) as 0xRRGGBB, or -1 for none
-   or unknown */
+/* A color as 0xRRGGBB, or -1 for none. Besides "#rrggbb" and HTML's sixteen names, it reads
+   a broken value the way Netscape and Internet Explorer did (HTML5 calls this a legacy color
+   value), since period pages were only ever checked in those two: "#rgb" is short for
+   "#rrggbb", anything that isn't a hex digit counts as 0, and the digits split into thirds for
+   red, green and blue. So "00 00 00" is black, and so is "#000000 ". */
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
 static long layout_color(const char *v)
 {
     static const struct { const char *name; long rgb; } NAMES[] = {
@@ -997,17 +1016,40 @@ static long layout_color(const char *v)
         { "green", 0x008000 }, { "lime", 0x00FF00 }, { "olive", 0x808000 }, { "yellow", 0xFFFF00 },
         { "navy", 0x000080 }, { "blue", 0x0000FF }, { "teal", 0x008080 }, { "aqua", 0x00FFFF },
     };
-    long rgb = -1;
-    int i;
+    char t[24], hex[3][8];
+    int i, k, n, part, skip;
+    long rgb = 0;
     if (!v) return -1;
-    while (*v == ' ') v++;
-    for (i = 0; i < (int)(sizeof NAMES / sizeof NAMES[0]); i++) if (eq_ci(v, NAMES[i].name)) rgb = NAMES[i].rgb;
-    if (rgb < 0) {
-        char *end;
-        if (*v == '#') v++;
-        rgb = strtol(v, &end, 16);
-        if (end - v != 6) return -1;
+    while (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r') v++;
+    for (n = (int)strlen(v); n > 0 && (v[n - 1] == ' ' || v[n - 1] == '\t' || v[n - 1] == '\n' || v[n - 1] == '\r'); n--) {}
+    if (!n) return -1;
+    if (n < (int)sizeof t) {
+        memcpy(t, v, n);
+        t[n] = 0;
+        if (eq_ci(t, "transparent")) return -1;
+        for (i = 0; i < (int)(sizeof NAMES / sizeof NAMES[0]); i++) if (eq_ci(t, NAMES[i].name)) return NAMES[i].rgb;
     }
+    if (n == 4 && v[0] == '#' && hex_digit(v[1]) >= 0 && hex_digit(v[2]) >= 0 && hex_digit(v[3]) >= 0) {
+        for (i = 1; i < 4; i++) rgb = rgb << 8 | hex_digit(v[i]) * 17;
+        return rgb;
+    }
+    if (*v == '#') v++, n--;
+    if (n > 128) n = 128;
+    /* each third is n / 3 digits, rounded up, of which only the last 8 count */
+    part = (n + 2) / 3;
+    if (!part) part = 1;
+    skip = part > 8 ? part - 8 : 0;
+    for (k = 0; k < 3; k++)
+        for (i = skip; i < part; i++) {
+            int at = k * part + i;
+            char c = at < n ? v[at] : '0';
+            hex[k][i - skip] = hex_digit(c) >= 0 ? c : '0';
+        }
+    part -= skip;
+    /* leading zeros common to all three go, then each keeps its first two digits */
+    for (skip = 0; part - skip > 2 && hex[0][skip] == '0' && hex[1][skip] == '0' && hex[2][skip] == '0'; skip++) {}
+    for (k = 0; k < 3; k++)
+        rgb = rgb << 8 | (part - skip > 1 ? hex_digit(hex[k][skip]) * 16 + hex_digit(hex[k][skip + 1]) : hex_digit(hex[k][skip]));
     return rgb;
 }
 
@@ -1382,7 +1424,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
 
     switch (n->tag) {
     case TAG_TITLE: case TAG_SCRIPT: case TAG_STYLE: case TAG_META: case TAG_BASE: case TAG_LINK:
-    case TAG_MAP: case TAG_HEAD:
+    case TAG_MAP: case TAG_HEAD: case TAG_FRAMESET: case TAG_FRAME: case TAG_NOFRAMES:
         return;
     case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA:
         control(S, node, &c);
@@ -1477,7 +1519,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
         }
         block_break(S, gap_for(S, &c) / 2, &c);
         return;
-    case TAG_IMG:
+    case TAG_IMG: case TAG_IFRAME:
         image(S, node, &c);
         return;
     case TAG_P: case TAG_DIV: case TAG_ADDRESS:
@@ -1641,7 +1683,7 @@ static void fit(void **p, long *cap, long n, long size)
 static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
 {
     long i, vis = 0, styles = 0, starts = 0, cells = 0, tables = 0, href = 0, name = 0, numbered = 0;
-    long col = (long)width * 9 / (zoom > 9 ? zoom : 9) / 2;
+    long col = (long)width * 9 / (zoom ? zoom : 9) / 2;
     /* a chunk at a time, as the nodes are in order */
     for (i = 0; i < d->nnodes; i += NODE_CHUNK) {
         const Node *n = d->nodes[i >> NODE_SHIFT], *end = n + (d->nnodes - i < NODE_CHUNK ? d->nnodes - i : NODE_CHUNK);
@@ -1704,6 +1746,7 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     LayoutRoom r;
     long i, *want = r.n;
     int k;
+    short mw, mh;
     memset(L, 0, sizeof *L);
     memset(&S, 0, sizeof S);
     memset(&sh, 0, sizeof sh);
@@ -1722,11 +1765,13 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     S.L = L; S.d = d; S.m = m; S.sh = &sh;
     S.basefont = 3;
     S.lstyle = 'd';
-    S.zt = m->zoom > 9 ? m->zoom : 9;
+    S.zt = m->zoom ? m->zoom : 9;
     S.zn = m->text_only ? 9 : S.zt;
-    S.left = S.x = ZS(&S, MARGIN);
-    S.right = width - ZS(&S, MARGIN);
-    S.y = S.top = ZS(&S, MARGIN);
+    mw = ZS(&S, m->margins ? m->margin_w : MARGIN);
+    mh = ZS(&S, m->margins ? m->margin_h : MARGIN);
+    S.left = S.x = mw;
+    S.right = width - mw;
+    S.y = S.top = mh;
     memset(&c, 0, sizeof c);
     c.font = FONT_PROP;
     c.size_index = 3;
@@ -1747,7 +1792,7 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     L->height = S.y;
     for (i = 0; i < L->nlines; i++)
         if (L->lines[i].y + L->lines[i].height > L->height) L->height = L->lines[i].y + L->lines[i].height;
-    L->height += ZS(&S, MARGIN);
+    L->height += mh;
     if (L->nlines) qsort(L->lines, L->nlines, sizeof(MLine), by_y);
     for (k = 0; k < 6; k++) {
         L->used.n[k] = *LIST_N(L, k);
