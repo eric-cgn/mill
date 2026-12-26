@@ -71,9 +71,9 @@ static void connection_check(const ConfigIO *io, const char *body, long len);
 static void general(const ConfigIO *io, const char *body, long len, char *note, int note_size, char *typed, char *rules,
                     int size)
 {
-    static const char *const boxes[] = { "welcome", "scale_text_only", "full_screen_bars", "load_images", "cookies",
+    static const char *const boxes[] = { "welcome", "scale_text_only", "full_screen_bars", "load_images",
                                          "decode_macbinary", "upload_ext" };
-    char home[256], v[160], *c;
+    char home[256], v[40];
     Url check;
     unsigned k;
     if (io->field(body, len, "homepage", home, sizeof home)) {
@@ -87,10 +87,6 @@ static void general(const ConfigIO *io, const char *body, long len, char *note, 
     if (io->field(body, len, "font_prop", v, 36)) io->put("font_prop", v);
     if (io->field(body, len, "font_fixed", v, 36)) io->put("font_fixed", v);
     for (k = 0; k < sizeof boxes / sizeof boxes[0]; k++) checkbox(io, body, len, boxes[k]);
-    if (io->field(body, len, "user_agent", v, 141)) {
-        for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one header line */
-        io->put("user_agent", v);
-    }
     if (io->field(body, len, "upload_as", v, 20) &&
         (!strcmp(v, "Automatic") || !strcmp(v, "Data fork only") || !strcmp(v, "MacBinary") || !strcmp(v, "BinHex")))
         io->put("upload_as", v);
@@ -132,6 +128,16 @@ static void bookmarks(const ConfigIO *io, const char *body, long len, char *note
         if (!io->field(body, len, fname, title, sizeof title)) title[0] = 0;
         if (url[0] && url_parse(url, &u)) snprintf(note, note_size, "Bookmark %d isn\325t an address Mill can open.", n == 9 ? 0 : n + 1);
         else io->bookmark(n, url, title);
+    }
+}
+
+void config_save_web(const ConfigIO *io, const char *body, long len)
+{
+    char v[141], *c;
+    checkbox(io, body, len, "cookies");
+    if (io->field(body, len, "user_agent", v, sizeof v)) {
+        for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one header line */
+        io->put("user_agent", v);
     }
 }
 

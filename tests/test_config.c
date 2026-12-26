@@ -131,9 +131,10 @@ int main(void)
     assert(!strcmp(get("welcome"), "no") && !strcmp(get("load_images"), "no") && !strcmp(get("decode_macbinary"), "no"));
     assert(!strcmp(get("full_screen_bars"), "no") && !strcmp(get("color"), "Automatic"));
     assert(!strcmp(get("homepage"), "http://new/") && !strcmp(get("upload_as"), "BinHex") && !strcmp(get("file_types"), ""));
-    others_unchanged(" homepage image_memory history keep_alive font_prop font_fixed user_agent upload_as file_types"
-                     " welcome scale_text_only full_screen_bars load_images color cookies decode_macbinary upload_ext"
+    others_unchanged(" homepage image_memory history keep_alive font_prop font_fixed upload_as file_types"
+                     " welcome scale_text_only full_screen_bars load_images color decode_macbinary upload_ext"
                      " net_check check_host ");
+    assert(!strcmp(get("user_agent"), "Old") && !strcmp(get("cookies"), "no"));
     assert(!strcmp(get("print_headers"), "yes") && !strcmp(get("print_backgrounds"), "no"));
     assert(!strcmp(get("net_check"), "no"));
 
@@ -142,9 +143,50 @@ int main(void)
     keep();
     assert(save("section=general&scale_text_only=yes&full_screen_bars=yes&color=Off&cookies=yes&upload_ext=yes", note) == 1 && !note[0]);
     assert(!strcmp(get("full_screen_bars"), "yes") && !strcmp(get("color"), "Off"));
-    assert(!strcmp(get("scale_text_only"), "yes") && !strcmp(get("cookies"), "yes") && !strcmp(get("upload_ext"), "yes"));
+    assert(!strcmp(get("scale_text_only"), "yes") && !strcmp(get("upload_ext"), "yes"));
     assert(!strcmp(get("welcome"), "no"));
-    others_unchanged(" welcome scale_text_only full_screen_bars load_images color cookies decode_macbinary upload_ext net_check ");
+    others_unchanged(" welcome scale_text_only full_screen_bars load_images color decode_macbinary upload_ext net_check ");
+
+    /* Cookies and User agent are on the HTTP page: General leaves cookies on when it's on */
+    start();
+    put("cookies", "yes");
+    keep();
+    assert(save("section=general&homepage=http://new/", note) == 1 && !note[0]);
+    assert(!strcmp(get("cookies"), "yes") && !strcmp(get("user_agent"), "Old"));
+
+    /* The HTTP page saves them, and nothing else of Mill's own */
+    start();
+    keep();
+    {
+        const char *b = "section=http&http.enable=yes&cookies=yes&user_agent=New+Agent&homepage=http://x/&welcome=yes";
+        config_save_web(&io, b, strlen(b));
+    }
+    assert(!strcmp(get("cookies"), "yes") && !strcmp(get("user_agent"), "New Agent"));
+    others_unchanged(" cookies user_agent ");
+    {
+        const char *b = "section=http&http.enable=yes&user_agent=";
+        config_save_web(&io, b, strlen(b));
+    }
+    assert(!strcmp(get("cookies"), "no") && !strcmp(get("user_agent"), ""));
+    {
+        /* no user_agent field: it's left as it was */
+        const char *b = "section=http&cookies=yes";
+        put("user_agent", "Kept");
+        config_save_web(&io, b, strlen(b));
+        assert(!strcmp(get("cookies"), "yes") && !strcmp(get("user_agent"), "Kept"));
+    }
+    {
+        /* one header line, 140 characters at most */
+        char b[300], ua[200];
+        memset(ua, 'a', 180);
+        ua[180] = 0;
+        ua[3] = '\r';
+        ua[7] = '\t';
+        snprintf(b, sizeof b, "user_agent=%s", ua);
+        config_save_web(&io, b, strlen(b));
+        assert(strlen(get("user_agent")) == 140 && !strchr(get("user_agent"), '\r') && !strchr(get("user_agent"), '\t'));
+        assert(get("user_agent")[3] == ' ' && get("user_agent")[7] == ' ' && get("user_agent")[139] == 'a');
+    }
 
     /* Color takes only Automatic or Off */
     start();
@@ -164,12 +206,12 @@ int main(void)
     keep();
     assert(save("section=general&net_check=yes&check_host=new.host", note) == 1 && !note[0]);
     assert(!strcmp(get("net_check"), "yes") && !strcmp(get("check_host"), "new.host"));
-    others_unchanged(" homepage image_memory history keep_alive font_prop font_fixed user_agent upload_as file_types welcome scale_text_only full_screen_bars load_images color cookies decode_macbinary upload_ext net_check check_host ");
+    others_unchanged(" homepage image_memory history keep_alive font_prop font_fixed upload_as file_types welcome scale_text_only full_screen_bars load_images color decode_macbinary upload_ext net_check check_host ");
     start();
     keep();
     assert(save("section=general&check_host=", note) == 1);
     assert(!strcmp(get("net_check"), "no") && !strcmp(get("check_host"), "mill.1in1e6.com"));
-    others_unchanged(" homepage image_memory history keep_alive font_prop font_fixed user_agent upload_as file_types welcome scale_text_only full_screen_bars load_images color cookies decode_macbinary upload_ext net_check check_host ");
+    others_unchanged(" homepage image_memory history keep_alive font_prop font_fixed upload_as file_types welcome scale_text_only full_screen_bars load_images color decode_macbinary upload_ext net_check check_host ");
 
     /* Bookmarks */
     start();
