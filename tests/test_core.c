@@ -2368,9 +2368,20 @@ static void test_referer(void)
     CHECK(url_referer("https://example.com/s", "http://example.org/", out, sizeof out) == 0);
     CHECK(url_referer("https://example.com/s", "mill://about", out, sizeof out) == 0);
     CHECK(url_referer("http://example.com/s", "https://example.org/", out, sizeof out) == 1);
-    /* Mill's own pages and files may be the referrer */
-    CHECK(url_referer("mill://config", "http://example.org/", out, sizeof out) == 1 && !strcmp(out, "mill://config"));
-    CHECK(url_referer("file:///Disk/page.html", "http://example.org/", out, sizeof out) == 1 && !strcmp(out, "file:///Disk/page.html"));
+    /* only a web page is a referrer: not Mill's own pages, files or other schemes */
+    CHECK(url_referer("mill://config", "http://example.org/", out, sizeof out) == 0);
+    CHECK(url_referer("file:///Disk/page.html", "http://example.org/", out, sizeof out) == 0);
+    CHECK(url_referer("ftp://ftp.example.com/pub/", "http://example.org/", out, sizeof out) == 0);
+    /* a long address goes whole, in a buffer of its own length */
+    {
+        static char page[1600], want[1600], big[1600];
+        memset(page, 'a', 1500);
+        memcpy(page, "http://u:p@example.com/", 23);
+        strcpy(page + 1500, "#frag");
+        sprintf(want, "http://example.com/%s", page + 23);
+        want[strlen(want) - 5] = 0;
+        CHECK(url_referer(page, "http://example.org/", big, (int)strlen(page) + 1) == 1 && !strcmp(big, want));
+    }
     /* not whole addresses Mill knows */
     CHECK(url_referer("", "http://example.org/", out, sizeof out) == 0);
     CHECK(url_referer(NULL, "http://example.org/", out, sizeof out) == 0);

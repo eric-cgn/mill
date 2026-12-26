@@ -26,6 +26,8 @@ typedef struct {
 /* Take a Set-Cookie header's value (line, len bytes) from a response from host for path
    (https if it came by https) */
 void jar_set(Jar *j, const char *host, const char *path, int https, const char *line, long len, unsigned long now);
+/* The most of a Cookie header's value Mill sends */
+#define JAR_HEADER_MAX 1024
 /* The Cookie header's value for a request to host and path (by https or not): its length
    in out (0 if none); cookies that don't fit are left out */
 int jar_header(Jar *j, const char *host, const char *path, int https, unsigned long now, char *out, int size);
