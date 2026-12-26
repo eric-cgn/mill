@@ -490,11 +490,12 @@ OSErr nfs_request(MillPlugIn *self, MillRequest *r)
     /* the address: /export/folder/file, without a query: RFC 2224 */
     strncpy(me->host, r->host, NAMEN - 1);
     me->host[NAMEN - 1] = 0;
+    /* It's copied to buf, which no call uses yet, and decoded into path. One that won't fit is refused. */
     n = strcspn(r->path, "?");
-    if (n >= PATHN) n = PATHN - 1;
-    memcpy(me->path, r->path, n);
-    me->path[n] = 0;
-    H->UrlDecode(me->path, me->path, sizeof me->path);
+    if (n >= BUF) return millTooLong;
+    memcpy(me->buf, r->path, n);
+    me->buf[n] = 0;
+    if (H->UrlDecode((char *)me->buf, me->path, sizeof me->path) < 0) return millTooLong;
     n = strlen(me->path);
     slash = me->path[n - 1] == '/';
     if (slash && n > 1) me->path[--n] = 0;

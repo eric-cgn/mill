@@ -116,14 +116,15 @@ static short get_line(Inet *me, MillConn c, long *have, long *at, short *eof)
 
 /* ---- finger and whois: send a line, show the reply as text ---- */
 
-static OSErr ask_text(Inet *me, MillRequest *r, const char *host, short port, const char *query)
+/* The query is in me->line, with room after it for its CR LF */
+static OSErr ask_text(Inet *me, MillRequest *r, const char *host, short port)
 {
     const MillHost *h = me->base.host;
     long n, k;
     MillConn c;
     OSErr err;
-    char q[200];
-    for (k = 0; query[k] && k < 196; k++) q[k] = query[k];
+    char *q = me->line;
+    k = strlen(q);
     q[k++] = 13;    /* CR LF (see MILL_CRLF) */
     q[k++] = 10;
     if ((err = h->TcpOpen(r->ref, host, r->port ? r->port : port, &c)) != noErr) return err;
@@ -141,32 +142,32 @@ static OSErr ask_text(Inet *me, MillRequest *r, const char *host, short port, co
 
 static OSErr do_finger(Inet *me, MillRequest *r)
 {
-    char who[128];
+    char *who = me->line;
     long k;
-    me->base.host->UrlDecode(r->path + 1, who, sizeof who);
+    if (me->base.host->UrlDecode(r->path + 1, who, 128) < 0) return millTooLong;
     for (k = 0; who[k]; k++) if (who[k] == '?' || (unsigned char)who[k] < 32) who[k] = 0;
-    return ask_text(me, r, r->host, 79, who);
+    return ask_text(me, r, r->host, 79);
 }
 
 static OSErr do_whois(Inet *me, MillRequest *r)
 {
     const MillHost *h = me->base.host;
-    char q[160];
+    char *q = me->line;
     long k;
     const char *host = r->host;
     const char *p = strchr(r->path, '?');
-    /* the words after '?' (from ISINDEX, with + for space), else the path */
-    strncpy(q, p ? p + 1 : r->path + 1, sizeof q - 1);
-    q[sizeof q - 1] = 0;
-    if (p) for (k = 0; q[k]; k++) if (q[k] == '+') q[k] = ' ';
-    h->UrlDecode(q, q, sizeof q);
+    /* the words after '?' (from ISINDEX, with + for space), else the path. Decoded,
+       they may be as long as a domain name (253) and a little more. */
+    strcpy(me->esc, p ? p + 1 : r->path + 1);
+    if (p) for (k = 0; me->esc[k]; k++) if (me->esc[k] == '+') me->esc[k] = ' ';
+    if (h->UrlDecode(me->esc, q, 257) < 0) return millTooLong;
     for (k = 0; q[k]; k++) if ((unsigned char)q[k] < 32) q[k] = ' ';
     if (!q[0]) {
         header(me, "text/html");
         put(me, "<TITLE>Whois</TITLE><ISINDEX PROMPT=\"Whois: \">");
         return noErr;
     }
-    return ask_text(me, r, host, 43, q);
+    return ask_text(me, r, host, 43);
 }
 
 /* ---- dict ---- */
@@ -258,29 +259,26 @@ static OSErr do_dict(Inet *me, MillRequest *r)
             mode = 1;
             if (h->FormField(q, ql, "a", a, sizeof a) > 0 && (a[0] == 'M' || a[0] == 'm')) mode = 2;
         } else if (!strchr(q, '=')) {
-            strncpy(word, q, sizeof word - 1);
-            word[sizeof word - 1] = 0;
-            for (n = 0; word[n]; n++) if (word[n] == '+') word[n] = ' ';
-            h->UrlDecode(word, word, sizeof word);
+            strcpy(me->esc, q);
+            for (n = 0; me->esc[n]; n++) if (me->esc[n] == '+') me->esc[n] = ' ';
+            if (h->UrlDecode(me->esc, word, sizeof word) < 0) return millTooLong;
             mode = 1;
         }
     } else if ((r->path[1] == 'd' || r->path[1] == 'm') && r->path[2] == ':') {
-        /* /d:word[:db] or /m:word[:db[:strategy]] */
-        char part[3][160];
+        /* /d:word[:db] or /m:word[:db[:strategy]]. A part too long once decoded is refused. */
+        char *part[3], *s = me->esc;
         short np = 0;
-        const char *s = r->path + 3;
         mode = r->path[1] == 'd' ? 1 : 2;
-        while (np < 3) {
-            long k = 0;
-            while (*s && *s != ':' && k < 159) part[np][k++] = *s++;
-            part[np][k] = 0;
-            np++;
-            if (*s != ':') break;
-            s++;
+        strcpy(s, r->path + 3);
+        for (;;) {
+            part[np++] = s;
+            s += strcspn(s, ":");
+            if (!*s) break;
+            *s++ = 0;
+            if (np == 3) break;
         }
-        h->UrlDecode(part[0], word, sizeof word);
-        if (np > 1 && part[1][0]) h->UrlDecode(part[1], db, sizeof db);
-        if (np > 2 && part[2][0]) h->UrlDecode(part[2], strat, sizeof strat);
+        if (h->UrlDecode(part[0], word, sizeof word) < 0 || (np > 1 && h->UrlDecode(part[1], db, sizeof db) < 0) ||
+            (np > 2 && h->UrlDecode(part[2], strat, sizeof strat) < 0)) return millTooLong;
     }
     clean(word, shown, sizeof shown);
     if (mode && !shown[0]) mode = 0;

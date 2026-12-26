@@ -116,8 +116,8 @@ static int hex(char c)
     return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
 }
 
-/* n bytes of s, with %XX decoded, into out */
-static void decode(const char *s, long n, char *out, int size)
+/* n bytes of s, with %XX decoded, go into out. It returns 0 if they didn't all fit, else 1. */
+static int decode(const char *s, long n, char *out, int size)
 {
     int o = 0;
     long i;
@@ -128,6 +128,7 @@ static void decode(const char *s, long n, char *out, int size)
         } else out[o++] = s[i];
     }
     out[o] = 0;
+    return i >= n;
 }
 
 int url_has_scheme(const char *s)
@@ -386,8 +387,7 @@ int url_member(const char *url, char *path, int size)
 {
     const char *m = member_at(url);
     if (!m) { if (size > 0) path[0] = 0; return 0; }
-    decode(m, (long)strcspn(m, "#"), path, size);
-    return 1;
+    return decode(m, (long)strcspn(m, "#"), path, size) ? 1 : -1;
 }
 
 int url_member_encode(const char *path, char *out, int size)

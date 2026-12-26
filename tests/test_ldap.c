@@ -100,6 +100,27 @@ static void test_filters(void)
     ldap_out(&o, buf, sizeof buf);
     CHECK(ldap_filter(&o, "cn=Smith*"));
     CHECK(hex_is(buf, o.n, "a40d" "0402636e" "3007" "8005536d697468"));
+    {
+        /* a value of 300, past the 255 it used to be cut to; a bare filter of 400 */
+        static char f[520];
+        static unsigned char big[1024];
+        int k;
+        strcpy(f, "(cn=");
+        for (k = 4; k < 304; k++) f[k] = 'v';
+        strcpy(f + k, ")");
+        ldap_out(&o, big, sizeof big);
+        CHECK(ldap_filter(&o, f) && o.n == 2 + 2 + 4 + 4 + 300 && big[8] == 0x04 && big[9] == 0x82 && big[10] == 1 && big[11] == 44);
+        for (k = 0; k < 400; k++) f[k] = k < 3 ? "cn="[k] : 'w';
+        f[k] = 0;
+        ldap_out(&o, big, sizeof big);
+        CHECK(ldap_filter(&o, f));
+        f[3] = '*';
+        f[300] = '*';
+        ldap_out(&o, big, sizeof big);
+        CHECK(ldap_filter(&o, f) && big[0] == 0xa4);
+        ldap_out(&o, big, 100);
+        CHECK(!ldap_filter(&o, f) && o.full);
+    }
     /* not filters */
     ldap_out(&o, buf, sizeof buf);
     CHECK(!ldap_filter(&o, "(cn=x"));
@@ -182,6 +203,36 @@ static void test_urls(void)
     CHECK(ldap_url("/", &u) && !u.dn[0] && u.scope == kLdapBase);
     CHECK(ldap_url("/o=a??ONE??x-layout=records", &u) && u.scope == kLdapOne && u.table == 0);
     CHECK(!ldap_url("/o=a??deep", &u));
+    {
+        /* a dn or filter to 511 bytes decoded, attributes to 255; longer is refused, not cut */
+        static char path[1700];
+        int k;
+        strcpy(path, "/o=a??sub?(cn=");
+        for (k = 14; k < 14 + 505 * 3; k += 3) memcpy(path + k, "%41", 3);
+        strcpy(path + k, ")");
+        CHECK(ldap_url(path, &u) == 1 && strlen(u.filter) == 510);
+        strcpy(path + k, "x)");
+        CHECK(ldap_url(path, &u) == 1 && strlen(u.filter) == 511);
+        strcpy(path + k, "xy)");
+        CHECK(ldap_url(path, &u) == -1);
+        path[0] = '/';
+        for (k = 1; k <= 511; k++) path[k] = 'd';
+        path[k] = 0;
+        CHECK(ldap_url(path, &u) == 1 && strlen(u.dn) == 511);
+        strcpy(path + k, "d");
+        CHECK(ldap_url(path, &u) == -1);
+        strcpy(path, "/o=a?");
+        for (k = 5; k < 5 + 256; k++) path[k] = 'a';
+        path[k] = 0;
+        CHECK(ldap_url(path, &u) == -1);
+        path[k - 1] = 0;
+        CHECK(ldap_url(path, &u) == 1 && strlen(u.attrs) == 255);
+        strcpy(path, "/o=a???x?bindname=");
+        for (k = 18; k < 18 + 256; k++) path[k] = 'b';
+        path[k] = 0;
+        CHECK(ldap_url(path, &u) == -1);
+        CHECK(ldap_url("/o=a??basement", &u) == 0);
+    }
     CHECK(ldap_escape("o=Caf\xe9 & co?#", e, sizeof e) > 0 && !strcmp(e, "o=Caf%E9%20&%20co%3F%23"));
     ldap_name_filter("Sm(i)th*", e, sizeof e);
     CHECK(!strcmp(e, "(|(cn=Sm\\28i\\29th\\2a*)(sn=Sm\\28i\\29th\\2a*))"));

@@ -1,5 +1,6 @@
 /* HTTP Basic and Digest authentication (RFC 7617, RFC 7616 with MD5); see httpauth.h */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "auth.h"
@@ -131,15 +132,18 @@ int auth_header(const Challenge *ch, const char *name, const char *password, uns
         memset(buf, 0, sizeof buf);
         return n ? n + 6 : 0;
     } else {
-        char ha1[33], ha2[33], resp[33], nc[9], user[140], realm[260], u[600];
+        char ha1[33], ha2[33], resp[33], nc[9], user[140], realm[260], *u;
         snprintf(buf, sizeof buf, "%s:%s:%s", name, ch->realm, password);
         md5_hex(buf, ha1);
         if (ch->sess) {
             snprintf(buf, sizeof buf, "%s:%s:%s", ha1, ch->nonce, cn);
             md5_hex(buf, ha1);
         }
-        if (snprintf(u, sizeof u, "%s:%s", method, uri) >= (int)sizeof u) return 0;
+        /* the uri may be a whole address, as long as any Mill opens */
+        if (!(u = malloc(strlen(method) + strlen(uri) + 2))) return 0;
+        sprintf(u, "%s:%s", method, uri);
         md5_hex(u, ha2);
+        free(u);
         sprintf(nc, "%08lx", count & 0xffffffffUL);
         if (ch->qop) snprintf(buf, sizeof buf, "%s:%s:%s:%s:auth:%s", ha1, ch->nonce, nc, cn, ha2);
         else snprintf(buf, sizeof buf, "%s:%s:%s", ha1, ch->nonce, ha2);

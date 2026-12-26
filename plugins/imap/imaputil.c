@@ -279,7 +279,8 @@ static short hexval(char c)
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
-static void decode(const char *s, long n, char *out, long size)
+/* It returns 1 if it all fit. If it didn't, out is cut and it returns 0. */
+static short decode(const char *s, long n, char *out, long size)
 {
     long i, o = 0;
     for (i = 0; i < n; i++) {
@@ -288,23 +289,26 @@ static void decode(const char *s, long n, char *out, long size)
             c = (char)(hexval(s[i + 1]) * 16 + hexval(s[i + 2]));
             i += 2;
         }
-        if (o < size - 1) out[o++] = c;
+        if (o >= size - 1) break;
+        out[o++] = c;
     }
     out[o] = 0;
+    return i >= n;
 }
 
 /* RFC 2192 3: imessagepart = enc_mailbox [uidvalidity] iuid [isection], iuid = "/;UID=" nz_number;
    imailboxlist / imessagelist = enc_mailbox [uidvalidity] ["?" enc_search] */
-void imap_url(const char *path, ImapUrl *u)
+short imap_url(const char *path, ImapUrl *u)
 {
     const char *p = path, *end, *semi, *q;
+    short fit;
     memset(u, 0, sizeof *u);
     if (*p == '/') p++;
     q = strchr(p, '?');
     end = q ? q : p + strlen(p);
     for (semi = p; semi < end && *semi != ';'; semi++) {}
     /* "/;UID=" ends the mailbox with a slash before its semicolon */
-    decode(p, semi > p && semi[-1] == '/' ? semi - 1 - p : semi - p, u->mailbox, sizeof u->mailbox);
+    fit = decode(p, semi > p && semi[-1] == '/' ? semi - 1 - p : semi - p, u->mailbox, sizeof u->mailbox);
     for (p = semi; p < end; ) {
         const char *e;
         for (e = p + 1; e < end && *e != ';' && *e != '/'; e++) {}
@@ -314,7 +318,8 @@ void imap_url(const char *path, ImapUrl *u)
         p = e;
         while (p < end && *p == '/') p++;
     }
-    if (end[0] == '?') decode(end + 1, strlen(end + 1), u->search, sizeof u->search);
+    if (end[0] == '?') fit &= decode(end + 1, strlen(end + 1), u->search, sizeof u->search);
+    return fit;
 }
 
 long imap_quote(const char *s, char *out, long size)

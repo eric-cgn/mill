@@ -23,8 +23,8 @@ static OSErr finger_request(MillPlugIn *self, MillRequest *r)
     MillConn c;
     OSErr err;
     if (r->protocol < 0) return millUnknown;    /* no plugin:// pages of its own */
-    /* the user is the path after its slash, %-decoded */
-    if (h->UrlDecode(r->path + 1, query, sizeof query - 2) < 0) query[0] = 0;
+    /* the user is the path after its slash, %-decoded; one too long is refused, not cut */
+    if (h->UrlDecode(r->path + 1, query, sizeof query - 2) < 0) return millTooLong;
     for (k = 0; query[k]; k++) if (query[k] == '?' || query[k] == '/') query[k] = 0;
     n = strlen(query);
     query[n++] = 13;    /* CR LF (see MILL_CRLF) */

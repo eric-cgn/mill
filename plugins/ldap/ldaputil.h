@@ -56,14 +56,15 @@ long ldap_result(LdapIn *in, long len, char *msg, long size);
 /* ---- addresses: ldap://host/dn?attributes?scope?filter?extensions, the path from its
    slash, %XX decoded part by part. Missing parts are "" (scope is base). */
 typedef struct {
-    char dn[256];
+    char dn[512];           /* as long as the DNs ldap.c reads (DNN) */
     char attrs[256];
     short scope;
-    char filter[256];
+    char filter[512];
     char bindname[256];     /* the bindname extension (RFC 2255 5) */
     short table;            /* x-layout=table, x-layout=records: 1, 0; -1 if not given */
 } LdapUrl;
-/* 0 if it's not one (a scope that isn't base, one, or sub) */
+/* 1 if it is one; 0 if not (a scope that isn't base, one, or sub); -1 if a part is
+   too long for it */
 short ldap_url(const char *path, LdapUrl *u);
 /* s with what a URL part can't hold as it is %XX'd: also "?" and "," for attributes */
 long ldap_escape(const char *s, char *out, long size);

@@ -212,13 +212,11 @@ static OSErr file_request(MillPlugIn *self, MillRequest *r)
     CInfoPBRec pb;
     const char *q;
     long n;
-    Boolean too_long;
     me->r = r->ref;
     me->stopped = 0;
     /* the path ("/Macintosh%20HD/Web/x.html") as a Mac path ("Macintosh HD:Web:x.html") */
     n = strcspn(r->path + 1, "?");
-    too_long = n >= (long)sizeof path - 2;     /* longer than any Mac path, even %-encoded */
-    if (too_long) n = sizeof path - 3;
+    if (n >= (long)sizeof path - 2) return millTooLong;
     memcpy(path, r->path + 1, n);
     path[n] = 0;
     for (q = path; *q; q++) if (*q == '/') *(char *)q = ':';
@@ -226,7 +224,7 @@ static OSErr file_request(MillPlugIn *self, MillRequest *r)
     if (path[0] && !strchr(path, ':')) strcat(path, ":");  /* a volume by itself is "Name:" */
     if (!path[0]) { list_volumes(me); return noErr; }
     pstr(path, p);
-    if (too_long || strlen(path) > 255 || file_spec(0, 0, p, &spec) != noErr) { not_found(me, path); return noErr; }
+    if (strlen(path) > 255 || file_spec(0, 0, p, &spec) != noErr) { not_found(me, path); return noErr; }
     /* a disk itself: its root folder, which System 6 won't look up by name in folder 1 */
     if (spec.parID == ROOT_PARENT) { list_folder(me, spec.vRefNum, 2, path); return noErr; }
     memcpy(name, spec.name, spec.name[0] + 1);
