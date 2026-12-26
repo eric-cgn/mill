@@ -481,11 +481,11 @@ static short go_to(FtpPlugIn *me, const char *folder)
         n = 1;
     }
     for (seg = folder + n; (p = strchr(seg, '/')); seg = p + 1) {
+        /* ftp_request made sure that each name fits, decoded */
         n = p - seg;
-        if (n >= NAME) n = NAME - 1;
-        memcpy(part, seg, n);
-        part[n] = 0;
-        H->UrlDecode(part, part, sizeof part);
+        memcpy(me->work, seg, n);
+        me->work[n] = 0;
+        H->UrlDecode(me->work, part, sizeof part);
         if (!part[0]) continue;
         if (command(me, "CWD %s", part) / 100 != 2) { fail(me, "FTP: "); return 0; }
         enter(me, part);
@@ -510,6 +510,19 @@ OSErr ftp_request(MillPlugIn *self, MillRequest *r)
     me->msg[0] = 0;
     if (H->GetSetting("ftp", "proxy", setting, sizeof setting) == 3 && !strcmp(setting, "yes") &&
         (err = H->ProxyRequest(me->r)) != millNoProxy) return err;
+    /* the path, without ;type= or a query, decoded. It's refused if it's too long, or if
+       a name in it is too long for a command, because a cut one could open another file. */
+    n = strcspn(r->path, ";?");
+    if (n >= (long)sizeof me->path) return millTooLong;
+    memcpy(me->path, r->path, n);
+    me->path[n] = 0;
+    H->UrlDecode(me->path, me->shown, sizeof me->shown);
+    for (seg = me->path; *seg; seg += n + (seg[n] != 0)) {
+        n = strcspn(seg, "/");
+        memcpy(me->work, seg, n);
+        me->work[n] = 0;
+        if (H->UrlDecode(me->work, me->work, NAME) < 0) return millTooLong;
+    }
     active = H->GetSetting("ftp", "passive", setting, sizeof setting) == 2 && !strcmp(setting, "no");
     /* who: the address's name and password; else the login kept or typed for this
        server (its key: ftp://host:port); else anonymous, by itself or asked first, as
@@ -534,12 +547,6 @@ OSErr ftp_request(MillPlugIn *self, MillRequest *r)
         strcpy(pass, anon_pass);
     }
     anonymous = !strcmp(user, "anonymous") || !strcmp(user, "ftp");
-    /* the path, without ;type= or a query, decoded */
-    n = strcspn(r->path, ";?");
-    if (n >= (long)sizeof me->path) n = sizeof me->path - 1;
-    memcpy(me->path, r->path, n);
-    me->path[n] = 0;
-    H->UrlDecode(me->path, me->shown, sizeof me->shown);
     me->clean = 1;
     me->at[0] = me->home[0] = 0;
     /* the connection kept from the last page here, as this user: its note is home, a 0, and
