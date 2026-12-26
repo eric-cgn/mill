@@ -143,6 +143,7 @@ void draw_grow(void);
 void set_status(const char *msg);
 Browser *new_window(void);
 void focus_field(long i, const Point *click, Boolean shift);
+Boolean forms_unsent(void);
 RgnHandle keep_clip(void);
 void unclip(RgnHandle save);
 RgnHandle clip_to(const Rect *r);
@@ -172,6 +173,8 @@ void frames_remember(const char *url, const char *from);
 Boolean frames_here(void);
 Page *frames_entry_page(void);
 void frames_history(short to);
+Boolean frames_history_unsent(short to);
+Page *frames_target(long node);
 
 /* mac_areas.c: text areas' scroll bars */
 void areas_draw(long i, const Rect *box, long top, long height, long view, short line);
