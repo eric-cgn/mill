@@ -1426,7 +1426,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
     case TAG_TITLE: case TAG_SCRIPT: case TAG_STYLE: case TAG_META: case TAG_BASE: case TAG_LINK:
     case TAG_MAP: case TAG_HEAD: case TAG_FRAMESET: case TAG_FRAME: case TAG_NOFRAMES:
         return;
-    case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA:
+    case TAG_INPUT: case TAG_SELECT: case TAG_TEXTAREA: case TAG_BUTTON:
         control(S, node, &c);
         return;
     case TAG_B: case TAG_STRONG: c.face |= FACE_BOLD; break;
@@ -1703,7 +1703,7 @@ static void guess_room(const Doc *d, short width, short zoom, LayoutRoom *r)
             else if (t == TAG_TABLE) tables++;
             else if (t == TAG_TD || t == TAG_TH) cells++;
             else if (t == TAG_LI || t == TAG_BR || t == TAG_P || t == TAG_DT || t == TAG_DD || t == TAG_IMG ||
-                     t == TAG_INPUT || t == TAG_SELECT || t == TAG_TEXTAREA) {
+                     t == TAG_INPUT || t == TAG_SELECT || t == TAG_TEXTAREA || t == TAG_BUTTON) {
                 starts++;
                 if (t == TAG_LI && n->parent >= 0 && NODE_AT(d, n->parent)->tag == TAG_OL) numbered++;
             }

@@ -15,7 +15,7 @@ static const char *const TAG_NAMES[TAG_COUNT] = {
     "CITE", "DFN", "BIG", "SMALL", "SUB", "SUP", "STRIKE", "FONT", "BASEFONT", "NOBR",
     "IMG", "MAP", "AREA",
     "TABLE", "CAPTION", "TR", "TD", "TH",
-    "FORM", "INPUT", "SELECT", "OPTION", "TEXTAREA",
+    "FORM", "INPUT", "SELECT", "OPTION", "TEXTAREA", "BUTTON",
     "BASE", "LINK", "NOSCRIPT", "ISINDEX",
     "FRAMESET", "FRAME", "NOFRAMES", "IFRAME",
 };
@@ -170,6 +170,7 @@ typedef struct {
     long stack[64];
     short tags[64];     /* each open node's tag, so closing tags needn't look up the nodes */
     int depth;
+    char button;        /* whether the open node is a BUTTON, whose contents are its label */
 } Parser;
 
 static long current(Parser *p) { return p->stack[p->depth - 1]; }
@@ -283,9 +284,13 @@ static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
     return 0;
 }
 
-static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
+/* It stays out of line, since GCC would otherwise copy its first tests into each caller */
+__attribute__((noinline)) static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
 {
     long node;
+    /* Inside a BUTTON, tags are dropped and all its text goes under it, as its label. A P
+       in it can't end it and let the rest of its text out onto the page. */
+    if (p->button) return 0;
     if (tag == TAG_HTML || tag == TAG_HEAD) return 0;  /* structure is implied */
     /* BODY's is too, but its attributes (the page's colors) go on the page's root, once */
     if (tag == TAG_BODY) return NODE_AT(p->doc, 0)->attrs < 0 && attrs_len > 0 ? put_attrs(p, 0, attrs, attrs_len) : 0;
@@ -302,14 +307,15 @@ static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
     }
     if ((node = add_node(p->doc, tag, current(p))) < 0) return -1;
     if (attrs_len > 0 && put_attrs(p, node, attrs, attrs_len)) return -1;
-    if (!is_void(tag) && p->depth < 64) { p->tags[p->depth] = tag; p->stack[p->depth++] = node; }
+    if (!is_void(tag) && p->depth < 64) { p->tags[p->depth] = tag; p->stack[p->depth++] = node; p->button = tag == TAG_BUTTON; }
     return 0;
 }
 
 static void end_tag(Parser *p, int tag)
 {
     int i;
-    if (tag == TAG_HTML || tag == TAG_HEAD || tag == TAG_BODY || is_void(tag)) return;
+    if (tag == TAG_HTML || tag == TAG_HEAD || tag == TAG_BODY || is_void(tag) || (p->button && tag != TAG_BUTTON)) return;
+    p->button = 0;      /* only its end tag ends a BUTTON */
     if (tag == TAG_TD || tag == TAG_TH || tag == TAG_TR || tag == TAG_LI) {
         close_within(p, tag, TAG_TABLE, tag == TAG_LI ? TAG_UL : -1);
         return;
