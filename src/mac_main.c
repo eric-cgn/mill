@@ -1225,7 +1225,7 @@ static void draw_button(const Rect *b, const char *label)
     DrawText((Ptr)label, 0, strlen(label));
 }
 
-static void fit_te(const Field *f, const Rect *inner);
+static void fit_te(const Field *f, const Rect *inner, Boolean fresh);
 static void fit_focus(void);
 
 static void draw_text_box(const Field *f, const Rect *box, Boolean focused)
@@ -1238,7 +1238,7 @@ static void draw_text_box(const Field *f, const Rect *box, Boolean focused)
     FrameRect(&frame);
     save = clip_to(&inner);
     if (focused && f->type != FIELD_PASSWORD) {
-        fit_te(f, &inner);
+        fit_te(f, &inner, false);
         TEUpdate(&inner, br->field_te);
         br->focus_shown = true;
     } else if (f->type == FIELD_TEXTAREA) {
@@ -1966,8 +1966,7 @@ static void blur(void)
         TEDeactivate(br->field_te);
         br->focus = -1;
         br->focus_shown = false;
-        /* TextEdit draws a line a pixel to the right of where the page draws a field's text,
-           so the field is drawn again as the page draws it */
+        /* the field is drawn again as the page draws it, without what typing showed in it */
         pg = br->cur;
         GetPort(&old);
         SetPort(br->win);
@@ -2050,34 +2049,46 @@ static void te_show_caret(TEHandle te)
     if (d) TEScroll(d, 0, te);
 }
 
+/* TextEdit draws a line a pixel to the right of its destRect's left edge, at every size. A
+   text area's text is drawn by TextEdit whether it's typed in or not, but a one-line field's
+   isn't, so the record for one is placed this far to the left. */
+#define TE_LEFT 1
+
 /* Bring the typing area in line with field f as it's laid out now, its text part at inner: the
-   control font at this zoom, the box's place and width, and line breaks for them. The same top
-   line stays in view, a one-line field still shows its insertion point, and the selection stays.
-   When nothing has changed, it only compares. */
-static void fit_te(const Field *f, const Rect *inner)
+   control font at this zoom, the box's place and width, and line breaks for them. Its text
+   draws where the page draws the field's. The same top line stays in view, a one-line field
+   still shows its insertion point, and the selection stays. With fresh, it's a field just
+   chosen: its text is set, and it starts where it was scrolled to, or at its start. When nothing has changed,
+   it only compares. */
+static void fit_te(const Field *f, const Rect *inner, Boolean fresh)
 {
     TEHandle te = br->field_te;
     Boolean area = f->type == FIELD_TEXTAREA, restyle = (*te)->txSize != CT(9);
     short w = inner->right - inner->left, old_lh = (*te)->lineHeight;
-    Rect *dest = &(*te)->destRect;
+    Rect *dest = &(*te)->destRect, view = *inner;
     long top, sideways;
-    Boolean rewrap = restyle || (area && dest->right - dest->left != w);
+    Boolean rewrap = fresh || restyle || (area && dest->right - dest->left != w);
+    if (!area) OffsetRect(&view, -TE_LEFT, 0);
     SectRect(inner, &pg->view_r, &br->focus_clip);
-    if (!rewrap && EqualRect(&(*te)->viewRect, inner)) return;
+    if (!rewrap && EqualRect(&(*te)->viewRect, &view)) return;
     top = (*te)->viewRect.top - dest->top;          /* how far it's scrolled up */
     sideways = (*te)->viewRect.left - dest->left;   /* and, in one line, to the left */
     if (restyle) {
         te_ctl_style(te);
         if (old_lh > 0) top = top * (*te)->lineHeight / old_lh;
     }
-    (*te)->viewRect = *inner;
+    if (fresh) {
+        top = f->scroll * (*te)->lineHeight;
+        sideways = 0;
+    }
+    (*te)->viewRect = view;
     dest = &(*te)->destRect;
-    dest->left = inner->left - (short)sideways;
-    dest->top = inner->top - (short)top;
+    dest->left = view.left - (short)sideways;
+    dest->top = view.top - (short)top;
     dest->right = dest->left + (area ? w : 2000);   /* a one-line field is one long line */
-    dest->bottom = dest->top + (inner->bottom - inner->top);
+    dest->bottom = dest->top + (view.bottom - view.top);
     if (rewrap) TECalText(te);
-    if (!area) OffsetRect(&(*te)->destRect, caret_shift(te), 0);
+    if (!area && !fresh) OffsetRect(&(*te)->destRect, caret_shift(te), 0);
 }
 
 /* After a layout: the field being typed in, if it's on this page, is fitted to it at once,
@@ -2089,7 +2100,7 @@ static void fit_focus(void)
     if (!br || br->focus < 0 || pg != br->cur || (f = &pg->forms.fields[br->focus])->type == FIELD_PASSWORD) return;
     if (!control_box(f->node, &box)) return;
     box = text_part(f, box);
-    fit_te(f, &box);
+    fit_te(f, &box, false);
 }
 
 /* While a selection is dragged past a field's edge, scroll toward the mouse: called by
@@ -2166,13 +2177,9 @@ void focus_field(long i, const Point *click, Boolean shift)
     if (f->type != FIELD_PASSWORD) {
         Rect inner = text_part(f, box);
         te_ctl_style(br->field_te);
-        (*br->field_te)->viewRect = inner;
-        (*br->field_te)->destRect = inner;
-        if (f->type != FIELD_TEXTAREA) (*br->field_te)->destRect.right = inner.left + 2000;  /* one long line */
-        else OffsetRect(&(*br->field_te)->destRect, 0, (short)-(f->scroll * (*br->field_te)->lineHeight));
         TEAutoView(false, br->field_te);       /* (starting where it was scrolled to) */
         TESetText(f->value, strlen(f->value), br->field_te);
-        TECalText(br->field_te);
+        fit_te(f, &inner, true);
         TEActivate(br->field_te);
         if (click) te_click(*click, shift, br->field_te);
         else TESetSelect(0, 32767, br->field_te);
