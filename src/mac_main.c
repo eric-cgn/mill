@@ -4484,39 +4484,30 @@ static Boolean page_unsent(void)
 }
 
 static Boolean unsent;
-static Page *sending;       /* the page a form is being sent from: its changes go with it */
-static void unsent_in(void) { if (pg != sending && page_unsent()) unsent = true; }
+static void unsent_in(void) { if (page_unsent()) unsent = true; }
 
-/* Whether the page being worked on, or a frame or IFRAME in it, has a form that's been
-   changed and not sent. That's the page a navigation replaces, so this is what's asked
-   about before every one. The window's own page is all of its frames. */
-Boolean forms_unsent(void)
+/* The page being worked on, or a frame or IFRAME in it, has a form that's been changed and
+   not sent: ask before what (such as "Leave this page?") happens. The window's own page is
+   all of its frames. True to go ahead. */
+static Boolean forms_unsent(void)
 {
     if (!br) return false;
     keep_typing();
-    if (!pg->frame->kids && !pg->niframes) return pg != sending && page_unsent();
+    if (!pg->frame->kids && !pg->niframes) return page_unsent();
     unsent = false;
     frames_each(pg->frame, unsent_in);
     return unsent;
 }
 
-/* Ask whether to go ahead with what (such as "Leave this page?") when a form that would go
-   hasn't been sent. True to go ahead. */
-static Boolean ask_leave(const char *what)
+static Boolean may_leave(const char *what)
 {
     Str255 p;
+    if (!forms_unsent()) return true;
     p[0] = (unsigned char)strlen(what);
     memcpy(p + 1, what, p[0]);
     ParamText(p, "\p", "\p", "\p");
     InitCursor();
     return CautionAlert(ALERT_UNSENT, NULL) == UNSENT_LEAVE;
-}
-
-/* The page being worked on is about to be replaced: ask first if a form in it hasn't been
-   sent. True to go ahead. */
-static Boolean may_leave(const char *what)
-{
-    return !forms_unsent() || ask_leave(what);
 }
 
 /* What you type, choose from a menu, or go back to opens anything; pages can't reach
@@ -4575,12 +4566,10 @@ static void go_history(short delta)
 {
     short to = br->hist_pos + delta;
     if (to < 0 || to >= br->hist_len) return;
-    /* only the pages it would load again are asked about: the window's own, or some of its frames */
+    /* asked about: the page it loads into, the window's own or one frame's */
+    pg = br->hist_where ? frames_history_page(to) : &br->top;
+    if (pg && !may_leave("Leave this page?")) { pg = br->cur; return; }
     pg = &br->top;
-    if ((br->hist_where ? frames_history_unsent(to) : forms_unsent()) && !ask_leave("Leave this page?")) {
-        pg = br->cur;
-        return;
-    }
     keep_form_state(false);     /* while hist_pos is still this page's */
     forms_kept = true;
     if (br->hist_where) {
@@ -4795,21 +4784,6 @@ static Boolean save_url(const char *url, const char *from, Boolean browse)
     return save_to(url, from, &spec, part == PART_RESUME, browse);
 }
 
-/* Before form (a node) on the page being worked on is sent: ask, as may_leave does, about the
-   page it's sent to, where a form other than its own page's might go unsent. True to go ahead. */
-static Boolean may_send(long form)
-{
-    Page *was = pg, *to = pg->targets & TARGET_LINKS ? frames_target(form) : pg;
-    Boolean ok;
-    if (!to) return true;   /* another window, or a new one */
-    sending = was;
-    pg = to;
-    ok = may_leave("Leave this page?");
-    pg = was;
-    sending = NULL;
-    return ok;
-}
-
 /* Send a form, as its field by (a button, or -1 for Return in a text field) sends it */
 static void submit(long form, long by, short x, short y)
 {
@@ -4822,8 +4796,6 @@ static void submit(long form, long by, short x, short y)
         set_status("Mill can\325t send this form to that address.");
     } else if (!same_kind(target)) {
         set_status(FORM_MSG);
-    } else if (!may_send(form)) {
-        /* it would replace a page with another form that hasn't been sent, and that's to stay */
     } else {
         if ((q = strchr(target, '#'))) *q = 0;
         if (s.post) {

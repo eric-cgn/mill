@@ -935,14 +935,6 @@ static Page *elsewhere(const char *name)
     return NULL;
 }
 
-/* The page a form (node) on the page being worked on is sent to, by its TARGET, or NULL if it
-   goes to another window or a new one */
-Page *frames_target(long node)
-{
-    char name[64];
-    return target(NULL, node, name);
-}
-
 /* Open url from a link (run r), or a form or AREA (node), on the page being worked on, in the
    frame its TARGET names: a GET, or with content_type, a form's (a POST if there's a body).
    A name no frame has is a window's: the one that took it, or else a new one that takes it,
@@ -1056,13 +1048,11 @@ static short whole(short i)
 }
 
 /* Load each frame that entries from+1 to to went to as it was at entry at: its last entry
-   by then after top, the window's own page, or else what its FRAMESET first gave it. With
-   check, nothing loads: true if a page one of them would replace has a form that's been
-   changed and not sent. */
-static Boolean replay(short from, short to, short at, short top, Boolean check)
+   by then after top, the window's own page, or else what its FRAMESET first gave it */
+static void replay(short from, short to, short at, short top)
 {
     short i, k;
-    for (i = from + 1; i <= to && (check || !stopped); i++) {
+    for (i = from + 1; i <= to && !stopped; i++) {
         const char *where = WHERE(i), *url = NULL;
         Frame *f;
         Page *p;
@@ -1070,26 +1060,28 @@ static Boolean replay(short from, short to, short at, short top, Boolean check)
         for (k = from + 1; k < i; k++) if (!strcmp(WHERE(k), where)) break;
         if (k < i || !*where) continue;    /* that frame's done already */
         for (k = at; k > top; k--) if (!strcmp(WHERE(k), where)) { url = br->history[k]; break; }
-        if (!(f = frame_of(where))) continue;
+        if (!(f = frame_of(where)) || !(p = page_of(f))) continue;
         if (!url) url = f->src;
         if (!url) continue;
-        if (check) {
-            Boolean unsent;
-            if (!f->page) continue;
-            p = pg;
-            pg = f->page;
-            unsent = forms_unsent();
-            pg = p;
-            if (unsent) return true;
-            continue;
-        }
-        if (!(p = page_of(f))) continue;
         snprintf(go_to, sizeof go_to, "%s", url);
         pg = p;
         coming_back = true;
         load(go_to, false, NULL, NULL, NULL);
     }
-    return false;
+}
+
+/* The page that Back or Forward to history entry to (a step from this one) loads into, as
+   frames_history does: the window's own, if it goes to another of the window's pages, or else
+   the frame of the entry it steps over. NULL if that frame has no page now. */
+Page *frames_history_page(short to)
+{
+    short from = br->hist_pos;
+    Frame *f;
+    frames_in_use = 1;
+    if (whole(from) != whole(to) && whole(to) >= 0) return &br->top;
+    f = frame_of(WHERE(to > from ? to : from));
+    if (f == &br->root) return &br->top;
+    return f ? f->page : NULL;
 }
 
 /* Back or Forward to history entry to, once the window has had frames: each frame that
@@ -1106,26 +1098,8 @@ void frames_history(short to)
         pg = &br->top;
         coming_back = true;
         load(url, false, NULL, NULL, NULL);
-        if (!stopped) replay(then, to, to, then, false);
+        if (!stopped) replay(then, to, to, then);
     } else {
-        replay(from < to ? from : to, from < to ? to : from, to, then, false);
+        replay(from < to ? from : to, from < to ? to : from, to, then);
     }
-}
-
-/* Whether Back or Forward to history entry to would replace a page with a form that's been
-   changed and not sent: the window's own page, if it goes, or else each frame's page that
-   frames_history would load again */
-Boolean frames_history_unsent(short to)
-{
-    short from = br->hist_pos, now = whole(from), then = whole(to);
-    Page *was = pg;
-    Boolean unsent;
-    frames_in_use = 1;
-    if (now != then && then >= 0) {
-        pg = &br->top;
-        unsent = forms_unsent();
-        pg = was;
-        return unsent;
-    }
-    return replay(from < to ? from : to, from < to ? to : from, to, then, true);
 }
