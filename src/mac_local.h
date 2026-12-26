@@ -1,5 +1,5 @@
 /* What Mill answers itself: its own pages (mill:), the Mac's files (file:), and its
-   settings, kept in System Folder:Preferences:Mill Settings. */
+   settings, kept in the Preferences file in Mill's own folder. */
 #ifndef MILL_LOCAL_H
 #define MILL_LOCAL_H
 
@@ -49,7 +49,12 @@ void setting_put(const char *name, const char *value);
 void put_setting(const char *name, long nlen, const char *value, long vlen);
 /* Where the settings file is (it may not exist yet) */
 OSErr settings_spec(FSSpec *spec);
+/* Saves the settings. If that fails in Mill's folder, it saves them in the old place instead. */
 OSErr settings_write(void);
+/* settings_load sets these: the file the settings are read from and saved to, and the old
+   one in the System Folder (or the Preferences folder) that's used if Mill's folder can't
+   be written (its name is empty when there's no other place to try) */
+extern FSSpec settings_at, settings_old;
 /* The font settings (mac_main.c): the proportional and the fixed font, each with a size.
    font_list fills out with the installed fonts' names (the fixed-width ones only, if
    fixed), sorted, and returns how many; fonts_choose reads the settings again. */

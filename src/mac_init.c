@@ -397,6 +397,126 @@ void plugins_init(void)
     url_schemes(scheme_list);
 }
 
+/* ------------------------------------------------------------ where the settings are */
+
+/* Mill keeps its files in its own folder, which may be on its Program Disk: the settings in
+   "Preferences", and its cookies in "Cookies". Mill 3.1 and earlier kept the settings in
+   "Mill Settings" in the Preferences folder, or the System Folder on System 6. */
+#define IS_FOLDER 0x10
+#define VOL_LOCKED 0x8080              /* ioVAtrb: locked by its switch, or by software */
+
+/* 1 if it's a file, 0 if nothing has its name, or -1 if a folder has it or it can't be told */
+static short file_there(const FSSpec *spec)
+{
+    CInfoPBRec pb;
+    Str63 name;
+    OSErr err;
+    memcpy(name, spec->name, spec->name[0] + 1);
+    memset(&pb, 0, sizeof pb);
+    pb.hFileInfo.ioNamePtr = name;
+    pb.hFileInfo.ioVRefNum = spec->vRefNum;
+    pb.hFileInfo.ioDirID = spec->parID;
+    err = PBGetCatInfoSync(&pb);
+    if (err == fnfErr) return 0;
+    return err == noErr && !(pb.hFileInfo.ioFlAttrib & IS_FOLDER) ? 1 : -1;
+}
+
+static Boolean vol_locked(short vref)
+{
+    HParamBlockRec pb;
+    memset(&pb, 0, sizeof pb);
+    pb.volumeParam.ioVRefNum = vref;
+    return PBHGetVInfoSync(&pb) != noErr || (pb.volumeParam.ioVAtrb & VOL_LOCKED);
+}
+
+/* Whether a file that's there can be written (not on a locked disk or a server's read-only folder) */
+static Boolean file_writable(const FSSpec *spec)
+{
+    short ref;
+    if (vol_locked(spec->vRefNum) || file_open(spec, fsRdWrPerm, &ref) != noErr) return false;
+    FSClose(ref);
+    return true;
+}
+
+static OSErr cat_move(const FSSpec *spec, long to_dir)
+{
+    CMovePBRec pb;
+    Str63 name;
+    memcpy(name, spec->name, spec->name[0] + 1);
+    memset(&pb, 0, sizeof pb);
+    pb.ioNamePtr = name;
+    pb.ioVRefNum = spec->vRefNum;
+    pb.ioDirID = spec->parID;
+    pb.ioNewDirID = to_dir;
+    return PBCatMoveSync(&pb);
+}
+
+/* Moves the file from to to. On one disk the File Manager moves it and renames it. From another
+   disk it's copied, and the old one is deleted. noErr once it's in its new place. */
+static OSErr move_file(const FSSpec *from, const FSSpec *to)
+{
+    FSSpec moved = *from;
+    short ref;
+    long len;
+    char *data;
+    OSErr err;
+    if (from->vRefNum == to->vRefNum) {
+        moved.parID = to->parID;
+        if (from->parID == to->parID || cat_move(from, to->parID) == noErr) {
+            if (file_rename(&moved, to->name) == noErr) return noErr;
+            if (from->parID != to->parID) cat_move(&moved, from->parID);
+        }
+    }
+    if ((err = file_open(from, fsRdPerm, &ref)) != noErr) return err;
+    GetEOF(ref, &len);
+    if (len > 16384) len = 16384;
+    if (!(data = malloc(len + 1))) err = memFullErr;
+    else err = FSRead(ref, &len, data);
+    FSClose(ref);
+    if (err == noErr && (err = file_create(to, 'ttxt', 'TEXT')) == noErr) {
+        if ((err = file_open(to, fsWrPerm, &ref)) == noErr) {
+            err = FSWrite(ref, &len, data);
+            FSClose(ref);
+            if (err == noErr) err = FlushVol(NULL, to->vRefNum);
+        }
+        if (err != noErr) file_delete(to);
+    }
+    free(data);
+    if (err == noErr) file_delete(from);
+    return err;
+}
+
+/* Finds the settings file, and moves an old one to Mill's folder. If Mill's folder can't
+   take it, the settings stay where they were. When both are there, the one beside Mill wins. */
+static void settings_place(void)
+{
+    FSSpec beside, old;
+    short vref, there = -1, was = 0;
+    long dir;
+    OSErr err;
+    old.name[0] = 0;
+    if (sys_folder(kPreferencesFolderType, &vref, &dir) == noErr &&
+        ((err = file_spec(vref, dir, "\pMill Settings", &old)) == noErr || err == fnfErr))
+        was = file_there(&old);
+    else old.name[0] = 0;
+    if (app_folder(&vref, &dir) == noErr && ((err = file_spec(vref, dir, "\pPreferences", &beside)) == noErr || err == fnfErr))
+        there = file_there(&beside);
+    if (there < 0 || (there == 0 && vol_locked(beside.vRefNum))) {
+        settings_at = old;                  /* Mill on a locked disk, or in a System 7 System Folder, where Preferences is a folder */
+        return;
+    }
+    settings_at = beside;
+    settings_old = old;
+    if (was != 1) return;
+    if (there == 1) {
+        if (file_writable(&beside)) { file_delete(&old); return; }
+    } else if (move_file(&old, &beside) == noErr) {
+        return;
+    }
+    settings_at = old;
+    settings_old.name[0] = 0;
+}
+
 /* ------------------------------------------------------------ settings */
 
 /* One name=value on each line; lines starting with # are notes */
@@ -408,6 +528,7 @@ void settings_load(void)
     short ref;
     long len;
     char *text, *p, *end;
+    settings_place();
     if (settings_spec(&spec) != noErr || file_open(&spec, fsRdPerm, &ref) != noErr) return;
     settings_found = true;
     GetEOF(ref, &len);
