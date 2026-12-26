@@ -578,3 +578,35 @@ const char *html_attr(const Doc *doc, const Node *n, const char *name)
 }
 
 Node *html_node(const Doc *doc, long i) { return NODE_AT(doc, i); }
+
+static int fold(int c) { return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c; }
+
+static int same_ci(const char *a, const char *b)
+{
+    while (*a && fold((unsigned char)*a) == fold((unsigned char)*b)) a++, b++;
+    return !*a && !*b;
+}
+
+long html_accesskey(const Doc *doc, int key)
+{
+    long i, p;
+    if (!(key = fold(key & 0xFF))) return -1;
+    for (i = 0; i < doc->nnodes; i++) {
+        const Node *n = NODE_AT(doc, i);
+        const char *v;
+        if (n->tag != TAG_A && n->tag != TAG_AREA && n->tag != TAG_INPUT && n->tag != TAG_SELECT && n->tag != TAG_TEXTAREA) continue;
+        if (!(v = html_attr(doc, n, "accesskey")) || fold((unsigned char)*v) != key) continue;
+        if (n->tag == TAG_A || n->tag == TAG_AREA) {
+            if (!html_attr(doc, n, "href") || html_attr(doc, n, "nohref")) continue;
+        } else if (html_attr(doc, n, "disabled") ||
+                   (n->tag == TAG_INPUT && (v = html_attr(doc, n, "type")) && same_ci(v, "hidden"))) continue;
+        /* Only a match pays for this walk up to the top */
+        for (p = n->parent; p >= 0; p = NODE_AT(doc, p)->parent) {
+            short t = NODE_AT(doc, p)->tag;
+            if (t == TAG_HEAD || t == TAG_TITLE || t == TAG_SCRIPT || t == TAG_STYLE || t == TAG_NOFRAMES ||
+                t == TAG_FRAMESET || t == TAG_IFRAME || (t == TAG_MAP && n->tag != TAG_AREA)) break;
+        }
+        if (p < 0) return i;
+    }
+    return -1;
+}

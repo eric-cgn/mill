@@ -2071,6 +2071,18 @@ static void te_click(Point p, Boolean shift, TEHandle te)
     dragging_te = NULL;
 }
 
+/* Scroll the page so a control is in view, and give where it is then. False if it isn't
+   laid out. */
+static Boolean reveal_control(long node, Rect *box)
+{
+    if (!control_box(node, box)) return false;
+    if (box->top < pg->view_r.top || box->bottom > pg->view_r.bottom) {
+        scroll_to(pg->scroll_y + (box->top - pg->view_r.top) - 20);
+        control_box(node, box);
+    }
+    return true;
+}
+
 /* Type in a field: a text field, password field, or text area */
 void focus_field(long i, const Point *click, Boolean shift)
 {
@@ -2088,11 +2100,7 @@ void focus_field(long i, const Point *click, Boolean shift)
     blur();
     TEDeactivate(br->url_te);
     br->focus = i;
-    if (!control_box(f->node, &box)) return;
-    if (box.top < pg->view_r.top || box.bottom > pg->view_r.bottom) {
-        scroll_to(pg->scroll_y + (box.top - pg->view_r.top) - 20);
-        control_box(f->node, &box);
-    }
+    if (!reveal_control(f->node, &box)) return;
     if (f->type != FIELD_PASSWORD) {
         Rect inner = text_part(f, box);
         te_ctl_style(br->field_te);
@@ -4786,17 +4794,20 @@ static const Run *waiting_image_at(Point p)
            pg->images[pg->image_of[r->text] - 1].state == IMAGE_WAITING ? r : NULL;
 }
 
-static void follow(const Run *r)
+/* Go where a link's HREF goes: the link of run r, or else of the A or AREA node */
+static void follow_href(const char *href, const Run *r, long node)
 {
     char target[300];
-    if (url_resolve(pg->page_url, pg->lay.links[r->link - 1], target, sizeof target)) {
+    if (url_resolve(pg->page_url, href, target, sizeof target)) {
         set_status("Mill can\325t open this kind of address.");
         return;
     }
     if (!may_follow(target)) { set_status(FILE_MSG); return; }
-    if (pg->targets & TARGET_LINKS) frames_go(target, r, -1, NULL, NULL);
+    if (pg->targets & TARGET_LINKS) frames_go(target, r, node, NULL, NULL);
     else go(target, true, pg->page_url);
 }
+
+static void follow(const Run *r) { follow_href(pg->lay.links[r->link - 1], r, -1); }
 
 /* A run's box in the window */
 static Boolean run_box(const Run *r, Rect *box)
@@ -5181,6 +5192,14 @@ static void choose_option(Field *f, const Rect *box)
     draw_view();
 }
 
+/* A Reset button: the form's fields go back to the page's own values */
+static void reset_form(long form)
+{
+    if (br->focus >= 0 && br->cur->forms.fields[br->focus].form == form) { TEDeactivate(br->field_te); br->focus = -1; TEActivate(br->url_te); }
+    forms_reset(&pg->forms, &pg->doc, form);
+    draw_view();
+}
+
 /* A click on a form control: true if it was one */
 static Boolean click_control(Point p, EventRecord *ev)
 {
@@ -5199,11 +5218,7 @@ static Boolean click_control(Point p, EventRecord *ev)
         if (press(&box)) submit(f->form, i, p.h - box.left, p.v - box.top);
         break;
     case FIELD_RESET:
-        if (press(&box)) {
-            if (br->focus >= 0 && br->cur->forms.fields[br->focus].form == f->form) { TEDeactivate(br->field_te); br->focus = -1; TEActivate(br->url_te); }
-            forms_reset(&pg->forms, &pg->doc, f->form);
-            draw_view();
-        }
+        if (press(&box)) reset_form(f->form);
         break;
     case FIELD_SELECT:
         if (list_rows(f) && f->noptions <= list_rows(f)) {
@@ -6268,6 +6283,78 @@ static void do_mouse(EventRecord *ev)
     }
 }
 
+/* ------------------------------------------------------------ access keys */
+
+/* The character a key makes with no Shift or Option. Option-Command and a letter gives the
+   Option character, so the key code is looked up in the keyboard's own layout (its KCHR). */
+static unsigned char plain_key(const EventRecord *ev)
+{
+    short id = (short)GetScriptVariable((short)GetScriptManagerVariable(smKeyScript), smScriptKeys);
+    Handle h;
+    uint32_t state = 0, c;
+    /* The ID goes through a register here. Passed straight from one call to the next, GCC
+       read it from the wrong place on the stack. */
+    __asm__("" : "+d"(id));
+    if (!(h = GetResource('KCHR', id)) || !*h) return (unsigned char)(ev->message & charCodeMask);
+    c = KeyTranslate(*h, (uint16_t)((ev->message & keyCodeMask) >> 8), &state);
+    return (unsigned char)(c & 0xFF ? c : c >> 16);
+}
+
+static int key_wanted;          /* access_key: the key, */
+static Page *key_page;          /* the page that gives it to something, */
+static long key_node;           /* and the element it gives it to */
+
+/* For frames_each: the first page after the chosen one, in the frames' order, whose page
+   gives the key to something */
+static void key_in_page(void)
+{
+    if (!key_page && pg != br->cur && pg->have_page && (key_node = html_accesskey(&pg->doc, key_wanted)) >= 0) key_page = pg;
+}
+
+/* Option-Command and a key that a page gives to a link or a form control with ACCESSKEY
+   (HTML 4.0). The chosen frame's page is looked in first, and then the window's other
+   frames in order. It does what a click would do. A link or an AREA is followed, a button
+   is pressed, and a text field gets the keyboard. True if a page gives the key to
+   something. */
+static Boolean access_key(EventRecord *ev)
+{
+    long i;
+    short tag;
+    Field *f;
+    Rect box;
+    RgnHandle save;
+    unsigned long t;
+    pg = br->cur;
+    key_wanted = plain_key(ev);
+    key_page = NULL;
+    if (pg->have_page && (key_node = html_accesskey(&pg->doc, key_wanted)) >= 0) key_page = pg;
+    else if (br->root.kids || br->top.niframes) frames_each(&br->root, key_in_page);
+    if (!key_page) return false;
+    if (ev->what != keyDown) return true;   /* holding the keys down does it once */
+    choose_page(key_page);
+    tag = NODE(&pg->doc, key_node)->tag;
+    if (tag == TAG_A || tag == TAG_AREA) { follow_href(html_attr(&pg->doc, NODE(&pg->doc, key_node), "href"), NULL, key_node); return true; }
+    if ((i = forms_find(&pg->forms, key_node)) < 0 || !reveal_control(key_node, &box)) return true;
+    f = &pg->forms.fields[i];
+    if (f->type == FIELD_TEXT || f->type == FIELD_PASSWORD || f->type == FIELD_TEXTAREA) { focus_field(i, NULL, false); return true; }
+    /* A menu or list is only scrolled into view. Its pop-up menu would close at once with
+       the mouse button up, and could choose whatever item came up under the pointer. */
+    if (f->type == FIELD_SELECT) return true;
+    /* A button shows itself pressed for a moment, as a dialog's button does for Return */
+    save = clip_to(&pg->shown_r);
+    InvertRect(&box);
+    Delay(8, &t);
+    InvertRect(&box);
+    unclip(save);
+    switch (f->type) {
+    case FIELD_CHECKBOX: case FIELD_RADIO: forms_click(&pg->forms, &pg->doc, i); draw_view(); break;
+    case FIELD_SUBMIT: case FIELD_IMAGE: submit(f->form, i, 0, 0); break;
+    case FIELD_RESET: reset_form(f->form); break;
+    case FIELD_FILE: choose_file(f); draw_view(); break;
+    }
+    return true;
+}
+
 static void do_key(EventRecord *ev)
 {
     char c = ev->message & charCodeMask;
@@ -6285,6 +6372,7 @@ static void do_key(EventRecord *ev)
         if (c == '=') c = '+';          /* Command-equals is Command-plus without Shift; Command-Shift-minus is minus */
         if (c == '_') c = '-';
         if (br && (ev->modifiers & optionKey) && option_digit(ev) >= 0) { bookmark_dialog(option_digit(ev)); return; }
+        if (br && (ev->modifiers & optionKey) && access_key(ev)) return;
         refresh_menus();
         do_menu(MenuKey(c));
         return;

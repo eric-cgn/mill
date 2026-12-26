@@ -1511,6 +1511,49 @@ static void test_imagemaps(void)
     html_free(&d);
 }
 
+static void test_accesskey(void)
+{
+    Doc d;
+    const char *html =
+        "<HTML><HEAD><TITLE>Keys</TITLE></HEAD><BODY>"
+        "<A NAME=top ACCESSKEY=t>no HREF</A>"
+        "<A HREF=news.html ACCESSKEY=N>News</A>"
+        "<A HREF=second.html ACCESSKEY=n>Second</A>"
+        "<NOFRAMES><A HREF=noframes.html ACCESSKEY=F>F</A></NOFRAMES>"
+        "<IFRAME SRC=in.html><A HREF=iframe.html ACCESSKEY=I>I</A></IFRAME>"
+        "<A HREF=frames.html ACCESSKEY=f>F</A>"
+        "<IMG SRC=map.gif USEMAP=#m><MAP NAME=m><AREA NOHREF ACCESSKEY=m><AREA HREF=area.html ACCESSKEY=M>"
+        "<A HREF=inmap.html ACCESSKEY=x></A></MAP>"
+        "<FORM><INPUT TYPE=hidden NAME=h ACCESSKEY=h><INPUT TYPE=Hidden NAME=h2 ACCESSKEY=h>"
+        "<INPUT NAME=q ACCESSKEY=Q><INPUT TYPE=checkbox NAME=c ACCESSKEY=c DISABLED>"
+        "<INPUT TYPE=checkbox NAME=c2 ACCESSKEY=C><TEXTAREA NAME=t ACCESSKEY=1></TEXTAREA>"
+        "<SELECT NAME=s ACCESSKEY=/><OPTION>one</SELECT><INPUT TYPE=submit ACCESSKEY=\"\">"
+        "</FORM></BODY></HTML>";
+    long n;
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    /* the first of two links with the same key, in either case */
+    CHECK((n = html_accesskey(&d, 'n')) >= 0 && !strcmp(html_attr(&d, NODE(&d, n), "href"), "news.html"));
+    CHECK(html_accesskey(&d, 'N') == n);
+    /* an A with no HREF can't be followed */
+    CHECK(html_accesskey(&d, 't') < 0);
+    /* NOFRAMES and an IFRAME's own text aren't shown */
+    CHECK((n = html_accesskey(&d, 'F')) >= 0 && !strcmp(html_attr(&d, NODE(&d, n), "href"), "frames.html"));
+    CHECK(html_accesskey(&d, 'i') < 0);
+    /* an AREA in its MAP, after one with NOHREF, but not an A in the MAP */
+    CHECK((n = html_accesskey(&d, 'm')) >= 0 && NODE(&d, n)->tag == TAG_AREA && !strcmp(html_attr(&d, NODE(&d, n), "href"), "area.html"));
+    CHECK(html_accesskey(&d, 'x') < 0);
+    /* form controls, but not hidden or disabled ones */
+    CHECK(html_accesskey(&d, 'h') < 0);
+    CHECK((n = html_accesskey(&d, 'q')) >= 0 && NODE(&d, n)->tag == TAG_INPUT && !strcmp(html_attr(&d, NODE(&d, n), "name"), "q"));
+    CHECK((n = html_accesskey(&d, 'c')) >= 0 && !strcmp(html_attr(&d, NODE(&d, n), "name"), "c2"));
+    CHECK((n = html_accesskey(&d, '1')) >= 0 && NODE(&d, n)->tag == TAG_TEXTAREA);
+    CHECK((n = html_accesskey(&d, '/')) >= 0 && NODE(&d, n)->tag == TAG_SELECT);
+    /* a key nothing has, and an empty ACCESSKEY, which no key can match */
+    CHECK(html_accesskey(&d, 'z') < 0);
+    CHECK(html_accesskey(&d, 0) < 0);
+    html_free(&d);
+}
+
 static void test_isindex(void)
 {
     Doc d;
@@ -2708,6 +2751,7 @@ int main(void)
     test_bgcolor();
     test_filetypes();
     test_imagemaps();
+    test_accesskey();
     test_isindex();
     test_frames();
     test_cookies();

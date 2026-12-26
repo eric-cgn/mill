@@ -66,5 +66,10 @@ long html_text_bound(const char *src, long len);
 const char *html_attr(const Doc *doc, const Node *n, const char *name);
 Node *html_node(const Doc *doc, long i);
 int html_tag(const char *name, int len);
+/* The first element on the page that HTML 4.0's ACCESSKEY gives the key key, or -1. Letters
+   match without case. It must be one a key can work: a link or AREA with an HREF, or a form
+   control that isn't hidden or disabled, and not inside something a page doesn't show, such
+   as a SCRIPT, NOFRAMES, or an IFRAME's text for browsers without them. */
+long html_accesskey(const Doc *doc, int key);
 
 #endif
