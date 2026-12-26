@@ -47,15 +47,22 @@ typedef struct {
        whole number of pixels, as in a font at a size it has a strike of), so a run that grows
        by a word needn't be measured again whole; 0 if not (a scaled font). May be NULL: never. */
     int (*adds_up)(void *ctx, const MStyle *s);
+    /* With margins set, the page's margins are margin_w at the sides and margin_h at the top
+       and bottom (a FRAME's MARGINWIDTH and MARGINHEIGHT), zoomed; otherwise 8 pixels */
+    char margins;
+    short margin_w, margin_h;
 } Metrics;
 
-enum { RUN_TEXT, RUN_GEN, RUN_RULE, RUN_IMAGE, RUN_CONTROL, RUN_MARK };
+enum { RUN_TEXT, RUN_GEN, RUN_RULE, RUN_IMAGE, RUN_CONTROL, RUN_MARK, RUN_FRAME };
 
 /* RUN_MARK: a bullet drawn as a shape in a box width wide (x, width), on the line's baseline:
    face is MARK_DISC, MARK_CIRCLE, or MARK_SQUARE (UL TYPE); font and size are the item's text style */
 enum { MARK_DISC, MARK_CIRCLE, MARK_SQUARE };
 
-/* RUN_IMAGE and RUN_CONTROL: text is the IMG (or INPUT, SELECT, TEXTAREA) node, size its
+/* RUN_FRAME is an IFRAME, placed as an image is: WIDTH and HEIGHT, 300 by 150 if they're not
+   given, and a border of 1 unless FRAMEBORDER is 0. Its own page shows in it, so what's inside
+   the tag (for browsers without IFRAMEs) isn't laid out, and neither is NOFRAMES's.
+   RUN_IMAGE and RUN_CONTROL: text is the IMG (or INPUT, SELECT, TEXTAREA) node, size its
    height, font its height above the baseline, and face an image's border width.
    color is the run's FONT COLOR, an index into Layout.col, or 0 for the page's text color,
    or for a link the link color. back is the BGCOLOR of the table cell it's in, or 0 for
