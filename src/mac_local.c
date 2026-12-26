@@ -330,21 +330,27 @@ int bookmark(int n, char *url, int url_size, char *title, int title_size)
     return 1;
 }
 
-void bookmark_put(int n, const char *url, const char *title)
+/* False if memory was too short to keep it */
+static Boolean put_bookmark(int n, const char *url, const char *title)
 {
     char *v, *c;
+    Boolean kept;
     long ul = strcspn(url ? url : "", " \r\n");
-    if (!(v = malloc(ul + strlen(title ? title : "") + 2))) return;
+    if (!(v = malloc(ul + strlen(title ? title : "") + 2))) return false;
     v[0] = 0;
     if (url && ul) sprintf(v, "%.*s %s", (int)ul, url, title ? title : "");
     for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one line in the settings file */
     bookmark_save(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n, v);
+    kept = !strcmp(bookmark_get(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n), v);
     free(v);
+    return kept;
 }
+
+void bookmark_put(int n, const char *url, const char *title) { put_bookmark(n, url, title); }
 
 OSErr bookmark_set(int n, const char *url, const char *title)
 {
-    bookmark_put(n, url, title);
+    if (!put_bookmark(n, url, title)) return memFullErr;
     return settings_write();
 }
 
