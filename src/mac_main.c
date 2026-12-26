@@ -119,13 +119,22 @@ static void watch_cursor(void)
     if (c) SetCursor(*c);
 }
 
-/* Drawing limited to r, within the part of the page that shows; returns the clip to put back */
+/* Drawing limited to r, within the part of the page that shows and within the clip already
+   set, so a part of the page drawn again (draw_page_area) stays in its part; returns the clip
+   to put back */
 RgnHandle clip_to(const Rect *r)
 {
-    RgnHandle save = keep_clip();
+    RgnHandle save = keep_clip(), in;
     Rect c;
     SectRect(r, &pg->shown_r, &c);
-    ClipRect(&c);
+    if (save && (in = NewRgn())) {
+        RectRgn(in, &c);
+        SectRgn(in, save, in);
+        SetClip(in);
+        DisposeRgn(in);
+    } else {
+        ClipRect(&c);
+    }
     return save;
 }
 
@@ -1953,10 +1962,22 @@ static void keep_typing(void)
 static void blur(void)
 {
     if (br->focus >= 0) {
+        Page *was = pg;
+        long i = br->focus;
+        Rect box;
+        GrafPtr old;
         keep_typing();
         TEDeactivate(br->field_te);
         br->focus = -1;
         br->focus_shown = false;
+        /* TextEdit draws a line a pixel to the right of where the page draws a field's text,
+           so the field is drawn again as the page draws it */
+        pg = br->cur;
+        GetPort(&old);
+        SetPort(br->win);
+        if (control_box(br->cur->forms.fields[i].node, &box)) draw_page_area(&box);
+        SetPort(old);
+        pg = was;
     }
     if (br->focus < -1) {
         br->focus = -1;
