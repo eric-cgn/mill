@@ -1086,9 +1086,13 @@ static Field *field_of(long node)
     return i >= 0 ? &pg->forms.fields[i] : NULL;
 }
 
+/* A button's label: a BUTTON's text, else its VALUE, else a word for what it does */
 static const char *button_label(const Field *f)
 {
+    static char text[64];
     const char *v = html_attr(&pg->doc, NODE(&pg->doc, f->node), "value");
+    forms_option_label(&pg->doc, f->node, text, sizeof text);
+    if (*text) return text;
     if (v && *v) return v;
     if (f->type == FIELD_RESET) return "Reset";
     if (f->type == FIELD_IMAGE && (v = html_attr(&pg->doc, NODE(&pg->doc, f->node), "alt")) && *v) return v;
@@ -1116,7 +1120,7 @@ static int qd_control_size(void *ctx, long node, short *w, short *h, short *asc)
         *w = *h = CT(11);
         *asc = CT(10);
         return 1;
-    case FIELD_SUBMIT: case FIELD_RESET: case FIELD_IMAGE: {
+    case FIELD_SUBMIT: case FIELD_RESET: case FIELD_IMAGE: case FIELD_BUTTON: {
         const char *l = button_label(f);
         *w = TextWidth((Ptr)l, 0, strlen(l)) + CD(16);
         break;
@@ -1318,7 +1322,7 @@ static void draw_control(const Run *r, short top)
         FrameOval(&box);
         if (f->checked) { Rect dot = box; InsetRect(&dot, CD(3), CD(3)); PaintOval(&dot); }
         break;
-    case FIELD_SUBMIT: case FIELD_RESET: case FIELD_IMAGE:
+    case FIELD_SUBMIT: case FIELD_RESET: case FIELD_IMAGE: case FIELD_BUTTON:
         draw_button(&box, button_label(f));
         break;
     case FIELD_SELECT:
@@ -5223,6 +5227,9 @@ static Boolean click_control(Point p, EventRecord *ev)
         if (PtInRect(p, &button) && press(&button)) { choose_file(f); draw_view(); }
         break;
     }
+    case FIELD_BUTTON:
+        press(&box);
+        break;
     default:
         focus_field(i, &p, (ev->modifiers & shiftKey) != 0);
     }

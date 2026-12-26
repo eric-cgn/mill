@@ -5,10 +5,10 @@
 #include "html.h"
 
 enum { FIELD_TEXT, FIELD_PASSWORD, FIELD_HIDDEN, FIELD_CHECKBOX, FIELD_RADIO, FIELD_SUBMIT, FIELD_RESET,
-       FIELD_IMAGE, FIELD_FILE, FIELD_TEXTAREA, FIELD_SELECT };
+       FIELD_IMAGE, FIELD_FILE, FIELD_TEXTAREA, FIELD_SELECT, FIELD_BUTTON };
 
 typedef struct {
-    long node;          /* the INPUT, SELECT or TEXTAREA */
+    long node;          /* the INPUT, SELECT, TEXTAREA or BUTTON */
     long form;          /* its FORM, or -1 for a control outside any form */
     char type;
     char checked;       /* checkboxes and radio buttons */

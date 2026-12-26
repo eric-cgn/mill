@@ -199,11 +199,12 @@ static void test_parse_room(void)
         "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\">",
         "<isindex><isindex><isindex><isindex><isindex><isindex>", "<scripts>x</scripts>y", "<!--x--y-->z<!-->w", "<!x>y<?z>w",
         "&amp;&lt;&gt;&eacute;\xC3\xA9\xE2\x80\x99", "<a href='x'\"y\">z", "<title>no end", "<script>no end",
+        "<button>no end", "<button>a<b>b</b><img src=x><p>c</button>d", "<BUTTON x=\">\">a&amp;b</BUTTON>", "<button><textarea>x</textarea><isindex><script>y</button>z",
     };
     static const char *const pieces[] = {
         "<", ">", "/", "!", "?", "-", "--", "=", "\"", "'", " ", "\t", "\r\n", "a", "b", "p", "x", "&", ";", "&amp;", "&lt",
         "#", "\xC3\xA9", "\xE2\x80", "<script>", "</script>", "<style>", "</STYLE>", "<title>", "</title>", "<textarea>",
-        "</textarea>", "<isindex>", "<ISINDEX prompt=", "<!--", "-->", "<a ", "<p>", "</a>", "<input ", "<br>",
+        "</textarea>", "<button>", "</button>", "<isindex>", "<ISINDEX prompt=", "<!--", "-->", "<a ", "<p>", "</a>", "<input ", "<br>",
     };
     static const char alphabet[] = "<<<>>/!?-=\"' \tabpIi&;#x";
     char page[400];
@@ -1486,6 +1487,78 @@ static void test_image_fit(void)
     CHECK(image_fit(4000, 3000, 400, 0, &w, &h) == 0 && w == 400 && h == 300);  /* a large file drawn small is fine */
 }
 
+/* A BUTTON is a push button whose label is the text inside it, and its contents never
+   show as page text, even with a P or an image inside */
+static void test_buttons(void)
+{
+    const char *html = "<P>Before <FORM ACTION=go.html><P><INPUT NAME=q VALUE=hi>"
+        "<BUTTON NAME=a VALUE=1>  Go\r\n<B>now</B><IMG SRC=x.gif> </BUTTON>"
+        "<BUTTON TYPE=submit NAME=b VALUE=2>Second</BUTTON>"
+        "<BUTTON TYPE=RESET>Clear</BUTTON><BUTTON TYPE=button NAME=c VALUE=3>Nothing</BUTTON>"
+        "<BUTTON NAME=d VALUE=4 DISABLED>Off</BUTTON><BUTTON NAME=e VALUE=Five><P>Para</BUTTON>"
+        "<BUTTON TYPE=odd NAME=f VALUE=6></BUTTON></FORM><BUTTON NAME=g>Outside</BUTTON> after.";
+    Doc d;
+    Forms F;
+    Layout L;
+    Submission sub;
+    char label[100];
+    long i;
+    int controls = 0, leaked = 0, kept = 0;
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(forms_build(&F, &d) == 0);
+    CHECK(F.n == 9);
+    if (F.n != 9) { forms_free(&F); html_free(&d); return; }
+    forms_option_label(&d, F.fields[1].node, label, sizeof label);
+    CHECK(!strcmp(label, "Go now"));
+    forms_option_label(&d, F.fields[6].node, label, sizeof label);
+    CHECK(!strcmp(label, "Para"));
+    forms_option_label(&d, F.fields[7].node, label, sizeof label);
+    CHECK(!label[0]);   /* empty: the Mac side falls back to VALUE */
+    CHECK(F.fields[0].type == FIELD_TEXT && F.fields[1].type == FIELD_SUBMIT && F.fields[2].type == FIELD_SUBMIT);
+    CHECK(F.fields[3].type == FIELD_RESET && F.fields[4].type == FIELD_BUTTON);
+    CHECK(F.fields[5].type == FIELD_SUBMIT && F.fields[5].disabled);
+    CHECK(F.fields[6].type == FIELD_SUBMIT && F.fields[7].type == FIELD_SUBMIT);
+    CHECK(F.fields[8].type == FIELD_BUTTON && F.fields[8].form == -1);
+    /* only the button pressed is sent */
+    CHECK(forms_submit(&F, &d, F.fields[1].form, 1, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi&a=1"));
+    submission_free(&sub);
+    CHECK(forms_submit(&F, &d, F.fields[2].form, 2, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi&b=2"));
+    submission_free(&sub);
+    CHECK(forms_submit(&F, &d, F.fields[6].form, 6, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi&e=Five"));
+    submission_free(&sub);
+    /* Return in the text field sends no button at all */
+    CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi"));
+    submission_free(&sub);
+    /* a reset button resets its form, as INPUT TYPE=RESET does */
+    CHECK(forms_set_value(&F.fields[0], "typed") == 0);
+    CHECK(forms_changed(&F, &d));
+    forms_reset(&F, &d, F.fields[3].form);
+    CHECK(!strcmp(F.fields[0].value, "hi") && !forms_changed(&F, &d));
+    /* each BUTTON is one control, and none of their text is on the page */
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    for (i = 0; i < L.nruns; i++) {
+        const Run *r = &L.runs[i];
+        if (r->kind == RUN_CONTROL && NODE(&d, r->text)->tag == TAG_BUTTON) controls++;
+        if (r->kind == RUN_IMAGE) leaked++;
+        if (r->kind == RUN_TEXT) {
+            static const char *const inside[] = { "Go", "now", "Second", "Clear", "Nothing", "Off", "Para", "Outside" };
+            unsigned k;
+            for (k = 0; k < sizeof inside / sizeof inside[0]; k++)
+                if (r->len >= (long)strlen(inside[k]) && !memcmp(d.text + r->text, inside[k], strlen(inside[k]))) leaked++;
+            if ((r->len >= 6 && !memcmp(d.text + r->text, "Before", 6)) || (r->len >= 6 && !memcmp(d.text + r->text, "after.", 6))) kept++;
+        }
+    }
+    CHECK(controls == 8 && leaked == 0 && kept == 2);
+    layout_free(&L);
+    forms_free(&F);
+    html_free(&d);
+}
+
+
 static void test_imagemaps(void)
 {
     Doc d;
@@ -2709,6 +2782,7 @@ int main(void)
     test_filetypes();
     test_imagemaps();
     test_isindex();
+    test_buttons();
     test_frames();
     test_cookies();
     test_urls();
