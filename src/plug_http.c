@@ -90,7 +90,7 @@ typedef struct {
 
 typedef struct {
     char head[4096];        /* the reply's first bytes: its head, which must fit */
-    char start[600];
+    char start[URL_MAX + 64];   /* the request line, whose address may be a proxy's whole one, and Accept */
     char server[300];       /* "http://host:port" or "proxy host:port" */
     char keys[256];         /* AskLogin's: the realm's key, and the folder's for Basic (MillRequest.loginKey's size) */
     char name[64], pass[64];
