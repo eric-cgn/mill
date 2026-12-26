@@ -3850,6 +3850,7 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
                         return FETCH_FAILED;
                     }
                     if (err == paramErr) { forget_logins(addr_pass, typed_pass); return FETCH_BAD_URL; }
+                    if (err == millTooLong) { forget_logins(addr_pass, typed_pass); return FETCH_TOO_LONG; }
                     if (err == PLUGIN_ASKED) {
                         /* it needs a login: the person's, asked once per action (asked
                            again after the dialog is a Cancel); else its page, or nothing */
@@ -4434,7 +4435,8 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
         goto done;
     }
     if (err == FETCH_TOO_LONG) {
-        /* a redirect to an address too long to open: nothing was asked of it */
+        /* a redirect to an address too long to open, or one too long for its Plug-In:
+           nothing was asked of it */
         show_url(pg->page_url);
         set_status(URL_TOO_LONG);
         goto done;

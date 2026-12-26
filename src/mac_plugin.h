@@ -90,6 +90,7 @@ typedef struct {
 const PluginAsked *plugin_asked(void);
 /* ...and when it called EndedEarly: what it wrote is cut off */
 #define PLUGIN_CUT (-30003)
+/* (-30004 is millTooLong, MillPlugIn.h's: plugin_request passes it on) */
 /* What was typed for keys (NULL: nothing), offered by SavedLogin for the requests that
    follow until it's cleared */
 void plugin_login_typed(const char *keys, const char *user, const char *pass);
