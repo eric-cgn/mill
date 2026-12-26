@@ -2117,7 +2117,11 @@ static void fit_te(const Field *f, const Rect *inner, Boolean fresh)
     dest->right = dest->left + (area ? w : 2000);   /* a one-line field is one long line */
     dest->bottom = dest->top + (view.bottom - view.top);
     if (rewrap) TECalText(te);
-    if (!area && !fresh) OffsetRect(&(*te)->destRect, caret_shift(te), 0);
+    if (!area && !fresh) {
+        /* caret_shift can move memory as it measures, so it runs before *te is used */
+        short d = caret_shift(te);
+        OffsetRect(&(*te)->destRect, d, 0);
+    }
 }
 
 /* After a layout: the field being typed in, if it's on this page, is fitted to it at once,
@@ -2664,7 +2668,7 @@ static void read_head(Response *r)
 }
 
 static void pstr_of(const char *c, Str255 p);
-static const char *request_headers(const Url *u, const char *referer);
+static Handle request_headers(const Url *u, const char *from, const char *target, const char *range);
 
 static Boolean gzipped(const Response *r) { return r->encoding[0] && prefix_ci(r->encoding, "gzip", 4); }
 
@@ -2864,17 +2868,19 @@ static long range_read(void *ref, unsigned long at, char *p, long n)
     Response *r = ref;
     RangeRead g;
     Url with = *r->req;
-    char headers[1700], *bare, owner[32], key[AUTH_KEYS];
+    char range[48], *bare, owner[32], key[AUTH_KEYS];
+    Handle hb;
     OSErr err;
     memset(&g, 0, sizeof g);
     g.p = p;
     g.want = n;
-    if (!(bare = malloc(strcspn(r->url, "#") + 1))) return -1;
+    sprintf(range, "Range: bytes=%lu-%lu", at, at + n - 1);
+    if (!(hb = request_headers(r->req, NULL, NULL, range))) return -1;
+    if (!(bare = malloc(strcspn(r->url, "#") + 1))) { DisposeHandle(hb); return -1; }
     sprintf(bare, "%.*s", (int)strcspn(r->url, "#"), r->url);
-    snprintf(headers, sizeof headers, "%s%sRange: bytes=%lu-%lu", request_headers(r->req, NULL),
-             request_headers(r->req, NULL)[0] ? "\r\n" : "", at, at + n - 1);
     /* the window's page's server: a part borrows its kept connection, if any */
-    err = plugin_request(&with, bare, headers, NULL, NULL, range_collect, &g, "", owner, key, br, false);
+    err = plugin_request(&with, bare, *hb, NULL, NULL, range_collect, &g, "", owner, key, br, false);
+    DisposeHandle(hb);
     free(bare);
     if (err != noErr || stopped) return -1;
     if (!g.part) { r->range_failed = true; return -1; }
@@ -3699,22 +3705,35 @@ static void split_response(const char *b, long len, Head *h)
 }
 
 
-/* The extra header lines for a request: the User-Agent, the page it came from (referer,
-   or NULL), and cookies. A login is the Plug-In's to send. */
-static const char *request_headers(const Url *u, const char *referer)
+/* The extra header lines for a request, in a block of their own high in the heap, sized
+   for this request: the User-Agent, the Referer for target when it comes from the page at
+   from (url_referer, or none if from is NULL), cookies, and range ("" for none). A login is
+   the Plug-In's to send. The caller disposes of the block as soon as the request has been
+   made. NULL if memory is short. */
+static Handle request_headers(const Url *u, const char *from, const char *target, const char *range)
 {
-    static char headers[1600];
+    long ref = from ? strlen(from) + 1 : 0, n = 0;
+    Handle hb = high_block(12 + 140 + 11 + ref + 10 + JAR_HEADER_MAX + 2 + strlen(range) + 1);
+    char *h;
     unsigned long now;
-    int n = 0;
+    int k;
+    if (!hb) return NULL;
+    h = *hb;
     ReadDateTime(&now);  /* the trap: GetDateTime is a low-memory read GCC flags */
-    headers[0] = 0;
-    if (user_agent()[0]) n = snprintf(headers, 160, "User-Agent: %.140s", user_agent());
-    if (referer) n += snprintf(headers + n, 320, "%sReferer: %.300s", n ? "\r\n" : "", referer);
-    if (url_is_web(u->scheme) && accept_cookies() &&
-        jar_header(&jar, u->host, u->path_root ? "/" : u->path, u->scheme == SCHEME_HTTPS, now, headers + n + (n ? 10 : 8), 1024) > 0) {
-        memcpy(headers + n, n ? "\r\nCookie: " : "Cookie: ", n ? 10 : 8);
+    h[0] = 0;
+    if (user_agent()[0]) n = sprintf(h, "User-Agent: %.140s", user_agent());
+    if (from && url_referer(from, target, h + n + (n ? 11 : 9), (int)ref)) {
+        memcpy(h + n, n ? "\r\nReferer: " : "Referer: ", n ? 11 : 9);
+        n += strlen(h + n);
     }
-    return headers;
+    h[n] = 0;
+    if (url_is_web(u->scheme) && accept_cookies() &&
+        (k = jar_header(&jar, u->host, u->path_root ? "/" : u->path, u->scheme == SCHEME_HTTPS, now, h + n + (n ? 10 : 8), JAR_HEADER_MAX)) > 0) {
+        memcpy(h + n, n ? "\r\nCookie: " : "Cookie: ", n ? 10 : 8);
+        n += (n ? 10 : 8) + k;
+    }
+    if (range[0]) sprintf(h + n, "%s%s", n ? "\r\n" : "", range);
+    return hb;
 }
 
 static char asked[140];    /* the host of the last request, for saying what went wrong */
@@ -3785,18 +3804,11 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
         resp->sink.save = reply_save;
         response_release(resp);     /* while the reply comes (collect) */
         if (u->scheme != SCHEME_MILL) {
-            char referer[300];
-            Boolean refer = from && url_referer(from, target, referer, sizeof referer);
-            const char *headers = request_headers(u, refer ? referer : NULL);
-            if (resp->ranged) {
-                /* a part: the rest of a download, or its first bytes again */
-                static char with_range[1700];
-                char range[48];
-                if (resp->range_last >= 0) sprintf(range, "Range: bytes=%ld-%ld", resp->range_first, resp->range_last);
-                else sprintf(range, "Range: bytes=%ld-", resp->range_first);
-                snprintf(with_range, sizeof with_range, "%s%s%s", headers, headers[0] ? "\r\n" : "", range);
-                headers = with_range;
-            }
+            char range[48];
+            range[0] = 0;
+            /* a part: the rest of a download, or its first bytes again */
+            if (resp->ranged && resp->range_last >= 0) sprintf(range, "Range: bytes=%ld-%ld", resp->range_first, resp->range_last);
+            else if (resp->ranged) sprintf(range, "Range: bytes=%ld-", resp->range_first);
             {
                 /* every scheme but mill: is a Plug-In's (http: and https: too). A page may only
                    use plugin://NAME/ if NAME marked it as its own; typed addresses and mill:
@@ -3814,13 +3826,21 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
                 } else {
                     Url with = *u;
                     char key[AUTH_KEYS], *bare;
+                    /* the header lines live only while the request is made: they go before
+                       the reply is read into a page */
+                    Handle hb = request_headers(u, from, target, range);
                     strcpy(with.user, addr_user);
                     strcpy(with.pass, addr_pass);
                     if (body) body_rewind(body);    /* asked again: from the start */
                     /* the address without its fragment: a member's path is the format's */
-                    if (!(bare = malloc(strcspn(target, "#") + 1))) { forget_logins(addr_pass, typed_pass); return memFullErr; }
+                    if (!hb || !(bare = malloc(strcspn(target, "#") + 1))) {
+                        if (hb) DisposeHandle(hb);
+                        forget_logins(addr_pass, typed_pass);
+                        return memFullErr;
+                    }
                     sprintf(bare, "%.*s", (int)strcspn(target, "#"), target);
-                    err = plugin_request(&with, bare, headers, content_type, body, collect, resp, owner, resp->owner, key, br, page);
+                    err = plugin_request(&with, bare, *hb, content_type, body, collect, resp, owner, resp->owner, key, br, page);
+                    DisposeHandle(hb);
                     free(bare);
                     memset(with.pass, 0, sizeof with.pass);
                     if (err == PLUGIN_CUT) { resp->closed = true; err = noErr; }   /* shown as far as it came */
@@ -4207,9 +4227,11 @@ static Boolean same_page(const char *url, int how, Boolean record, const char *f
     size_t n = doc_part(url);
     const char *frag = url[n] == '#' ? url + n : NULL;
     long i;
-    if (!pg->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || !url_scroll_only(url, pg->page_url, how) ||
-        !url_set(&pg->page_url, url))
+    char *was = pg->page_url;   /* from may be this, so it's freed only after remember */
+    if (!pg->have_page || strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE)) == 0 || !url_scroll_only(url, pg->page_url, how))
         return false;
+    pg->page_url = NULL;
+    if (!url_set(&pg->page_url, url)) { pg->page_url = was; return false; }
     coming_back = false;
     forms_kept = false;     /* the page's fields stay as they are */
     blur();
@@ -4221,6 +4243,7 @@ static Boolean same_page(const char *url, int how, Boolean record, const char *f
     }
     show_url(url);
     if (record) remember(url, from ? from : "");
+    if (was != no_url) free(was);
     update_scroll();
     redraw_page();
     return true;
@@ -4437,6 +4460,9 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     }
     if (!failed && !source && h.refresh_len > 0 && !refresh_to(resp.buf + h.refresh, h.refresh_len, &refresh_secs))
         refresh_long = refresh_secs == -2;
+    /* the page and its address change together: with no memory for the address, the page
+       being left stays */
+    if (!url_set(&pg->page_url, shown_url)) { out_of_memory(); show_url(pg->page_url); goto done; }
 
     set_status("Formatting\311");
     page_k = resp.size / 1024;      /* if it was cut, it's the first this much */
@@ -4491,7 +4517,6 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
         forms_restore(&pg->forms, &pg->doc, state + 1);
         if (state[0] == 'S') pg->form_base = forms_save(&pg->forms, &pg->doc);
     }
-    if (!url_set(&pg->page_url, shown_url)) out_of_memory();
     strcpy(pg->page_login, fetched_login);
     {
         /* the Plug-In that made this page stays loaded while it shows */

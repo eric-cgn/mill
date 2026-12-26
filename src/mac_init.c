@@ -405,8 +405,9 @@ void plugins_init(void)
 #define IS_FOLDER 0x10
 #define VOL_LOCKED 0x8080              /* ioVAtrb: locked by its switch, or by software */
 
-/* 1 if it's a file, 0 if nothing has its name, or -1 if a folder has it or it can't be told */
-static short file_there(const FSSpec *spec)
+/* 1 if it's a file, 0 if nothing has its name, or -1 if a folder has it or it can't be told.
+   A file's last change is put in *changed, if that isn't NULL. */
+static short file_there(const FSSpec *spec, unsigned long *changed)
 {
     CInfoPBRec pb;
     Str63 name;
@@ -418,6 +419,7 @@ static short file_there(const FSSpec *spec)
     pb.hFileInfo.ioDirID = spec->parID;
     err = PBGetCatInfoSync(&pb);
     if (err == fnfErr) return 0;
+    if (changed) *changed = pb.hFileInfo.ioFlMdDat;
     return err == noErr && !(pb.hFileInfo.ioFlAttrib & IS_FOLDER) ? 1 : -1;
 }
 
@@ -456,9 +458,9 @@ static OSErr cat_move(const FSSpec *spec, long to_dir)
 static OSErr move_file(const FSSpec *from, const FSSpec *to)
 {
     FSSpec moved = *from;
-    short ref;
+    short in, out;
     long len;
-    char *data;
+    char buf[512];
     OSErr err;
     if (from->vRefNum == to->vRefNum) {
         moved.parID = to->parID;
@@ -467,41 +469,45 @@ static OSErr move_file(const FSSpec *from, const FSSpec *to)
             if (from->parID != to->parID) cat_move(&moved, from->parID);
         }
     }
-    if ((err = file_open(from, fsRdPerm, &ref)) != noErr) return err;
-    GetEOF(ref, &len);
-    if (len > 16384) len = 16384;
-    if (!(data = malloc(len + 1))) err = memFullErr;
-    else err = FSRead(ref, &len, data);
-    FSClose(ref);
-    if (err == noErr && (err = file_create(to, 'ttxt', 'TEXT')) == noErr) {
-        if ((err = file_open(to, fsWrPerm, &ref)) == noErr) {
-            err = FSWrite(ref, &len, data);
-            FSClose(ref);
+    if ((err = file_open(from, fsRdPerm, &in)) != noErr) return err;
+    if ((err = file_create(to, 'ttxt', 'TEXT')) == noErr) {
+        if ((err = file_open(to, fsWrPerm, &out)) == noErr) {
+            /* a piece at a time, to the end of the file */
+            do {
+                len = sizeof buf;
+                if ((err = FSRead(in, &len, buf)) == eofErr) err = noErr;
+                else if (err != noErr) break;
+                if (len > 0) err = FSWrite(out, &len, buf);
+            } while (err == noErr && len == (long)sizeof buf);
+            FSClose(out);
             if (err == noErr) err = FlushVol(NULL, to->vRefNum);
         }
         if (err != noErr) file_delete(to);
     }
-    free(data);
+    FSClose(in);
     if (err == noErr) file_delete(from);
     return err;
 }
 
 /* Finds the settings file, and moves an old one to Mill's folder. If Mill's folder can't
-   take it, the settings stay where they were. When both are there, the one beside Mill wins. */
+   take it, the settings stay where they were. When both are there, the one changed last
+   wins. The old one is newer when Mill couldn't save beside itself, and couldn't delete what
+   it had begun to save there, so it saved in the old file. A tie goes to the old one. */
 static void settings_place(void)
 {
     FSSpec beside, old;
     short vref, there = -1, was = 0;
+    unsigned long old_at = 0, beside_at = 0;
     long dir;
     OSErr err;
     old.name[0] = 0;
     if (sys_folder(kPreferencesFolderType, &vref, &dir) == noErr &&
         ((err = file_spec(vref, dir, "\pMill Settings", &old)) == noErr || err == fnfErr))
-        was = file_there(&old);
+        was = file_there(&old, &old_at);
     else old.name[0] = 0;
     if (app_folder(&vref, &dir) == noErr && ((err = file_spec(vref, dir, "\pPreferences", &beside)) == noErr || err == fnfErr)) {
-        there = file_there(&beside);
-        if (((err = file_spec(vref, dir, "\pCookies", &cookies_at)) != noErr && err != fnfErr) || file_there(&cookies_at) < 0)
+        there = file_there(&beside, &beside_at);
+        if (((err = file_spec(vref, dir, "\pCookies", &cookies_at)) != noErr && err != fnfErr) || file_there(&cookies_at, NULL) < 0)
             cookies_at.name[0] = 0;
     }
     if (there < 0 || (there == 0 && vol_locked(beside.vRefNum))) {
@@ -511,8 +517,9 @@ static void settings_place(void)
     settings_at = beside;
     settings_old = old;
     if (was != 1) return;
+    if (there == 1 && beside_at <= old_at && file_delete(&beside) == noErr) there = 0;
     if (there == 1) {
-        if (file_writable(&beside)) { file_delete(&old); return; }
+        if (beside_at > old_at && file_writable(&beside)) { file_delete(&old); return; }
     } else if (move_file(&old, &beside) == noErr) {
         return;
     }
@@ -548,28 +555,18 @@ void settings_load(void)
     FSSpec spec;
     short ref;
     long len;
-    char *text, *p, *end;
+    char *text = NULL;
     settings_place();
     if (settings_spec(&spec) != noErr || file_open(&spec, fsRdPerm, &ref) != noErr) return;
     settings_found = true;
     GetEOF(ref, &len);
-    if (len > 16384) len = 16384;
-    if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) {
-        text[len] = 0;
-        for (p = text; *p; p = end + (*end != 0)) {
-            char *eq;
-            long n;
-            for (end = p; *end && *end != '\r' && *end != '\n'; end++) {}
-            n = end - p;
-            while (n > 0 && *p == ' ') { p++; n--; }
-            if (n == 0 || *p == '#' || !(eq = memchr(p, '=', n))) continue;
-            {
-                long nl = eq - p, vs = nl + 1;
-                while (nl > 0 && p[nl - 1] == ' ') nl--;
-                while (vs < n && p[vs] == ' ') vs++;
-                if (nl) put_setting(p, nl, p + vs, n - vs);
-            }
-        }
+    if (len <= SETTINGS_FILE_MAX && (text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) {
+        settings_parse(text, len, put_setting);
+    } else {
+        /* The file is too long, or memory is too short to read all of it. Mill starts with
+           its defaults, and it doesn't save over the file. */
+        settings_found = false;
+        settings_at.name[0] = settings_old.name[0] = 0;
     }
     free(text);
     FSClose(ref);

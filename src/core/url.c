@@ -303,7 +303,7 @@ int url_referer(const char *page, const char *target, char *out, int out_size)
 {
     Url p, t;
     char *c;
-    if (!page || !url_has_scheme(page) || url_parse(page, &p)) return 0;
+    if (!page || !url_has_scheme(page) || url_parse(page, &p) || !url_is_web(p.scheme)) return 0;
     memset(p.pass, 0, sizeof p.pass);
     /* an https: page's address doesn't go out over plain http: */
     if (p.scheme == SCHEME_HTTPS && (url_parse(target, &t) || t.scheme != SCHEME_HTTPS)) return 0;

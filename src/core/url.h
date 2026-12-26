@@ -70,8 +70,8 @@ void url_strip_login(char *url);
 int url_with_login(const char *url, const char *user, const char *pass, char *out, int out_size);
 /* The Referer for a request for target made from the page at page (RFC 1945 10.13): the
    page's address without any user:password@ or #fragment, into out. Returns 1, or 0 when
-   none should go: page isn't a whole address Mill knows, it won't fit, or page is https:
-   and target isn't (RFC 2616 15.1.3). */
+   none should go: page isn't an http: or https: address, it won't fit, or page is https:
+   and target isn't (RFC 2616 15.1.3). out_size strlen(page) + 1 always fits. */
 int url_referer(const char *page, const char *target, char *out, int out_size);
 /* How an address is opened, for url_scroll_only */
 enum { URL_OPEN_LINK, URL_OPEN_HISTORY, URL_OPEN_RELOAD };
