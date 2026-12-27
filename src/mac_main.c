@@ -981,6 +981,12 @@ Boolean url_set(char **slot, const char *url)
     return true;
 }
 
+/* Let go of an address url_set made (or NULL) */
+static void url_free(char *url)
+{
+    if (url && url != no_url) free(url);
+}
+
 /* A block for one task, high in the heap and locked, out of the way of the page's memory,
    which goes as low as it can; NULL if memory is short */
 static Handle high_block(long size)
@@ -2375,7 +2381,7 @@ void page_drop(void)
 }
 
 static Boolean leaving;      /* a new page is loading, and the one shown can go */
-static const char *loading;  /* the address a page is loading from (load's), NULL if none */
+static char **loading;  /* the address a page is loading from (load's, which a redirect replaces), NULL if none */
 
 /* The images of the page being left go back to waiting, letting go of their bits
    (or their hold on the image memory's); whether any were showing */
@@ -2409,7 +2415,7 @@ static Boolean make_room(void)
     if (net_close_wait(false)) return true;         /* so does each one closing */
     /* each kept connection holds 16K; but not the one the page loading will use, which
        its request would only open again (and log in again) */
-    if (plugin_keep_room(br, loading)) return true;
+    if (plugin_keep_room(br, loading ? *loading : NULL)) return true;
     if (!leaving) return false;
     GetPort(&old);
     SetPort(br->win);
@@ -3740,7 +3746,7 @@ static char asked[140];    /* the host of the last request, for saying what went
 
 /* Fetch a URL into resp (a POST when content_type is given), following up to five
    redirects of the same kind and answering a site's request for a name and password;
-   target (URL_MAX bytes) becomes where it ended up, without any user:password@. from is
+   *where (from url_set) becomes where it ended up, without any user:password@. from is
    the page that asked for it, sent as the Referer (redirects too), or NULL. Returns noErr,
    a MacTCP error, FETCH_BAD_URL, FETCH_CROSS, or FETCH_TOO_LONG (nothing was sent to an
    address that long). */
@@ -3755,9 +3761,10 @@ static void forget_logins(char *addr_pass, char *typed_pass)
     plugin_login_typed(NULL, NULL, NULL);
 }
 
-static OSErr fetch_reply(char *target, const char *from, const char *content_type, Body *body,
+static OSErr fetch_reply(char **where, const char *from, const char *content_type, Body *body,
                          Response *resp, Url *u, Head *h, Boolean page)
 {
+    char *target = *where;
     int redirects = 0;
     /* the address's login, for its own server; and what was typed in the dialog this
        action (Mill asks once), for typed's keys */
@@ -3960,7 +3967,8 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
                 strcat(next, m);
             }
             if (kind_of(next) != kind_of(target) || plugin_url(next)) return FETCH_CROSS;
-            strcpy(target, next);
+            if (!url_set(where, next)) { forget_logins(addr_pass, typed_pass); return memFullErr; }
+            target = *where;
             content_type = NULL;  /* a redirect after a POST is fetched with GET */
             body = NULL;
             /* the next address's login is its own */
@@ -3974,10 +3982,10 @@ static OSErr fetch_reply(char *target, const char *from, const char *content_typ
 }
 
 /* One fetch, then the file a pull read (file:) closed. A page's buffer is locked after. */
-static OSErr fetch(char *target, const char *from, const char *content_type, Body *body,
+static OSErr fetch(char **where, const char *from, const char *content_type, Body *body,
                    Response *resp, Url *u, Head *h, Boolean page)
 {
-    OSErr err = fetch_reply(target, from, content_type, body, resp, u, h, page);
+    OSErr err = fetch_reply(where, from, content_type, body, resp, u, h, page);
     response_hold(resp);
     source_close(resp);
     list_free(resp->list);
@@ -4036,7 +4044,6 @@ static void load_images(Response *resp, short which)
 {
     short i, waiting = 0, n = 0;
     Boolean resized = false;
-    Handle tb = NULL;       /* target's block */
     char *target = NULL;    /* an image's address, which a redirect may change */
     for (i = 0; i < pg->nimages; i++) if (wanted(&pg->images[i], which, i)) waiting++;
     scroll_while_loading = true;
@@ -4074,14 +4081,12 @@ static void load_images(Response *resp, short which)
             int got = -1;
             /* an image goes to its format as it comes: the buffer is only for the headers,
                and Mill's own icons */
-            if (!tb && (tb = high_block(URL_MAX)) != NULL) target = *tb;
-            if (!tb) { out_of_memory(); p->state = IMAGE_WAITING; break; }
+            if (!url_set(&target, p->url)) { out_of_memory(); p->state = IMAGE_WAITING; break; }
             if (!(resp->buf = malloc(IMAGE_BUFFER))) { out_of_memory(); p->state = IMAGE_WAITING; break; }
             resp->size = IMAGE_BUFFER;
             resp->image = p;
-            snprintf(target, URL_MAX, "%s", p->url);
             /* an image alone on a page is that page: no page asked for it */
-            err = fetch(target, strcmp(p->url, pg->page_url) ? pg->page_url : NULL, NULL, NULL, resp, &u, &h, false);
+            err = fetch(&target, strcmp(p->url, pg->page_url) ? pg->page_url : NULL, NULL, NULL, resp, &u, &h, false);
             if (err == memFullErr) out_of_memory();
             if (resp->run) {
                 if (!stopped) progress("Drawing\311");     /* the rest is decoded and drawn */
@@ -4109,7 +4114,7 @@ static void load_images(Response *resp, short which)
         if (p->aw < 0 || p->ah < 0) p->unplaced = resized = true;  /* the page has to make room for it */
         else { SetPort(br->win); draw_page(i); }
     }
-    if (tb) DisposeHandle(tb);
+    url_free(target);
     scroll_while_loading = false;
     activity[0] = 0;
     if (resized) {
@@ -4181,7 +4186,7 @@ static void net_trouble(OSErr err, char *msg, int size)
 static long fetch_for_page(const char *url, char *buf, long size, char *why, int why_size)
 {
     Response resp;
-    char *target, was[40];
+    char *target = NULL, was[40];
     Url u;
     Head h;
     OSErr err;
@@ -4189,13 +4194,12 @@ static long fetch_for_page(const char *url, char *buf, long size, char *why, int
     memset(&resp, 0, sizeof resp);
     resp.size = size + 2048;    /* and its headers */
     if (!(resp.buf = malloc(resp.size))) { snprintf(why, why_size, "Not enough memory."); return -1; }
-    if (!(target = malloc(URL_MAX))) { free(resp.buf); snprintf(why, why_size, "Not enough memory."); return -1; }
+    if (!url_set(&target, url)) { free(resp.buf); snprintf(why, why_size, "Not enough memory."); return -1; }
     strcpy(was, activity);
     strcpy(activity, "Checking for updates");
     set_status("Checking for updates\311");
-    snprintf(target, URL_MAX, "%s", url);
-    err = fetch(target, NULL, NULL, NULL, &resp, &u, &h, false);
-    free(target);
+    err = fetch(&target, NULL, NULL, NULL, &resp, &u, &h, false);
+    url_free(target);
     if (err == memFullErr) out_of_memory();
     if (stopped || err == userCanceledErr) snprintf(why, why_size, ran_out ? "Not enough memory." : "Stopped.");
     else if (err == FETCH_BAD_URL || err == FETCH_CROSS || err == FETCH_TOO_LONG) snprintf(why, why_size, "Its address isn\325t one Mill can open.");
@@ -4333,9 +4337,8 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     /* view-source:address shows what address sends, as text */
     Boolean source = !strncmp(url, VIEW_SOURCE, strlen(VIEW_SOURCE));
     /* the address being fetched (a redirect changes it), the address shown, and the page
-       it came from: in one block, high in the heap */
-    Handle lb;
-    char *target, *shown_url, *referrer;
+       it came from, each from url_set */
+    char *target = NULL, *shown_url = NULL, *referrer = NULL;
     Response resp;
     Url u;
     Head h;
@@ -4363,30 +4366,31 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     page_whole = false;
     if (strlen(source ? url + strlen(VIEW_SOURCE) : url) >= URL_MAX) { set_status(URL_TOO_LONG); return false; }
     if (!body && same_page(url, again ? URL_OPEN_RELOAD : record ? URL_OPEN_LINK : URL_OPEN_HISTORY, record, from)) return true;
-    if (!(lb = high_block(URL_MAX + SHOWN_MAX + (from ? strlen(from) : 0) + 1))) {
+    /* from may be this window's page_url, and url and from may be in a history entry,
+       which this replaces */
+    if (!url_set(&referrer, from ? from : "") || !url_set(&target, source ? url + strlen(VIEW_SOURCE) : url) ||
+        !url_set(&shown_url, url)) {
+        url_free(referrer);
+        url_free(target);
         out_of_memory_alert("it couldn\325t load this page.");
         return false;
     }
-    target = *lb;
-    shown_url = target + URL_MAX;
-    referrer = shown_url + SHOWN_MAX;
     pg->refresh_at = 0;     /* leaving, or stopped: a refresh asked for is off */
     coming_back = false;
     blur();
-    strcpy(referrer, from ? from : "");  /* from may be this window's page_url */
-    strcpy(target, source ? url + strlen(VIEW_SOURCE) : url);
-    /* (url and from may be in a history entry, which this replaces) */
     if (!forms_kept) keep_form_state(false);
     forms_kept = false;
     stopped = ran_out = false;
     leaving = true;     /* until the new page takes this one's place */
-    loading = target;
+    loading = &target;
     if (!response_buffer(&resp)) {
         leaving = false;
         loading = NULL;
         InvalRect(&br->win->portRect);
         out_of_memory_alert("it couldn\325t load this page.");
-        DisposeHandle(lb);
+        url_free(referrer);
+        url_free(target);
+        url_free(shown_url);
         return false;
     }
     response_init(&resp);
@@ -4396,18 +4400,16 @@ Boolean load(const char *url, Boolean record, const char *from, const char *cont
     activity[0] = 0;
     memset(&u, 0, sizeof u);
     watch_cursor();
-    strcpy(shown_url, source ? VIEW_SOURCE : "");
-    strcat(shown_url, target);
     show_url(shown_url);
     making = plugin_hold(target);
-    err = fetch(target, referrer[0] ? referrer : NULL, content_type, body, &resp, &u, &h, true);
+    err = fetch(&target, referrer[0] ? referrer : NULL, content_type, body, &resp, &u, &h, true);
     /* where it ended up; Browse makes it the archive's listing */
-    strcpy(shown_url, source ? VIEW_SOURCE : "");
-    strcat(shown_url, target);
-    if (resp.browse) strcat(shown_url, "#/");
+    snprintf(url_scratch, SHOWN_MAX, "%s%s%s", source ? VIEW_SOURCE : "", target, resp.browse ? "#/" : "");
+    if (!url_set(&shown_url, url_scratch)) out_of_memory();
     if (resp.saving || resp.member_saving || resp.declined) {
         /* a file Mill can't show: saved, and the page stays; then browsed, if asked */
-        if (finish_save(&resp, err) && resp.after && saved_url(&resp.spec, shown_url, SHOWN_MAX)) then = shown_url;
+        if (finish_save(&resp, err) && resp.after && saved_url(&resp.spec, url_scratch, SHOWN_MAX) && url_set(&shown_url, url_scratch))
+            then = shown_url;
         if (resp.resume_later) {
             /* Resume: asked for again, from the part file's end */
             resume_later = true;
@@ -4586,8 +4588,10 @@ done:
     /* then a FRAMESET's frames, or a page's IFRAMEs, one after another, unless it was stopped.
        This load's own block goes first: a page that shows has nothing to do after them. */
     if (shown && !stopped && (framed || pg->niframes)) {
-        DisposeHandle(lb);
-        lb = NULL;
+        url_free(target);
+        url_free(shown_url);
+        url_free(referrer);
+        target = shown_url = referrer = NULL;
         frames_load_more(framed);
     }
     set_loading(false);
@@ -4599,7 +4603,9 @@ done:
     else if (resume_later) ok = save_to(then, referrer[0] ? referrer : NULL, &resume_spec, true, resume_browse) && shown;
     else if (then && !stopped) ok = load(then, true, NULL, NULL, NULL);
     else ok = shown;
-    if (lb) DisposeHandle(lb);
+    url_free(target);
+    url_free(shown_url);
+    url_free(referrer);
     return ok;
 }
 
@@ -4826,7 +4832,7 @@ static void load_image(short which)
    holds decoded MacBinary's forks. With MacBinary decoded, the stream's first 128 bytes
    are asked for again, to learn its forks. 1 to go on, 0 to start again, -1 if that
    fetch failed (*err). */
-static int resume_point(Response *r, char *target, const char *from, Url *u, Head *h, OSErr *err)
+static int resume_point(Response *r, char **target, const char *from, Url *u, Head *h, OSErr *err)
 {
     FSSpec part;
     FInfo fi;
@@ -4861,18 +4867,20 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
 {
     Boolean saved = false;
     Response resp;
-    Handle tb;      /* target, which a redirect may change, then the saved copy's address; and url */
-    char *target, *again;
+    char *target = NULL, *again = NULL;     /* what a redirect may change, and url */
     Url u;
     Head h;
     OSErr err = noErr;
     int go_on = 0;
     stopped = ran_out = false;
     if (strlen(url) >= URL_MAX) { set_status(URL_TOO_LONG); return false; }
-    if (!(tb = high_block(SHOWN_MAX + strlen(url) + 1))) { out_of_memory_alert("it couldn\325t save that."); return false; }
-    target = *tb;
-    again = strcpy(target + SHOWN_MAX, url);     /* url may be url_scratch, which fetching uses */
-    if (!response_buffer(&resp)) { DisposeHandle(tb); out_of_memory_alert("it couldn\325t save that."); return false; }
+    /* url may be url_scratch, which fetching uses */
+    if (!url_set(&again, url) || !url_set(&target, url) || !response_buffer(&resp)) {
+        url_free(again);
+        url_free(target);
+        out_of_memory_alert("it couldn\325t save that.");
+        return false;
+    }
     response_init(&resp);
     resp.spec = *spec;
     resp.have_spec = resp.save_all = resp.part_asked = true;
@@ -4880,12 +4888,11 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
     set_loading(true);
     activity[0] = 0;
     watch_cursor();
-    strcpy(target, url);
-    if (resume && (go_on = resume_point(&resp, target, from, &u, &h, &err)) > 0) {
+    if (resume && (go_on = resume_point(&resp, &target, from, &u, &h, &err)) > 0) {
         resp.resume = resp.ranged = true;
         resp.range_first = resp.resume_from;
         resp.range_last = -1;
-        err = fetch(target, from, NULL, NULL, &resp, &u, &h, false);
+        err = fetch(&target, from, NULL, NULL, &resp, &u, &h, false);
         /* the whole came instead (200), or nothing (416): start again */
         if (resp.restart || (!resp.saving && err == noErr && !stopped && resp.code == 416)) go_on = 0;
     }
@@ -4893,9 +4900,9 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
         response_init(&resp);
         resp.spec = *spec;
         resp.have_spec = resp.save_all = resp.part_asked = resp.restarted = true;
-        strcpy(target, again);
+        if (!url_set(&target, again)) { err = memFullErr; go_on = -1; }
     }
-    if (!resume || go_on == 0) err = fetch(target, from, NULL, NULL, &resp, &u, &h, false);
+    if (!resume || go_on == 0) err = fetch(&target, from, NULL, NULL, &resp, &u, &h, false);
     if (err == memFullErr) out_of_memory();
     if (resp.saving) saved = finish_save(&resp, err);
     else if (err == FETCH_FAILED) fail_alert(fail_text);
@@ -4908,8 +4915,9 @@ static Boolean save_to(const char *url, const char *from, const FSSpec *spec, Bo
     set_loading(false);
     InitCursor();
     if (ran_out) out_of_memory_alert("it couldn\325t save that.");
-    if (saved && browse && saved_url(&resp.spec, target, SHOWN_MAX)) saved = load(target, true, NULL, NULL, NULL);
-    DisposeHandle(tb);
+    url_free(target);
+    url_free(again);
+    if (saved && browse && saved_url(&resp.spec, url_scratch, SHOWN_MAX)) saved = load(url_scratch, true, NULL, NULL, NULL);
     return saved;
 }
 
