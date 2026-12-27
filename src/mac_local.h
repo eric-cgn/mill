@@ -1,10 +1,11 @@
 /* What Mill answers itself: its own pages (mill:), the Mac's files (file:), and its
-   settings, kept in System Folder:Preferences:Mill Settings. */
+   settings, kept in the Preferences file in Mill's own folder. */
 #ifndef MILL_LOCAL_H
 #define MILL_LOCAL_H
 
 #include <Multiverse.h>
 
+#include "core/cookie.h"
 #include "core/image.h"
 #include "core/url.h"
 #include "mac_net.h"
@@ -49,7 +50,18 @@ void setting_put(const char *name, const char *value);
 void put_setting(const char *name, long nlen, const char *value, long vlen);
 /* Where the settings file is (it may not exist yet) */
 OSErr settings_spec(FSSpec *spec);
+/* Saves the settings. If that fails in Mill's folder, it saves them in the old place instead. */
 OSErr settings_write(void);
+/* settings_load sets these: the file the settings are read from and saved to, and the old
+   one in the System Folder (or the Preferences folder) that's used if Mill's folder can't
+   be written (its name is empty when there's no other place to try) */
+extern FSSpec settings_at, settings_old;
+/* The Cookies file in Mill's folder, which settings_load also finds (its name is empty when
+   cookies can't be saved there). cookies_load reads it once. cookies_save writes the cookies
+   that have a date while Accept cookies is on, and it deletes the file when there are none. */
+extern FSSpec cookies_at;
+void cookies_load(Jar *j);
+void cookies_save(const Jar *j);
 /* The font settings (mac_main.c): the proportional and the fixed font, each with a size.
    font_list fills out with the installed fonts' names (the fixed-width ones only, if
    fixed), sorted, and returns how many; fonts_choose reads the settings again. */
@@ -73,7 +85,7 @@ const char *file_type_rules(void);
 int decode_macbinary(void);
 int print_headers(void);
 int print_backgrounds(void);
-/* Whether sites may keep cookies (until Mill quits) */
+/* Whether sites may keep cookies */
 int accept_cookies(void);
 /* The User-Agent sent with each request; "" sends none */
 const char *user_agent(void);

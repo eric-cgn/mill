@@ -38,3 +38,22 @@ void settings_upgrade(const SettingsIO *io, const char *saved_by, const char *ag
     if (!strcmp(io->get("font_prop", ""), "Times")) io->put("font_prop", serif);
     if (!strcmp(io->get("font_fixed", ""), "Courier")) io->put("font_fixed", mono);
 }
+
+void settings_parse(const char *text, long len, void (*put)(const char *name, long nlen, const char *value, long vlen))
+{
+    const char *p = text, *end = text + len, *e, *eq;
+    while (p < end) {
+        long n, nl, vs;
+        for (e = p; e < end && *e != '\r' && *e != '\n'; e++) {}
+        n = e - p;
+        while (n > 0 && *p == ' ') { p++; n--; }
+        if (n > 0 && *p != '#' && (eq = memchr(p, '=', n)) != NULL) {
+            nl = eq - p;
+            vs = nl + 1;
+            while (nl > 0 && p[nl - 1] == ' ') nl--;
+            while (vs < n && p[vs] == ' ') vs++;
+            if (nl) put(p, nl, p + vs, n - vs);
+        }
+        p = e + (e < end);
+    }
+}

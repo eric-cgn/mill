@@ -111,15 +111,16 @@ static const Paint *color_print(GrafPtr port)
 /* A visited link is one in the window's history */
 static void color_links(Layout *L, const char *page, char *const *history, short n)
 {
-    char url[300];
     unsigned char *seen = L->nlinks ? calloc(L->nlinks, 1) : NULL;
+    char *url = seen ? malloc(URL_MAX) : NULL;
     long i;
     short h;
     free(L->col.seen);
     L->col.seen = seen;
-    for (i = 0; seen && i < L->nlinks; i++)
-        if (!url_resolve(page, L->links[i], url, sizeof url))
+    for (i = 0; url && i < L->nlinks; i++)
+        if (!url_resolve(page, L->links[i], url, URL_MAX))
             for (h = 0; h < n && !seen[i]; h++) seen[i] = !strcmp(history[h], url);
+    free(url);
 }
 
 static WindowPtr color_window(const Rect *r, WindowPtr behind)

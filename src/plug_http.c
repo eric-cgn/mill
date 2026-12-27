@@ -85,16 +85,17 @@ static int read_head(const char *head, long len, const char *name, Challenge *ch
 typedef struct {
     char name[64], pass[64];
     short tries;
-    char out[700];          /* "\r\nAuthorization: ...", or "" */
+    char *out;              /* "\r\nAuthorization: ...", or "", in the room after the Work */
 } Side;
 
 typedef struct {
     char head[4096];        /* the reply's first bytes: its head, which must fit */
-    char start[600];
+    char start[URL_MAX + 64];   /* the request line, whose address may be a proxy's whole one, and Accept */
     char server[300];       /* "http://host:port" or "proxy host:port" */
     char keys[256];         /* AskLogin's: the realm's key, and the folder's for Basic (MillRequest.loginKey's size) */
     char name[64], pass[64];
     Side site, proxy;
+    long room;              /* the size of each Side's out */
     Challenge ch;
     HttpHead h;
 } Work;
@@ -147,7 +148,7 @@ static void up_front(MillPlugIn *self, Work *w, Side *side, const char *path, co
     }
     w->ch.scheme = AUTH_BASIC;
     strcpy(side->out, field);
-    if (auth_header(&w->ch, side->name, side->pass, 1, "", "", "", side->out + strlen(field), sizeof side->out - strlen(field)))
+    if (auth_header(&w->ch, side->name, side->pass, 1, "", "", "", side->out + strlen(field), w->room - strlen(field)))
         side->tries = 1;
     else side->out[0] = 0;
 }
@@ -201,8 +202,13 @@ static OSErr http_request(MillPlugIn *self, MillRequest *r)
     long nlen;
     if (r->forward && !proxied) return millNoProxy;
     if (!line_end || !(sp = strchr(r->text, ' ')) || ranged < 0) return paramErr;
-    if (!(w = H->NewMem(sizeof *w))) return memFullErr;
-    memset(w, 0, sizeof *w);
+    /* Each side's header line goes after w. It has room for Digest's uri, which may be the whole address. */
+    n = strlen(r->url) + 700;
+    if (!(w = H->NewMem(sizeof *w + 2 * n))) return memFullErr;
+    memset(w, 0, sizeof *w + 2 * n);
+    w->room = n;
+    w->site.out = (char *)(w + 1);
+    w->proxy.out = w->site.out + n;
     /* the request line again, as a proxy is asked for the whole address */
     a[0] = sp - r->text;
     a[1] = (long)r->text;
@@ -348,7 +354,7 @@ static OSErr http_request(MillPlugIn *self, MillRequest *r)
                 w->head[sp - r->text] = 0;
                 /* Digest's uri is the request line's: the whole address, to a proxy */
                 if (!auth_header(&w->ch, side->name, side->pass, ++count, w->head, proxied ? r->url : r->path, cnonce,
-                                 side->out + f, sizeof side->out - f))
+                                 side->out + f, w->room - f))
                     side->out[0] = 0;
                 H->TcpClose(c);
                 if (!side->out[0]) break;
@@ -401,7 +407,7 @@ static OSErr http_request(MillPlugIn *self, MillRequest *r)
         } else if (more == -2) H->EndedEarly(r->ref);
         break;
     }
-    memset(w, 0, sizeof *w);    /* the logins */
+    memset(w, 0, sizeof *w + 2 * w->room);    /* the logins */
     H->FreeMem(w);
     return err;
 }

@@ -99,5 +99,13 @@ int main(void)
     InitMenus();
     TEInit();
     InitDialogs(NULL);
+    {
+        /* The rest of Mill, the segment mill.segmap calls Mill, is loaded now and moved to the
+           top of the heap before its first call locks it, as seg_high does for the others. Low
+           down, it would be locked over whatever the Toolbox and the splash had loaded by then,
+           and the free memory left under it would be cut off from the rest. */
+        Handle h = GetNamedResource('CODE', "\pMill");
+        if (h) MoveHHi(h);
+    }
     return mill_run(splash);
 }

@@ -106,6 +106,27 @@ static short hexval(char c)
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
+/* One piece of a value, up to its end (or up to a star, in a substring), into o as [tag]
+   with its escapes undone. It goes straight out, so it may be any length. An empty one is
+   left out unless empty is set. *ps moves past it. */
+static void piece(LdapOut *o, const char **ps, unsigned char tag, short stars, short empty)
+{
+    const char *s = *ps;
+    long at = -1;
+    while (*s && *s != ')' && !(stars && *s == '*')) {
+        char c = *s++;
+        if (c == '\\' && *s) {
+            if (hexval(s[0]) >= 0 && hexval(s[1]) >= 0) { c = (char)(hexval(s[0]) * 16 + hexval(s[1])); s += 2; }
+            else c = *s++;          /* RFC 1960's \* \( \) \\ */
+        }
+        if (at < 0) at = ldap_begin(o, tag);
+        put(o, (unsigned char)c);
+    }
+    if (at < 0 && empty) at = ldap_begin(o, tag);
+    if (at >= 0) ldap_end(o, at);
+    *ps = s;
+}
+
 /* One filter, "(" ... ")": RFC 1960 2. *ps moves past it. */
 static short item(LdapOut *o, const char **ps, short depth)
 {
@@ -123,9 +144,9 @@ static short item(LdapOut *o, const char **ps, short depth)
     } else {
         /* attr filtertype value; present is attr=*, substrings attr=[initial]*[any*]*[final] */
         unsigned char tag = 0xA3;
-        char v[256];
-        short stars[64], nstar = 0;
-        long k = 0;
+        const char *v;
+        short nstar = 0, i;
+        long n = 0;
         for (a = s; *s && !strchr("=~<>()", *s); s++) {}
         if (s == a) return 0;
         e = s;
@@ -134,32 +155,24 @@ static short item(LdapOut *o, const char **ps, short depth)
             tag = *s == '~' ? 0xA8 : *s == '>' ? 0xA5 : 0xA6;
             if (*++s != '=') return 0;
         } else if (*s != '=') return 0;
-        s++;
-        while (*s && *s != ')') {
-            char c = *s++;
-            if (c == '*' && tag == 0xA3) {
-                if (nstar < 64) stars[nstar++] = (short)k;
-                continue;
-            }
-            if (c == '\\' && *s) {
-                if (hexval(s[0]) >= 0 && hexval(s[1]) >= 0) { c = (char)(hexval(s[0]) * 16 + hexval(s[1])); s += 2; }
-                else c = *s++;          /* RFC 1960's \* \( \) \\ */
-            } else if (c == '(') return 0;
-            if (k < (long)sizeof v - 1) v[k++] = c;
+        /* first its stars and the rest are counted */
+        for (v = ++s; *s && *s != ')'; s++) {
+            if (*s == '(') return 0;
+            if (*s == '\\' && s[1]) s++;
+            else if (*s == '*' && tag == 0xA3) { nstar++; continue; }
+            n++;
         }
-        v[k] = 0;
-        if (tag == 0xA3 && nstar == 1 && k == 0) {
+        if (nstar == 1 && !n) {
             ldap_put_str(o, 0x87, a, e - a);    /* present [7] */
         } else if (nstar) {
             /* substrings [4]: SEQUENCE { type, SEQUENCE OF { initial [0], any [1], final [2] } } */
-            long sq, i, from = 0;
+            long sq;
             at = ldap_begin(o, 0xA4);
             ldap_put_str(o, 0x04, a, e - a);
             sq = ldap_begin(o, 0x30);
-            for (i = 0; i <= nstar; i++) {
-                long to = i < nstar ? stars[i] : k;
-                if (to > from) ldap_put_str(o, i == 0 ? 0x80 : i == nstar ? 0x82 : 0x81, v + from, to - from);
-                from = to;
+            for (i = 0, s = v; ; i++, s++) {
+                piece(o, &s, i == 0 ? 0x80 : i == nstar ? 0x82 : 0x81, 1, 0);
+                if (i == nstar) break;
             }
             ldap_end(o, sq);
             ldap_end(o, at);
@@ -167,7 +180,8 @@ static short item(LdapOut *o, const char **ps, short depth)
             /* AttributeValueAssertion ::= SEQUENCE { type, value } */
             at = ldap_begin(o, tag);
             ldap_put_str(o, 0x04, a, e - a);
-            ldap_put_str(o, 0x04, v, k);
+            s = v;
+            piece(o, &s, 0x04, 0, 1);
             ldap_end(o, at);
         }
     }
@@ -178,7 +192,7 @@ static short item(LdapOut *o, const char **ps, short depth)
 
 short ldap_filter(LdapOut *o, const char *filter)
 {
-    char f[300];
+    char f[516];        /* an address's filter (LdapUrl's), in parentheses */
     const char *s = filter;
     while (*s == ' ') s++;
     if (*s != '(') {
@@ -306,6 +320,7 @@ long ldap_result(LdapIn *in, long len, char *msg, long size)
 
 /* ------------------------------------------------------------ addresses */
 
+/* It returns the length. If it didn't all fit, out is cut and it returns -1. */
 static long decode(const char *s, long n, char *out, long size)
 {
     long i, o = 0;
@@ -315,10 +330,11 @@ static long decode(const char *s, long n, char *out, long size)
             c = (char)(hexval(s[i + 1]) * 16 + hexval(s[i + 2]));
             i += 2;
         }
-        if (o < size - 1) out[o++] = c;
+        if (o >= size - 1) break;
+        out[o++] = c;
     }
     out[o] = 0;
-    return o;
+    return i < n ? -1 : o;
 }
 
 static short same_ci(const char *a, const char *b, long n)
@@ -334,6 +350,7 @@ short ldap_url(const char *path, LdapUrl *u)
     long len[5];
     short n = 0, i;
     char scope[8];
+    long fit;
     memset(u, 0, sizeof *u);
     u->table = -1;
     if (*p == '/') p++;
@@ -341,10 +358,9 @@ short ldap_url(const char *path, LdapUrl *u)
     for (; *p; p++) if (*p == '?' && n < 4) { len[n] = p - part[n]; part[++n] = p + 1; }
     len[n] = p - part[n];
     for (i = n + 1; i < 5; i++) { part[i] = ""; len[i] = 0; }
-    decode(part[0], len[0], u->dn, sizeof u->dn);
-    decode(part[1], len[1], u->attrs, sizeof u->attrs);
-    decode(part[2], len[2], scope, sizeof scope);
-    decode(part[3], len[3], u->filter, sizeof u->filter);
+    fit = decode(part[0], len[0], u->dn, sizeof u->dn) | decode(part[1], len[1], u->attrs, sizeof u->attrs) |
+          decode(part[3], len[3], u->filter, sizeof u->filter);
+    decode(part[2], len[2], scope, sizeof scope);       /* a scope too long is none of the three */
     if (!scope[0] || same_ci(scope, "base", 5)) u->scope = kLdapBase;
     else if (same_ci(scope, "one", 4)) u->scope = kLdapOne;
     else if (same_ci(scope, "sub", 4)) u->scope = kLdapSub;
@@ -355,11 +371,11 @@ short ldap_url(const char *path, LdapUrl *u)
         if (!e) e = part[4] + len[4];
         if (*p == '!') p++;
         eq = memchr(p, '=', e - p);
-        if (eq && eq - p == 8 && same_ci(p, "bindname", 8)) decode(eq + 1, e - eq - 1, u->bindname, sizeof u->bindname);
+        if (eq && eq - p == 8 && same_ci(p, "bindname", 8)) fit |= decode(eq + 1, e - eq - 1, u->bindname, sizeof u->bindname);
         else if (eq && eq - p == 8 && same_ci(p, "x-layout", 8)) u->table = (e - eq - 1 == 5 && same_ci(eq + 1, "table", 5));
         p = e + 1;
     }
-    return 1;
+    return fit < 0 ? -1 : 1;
 }
 
 long ldap_escape(const char *s, char *out, long size)

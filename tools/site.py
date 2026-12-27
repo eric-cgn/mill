@@ -116,8 +116,9 @@ def search(out):
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + urls + '</urlset>\n')
 
 
-def prerelease(out):
-    '''The pre-release page: the betas' files, VERSIONbN, newest first'''
+def prerelease(out, released=None):
+    '''The pre-release page: the betas' files, VERSIONbN, newest first. Only betas newer than
+    the released version are listed. With none, the page points to the download page.'''
     download = os.path.join(out, 'prerelease', 'download')
     files = sorted(os.listdir(download)) if os.path.isdir(download) else []
     what = {}
@@ -132,6 +133,11 @@ def prerelease(out):
     def beta(v):
         base, n = v.split('b')
         return vkey(base) + [int(n)]
+    if released:
+        what = dict((v, f) for v, f in what.items() if vkey(v.split('b')[0]) > vkey(released))
+    if not what:
+        p = p[:3] + ['<P>There is no pre-release newer than Mill %s. Get the latest release from the '
+                     '<A HREF="%s">Mill download page</A>.' % (released, SITE)]
     for v in sorted(what, key=beta, reverse=True):
         kinds = dict((pat % v, w) for pat, w in KINDS)
         p.append('<H2>Mill %s</H2>' % v)
@@ -157,6 +163,6 @@ if __name__ == '__main__':
     elif sys.argv[1:2] == ['site']:
         site(sys.argv[2])
     elif sys.argv[1:2] == ['prerelease']:
-        prerelease(sys.argv[2])
+        prerelease(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None)
     else:
         sys.exit(__doc__)

@@ -2,6 +2,7 @@
    web browser it's set to. In a code segment of its own, loaded only where sys_init finds
    the Apple Event Manager, and never unloaded: its handlers stay installed. */
 #include <Multiverse.h>
+#include <stdlib.h>
 
 #include "mac_local.h"
 #include "mac_sys.h"
@@ -18,26 +19,33 @@ static pascal OSErr handle(const AppleEvent *ev, AppleEvent *reply, int32_t what
     long i, n;
     FSSpec spec;
     FInfo fi;
-    char url[400];
+    char *url;
     OSErr err = noErr;
     switch (what) {
     case AE_OPEN:
         /* each file as Open File opens it; Mill's own Plug-Ins and Web Fonts only start it */
         if ((err = AEGetParamDesc((AppleEvent *)ev, keyDirectObject, typeAEList, &list)) != noErr) break;
+        if (!(url = malloc(URL_MAX))) { AEDisposeDesc(&list); return memFullErr; }
         if ((err = AECountItems(&list, &n)) == noErr)
             for (i = 1; i <= n; i++)
                 if (AEGetNthPtr(&list, i, typeFSS, &key, &type, &spec, sizeof spec, &size) == noErr &&
                     file_get_info(&spec, &fi) == noErr && fi.fdType != 'FFIL' && fi.fdType != 'MPlg') {
-                    spec_to_url(&spec, url, sizeof url);
+                    spec_to_url(&spec, url, URL_MAX);
                     ae_go(url);
                 }
+        free(url);
         AEDisposeDesc(&list);
         break;
     case AE_URL:
-        /* an address, as Open Location goes to it */
-        if ((err = AEGetParamPtr((AppleEvent *)ev, keyDirectObject, typeChar, &type, url, sizeof url - 1, &size)) != noErr) break;
-        url[size < (Size)sizeof url ? size : (Size)sizeof url - 1] = 0;
-        ae_go(url);
+        /* an address, as Open Location goes to it. Its size as text is known only once it's
+           made text, and that can be longer than what was sent (a number, say). One longer
+           than the buffer is kept at URL_MAX characters, which go turns away as too long. */
+        if (!(url = malloc(URL_MAX + 1))) return memFullErr;
+        if ((err = AEGetParamPtr((AppleEvent *)ev, keyDirectObject, typeChar, &type, url, URL_MAX, &size)) == noErr) {
+            url[size < URL_MAX ? size : URL_MAX] = 0;
+            ae_go(url);
+        }
+        free(url);
         break;
     case AE_QUIT:
         /* as Quit: a changed form asks first; Cancel stops a Shut Down */

@@ -116,8 +116,8 @@ static int hex(char c)
     return c >= '0' && c <= '9' ? c - '0' : (c | 32) >= 'a' && (c | 32) <= 'f' ? (c | 32) - 'a' + 10 : -1;
 }
 
-/* n bytes of s, with %XX decoded, into out */
-static void decode(const char *s, long n, char *out, int size)
+/* n bytes of s, with %XX decoded, go into out. It returns 0 if they didn't all fit, else 1. */
+static int decode(const char *s, long n, char *out, int size)
 {
     int o = 0;
     long i;
@@ -128,6 +128,7 @@ static void decode(const char *s, long n, char *out, int size)
         } else out[o++] = s[i];
     }
     out[o] = 0;
+    return i >= n;
 }
 
 int url_has_scheme(const char *s)
@@ -153,6 +154,7 @@ int url_parse(const char *s, Url *u)
     int k;
     memset(u, 0, sizeof *u);
     while (*s == ' ') s++;
+    if (strlen(s) >= URL_MAX) return URL_LONG;
     for (k = 0; k < NSCHEMES && !prefix_ci(s, SCHEMES[k]); k++) {}
     if (k < NSCHEMES) { u->scheme = (char)k; s += strlen(SCHEMES[k]); }
     else if ((k = url_has_scheme(s)) != 0) {
@@ -188,33 +190,60 @@ int url_parse(const char *s, Url *u)
         if (!u->host[0]) return -1;
     }
     p = end;
-    if (*p != '/') { strcpy(u->path, "/"); }
     {
         const char *hash = strchr(p, '#');
-        long plen = hash ? hash - p : (long)strlen(p);
-        long at = (*p != '/') ? 1 : 0;
-        if (plen + at >= (long)sizeof u->path) plen = sizeof u->path - 1 - at;
-        memcpy(u->path + at, p, plen);
-        u->path[at + plen] = 0;
+        u->path = p;
+        u->path_len = (int)(hash ? hash - p : (long)strlen(p));
+        u->path_root = *p != '/';
         if (hash) { strncpy(u->fragment, hash + 1, sizeof u->fragment - 1); }
     }
     return 0;
 }
 
-void url_format(const Url *u, char *out, int out_size)
+int url_path(const Url *u, char *out, int size)
 {
-    if (u->scheme == SCHEME_FILE) snprintf(out, out_size, "file://%s", u->path);
-    else if (u->scheme == SCHEME_MILL) snprintf(out, out_size, "mill://%s%s", u->host, strcmp(u->path, "/") ? u->path : "");
+    int n = u->path_root + u->path_len;
+    if (n >= size) return -1;
+    if (u->path_root) out[0] = '/';
+    memcpy(out + u->path_root, u->path, u->path_len);
+    out[n] = 0;
+    return n;
+}
+
+int url_set_query(char *url, int size, const char *query)
+{
+    size_t n = strcspn(url, "?#"), q = strlen(query);
+    if ((long)(n + 1 + q) >= (size < URL_MAX ? size : URL_MAX)) return URL_LONG;
+    url[n] = '?';
+    memcpy(url + n + 1, query, q + 1);
+    return 0;
+}
+
+static int put_login(char *url, int size, const char *user, const char *pass);
+
+int url_format(const Url *u, char *out, int out_size)
+{
+    /* the part before the path, then the path moved into place after it (it may be in out) */
+    char o[160];
+    int n, root = u->path_root, plen = u->path_len;
+    if (u->scheme == SCHEME_FILE) n = sprintf(o, "file://");
+    else if (u->scheme == SCHEME_MILL) {
+        n = sprintf(o, "mill://%s", u->host);
+        if (root ? !plen : plen == 1) root = plen = 0;  /* mill://about, not mill://about/ */
+    }
     else if (u->scheme == SCHEME_OTHER) {
-        if (u->port) snprintf(out, out_size, "%s://%s:%u%s", u->name, u->host, u->port, u->path);
-        else snprintf(out, out_size, "%s://%s%s", u->name, u->host, u->path);
+        if (u->port) n = sprintf(o, "%s://%s:%u", u->name, u->host, u->port);
+        else n = sprintf(o, "%s://%s", u->name, u->host);
     }
-    else if (!u->port || u->port == (u->scheme == SCHEME_HTTPS ? 443 : 80)) snprintf(out, out_size, "%s%s%s", SCHEMES[(int)u->scheme], u->host, u->path);
-    else snprintf(out, out_size, "%s%s:%u%s", SCHEMES[(int)u->scheme], u->host, u->port, u->path);
-    if (u->user[0]) {
-        char with[300];
-        if (!url_with_login(out, u->user, u->pass, with, sizeof with)) snprintf(out, out_size, "%s", with);
-    }
+    else if (!u->port || u->port == (u->scheme == SCHEME_HTTPS ? 443 : 80)) n = sprintf(o, "%s%s", SCHEMES[(int)u->scheme], u->host);
+    else n = sprintf(o, "%s%s:%u", SCHEMES[(int)u->scheme], u->host, u->port);
+    if (n + root + plen >= out_size) return -1;
+    memmove(out + n + root, u->path, plen);
+    if (root) out[n] = '/';
+    memcpy(out, o, n);
+    out[n + root + plen] = 0;
+    if (u->user[0]) return put_login(out, out_size, u->user, u->pass);
+    return n + root + plen;
 }
 
 void url_strip_login(char *url)
@@ -224,46 +253,58 @@ void url_strip_login(char *url)
     if (at > s) memmove((char *)s, at, strlen(at) + 1);
 }
 
-/* s %-encoded so it can't end the user or password early */
-static int encode(const char *s, char *out, int size)
+/* s %-encoded so it can't end the user or password early, into out (NULL: only counted).
+   Its length. */
+static int encode(const char *s, char *out)
 {
     static const char digits[] = "0123456789ABCDEF";
     int o = 0;
     for (; *s; s++) {
         unsigned char c = (unsigned char)*s;
         if (c <= ' ' || c >= 127 || strchr(":@/?#%[]\\", c)) {
-            if (o + 3 >= size) return -1;
-            out[o++] = '%';
-            out[o++] = digits[c >> 4];
-            out[o++] = digits[c & 15];
+            if (out) { out[o] = '%'; out[o + 1] = digits[c >> 4]; out[o + 2] = digits[c & 15]; }
+            o += 3;
         } else {
-            if (o + 1 >= size) return -1;
-            out[o++] = (char)c;
+            if (out) out[o] = (char)c;
+            o++;
         }
     }
-    out[o] = 0;
     return o;
+}
+
+/* url (in size bytes) with user:password@ put in, in place of any there: its length, or -1
+   if it won't fit (url is then without a login) */
+static int put_login(char *url, int size, const char *user, const char *pass)
+{
+    const char *end;
+    char *s;
+    int len, n;
+    url_strip_login(url);
+    len = (int)strlen(url);
+    if (!user[0]) return len;
+    n = encode(user, NULL) + (pass[0] ? 1 + encode(pass, NULL) : 0) + 1;
+    if (len + n >= size) return -1;
+    s = (char *)authority(url, &end);
+    memmove(s + n, s, strlen(s) + 1);
+    s += encode(user, s);
+    if (pass[0]) { *s++ = ':'; s += encode(pass, s); }
+    *s = '@';
+    return len + n;
 }
 
 int url_with_login(const char *url, const char *user, const char *pass, char *out, int out_size)
 {
-    char bare[300], u[200], p[200];
-    const char *end, *s;
-    snprintf(bare, sizeof bare, "%s", url);
-    url_strip_login(bare);
-    if (!user[0]) { snprintf(out, out_size, "%s", bare); return 0; }
-    if (encode(user, u, sizeof u) < 0 || encode(pass, p, sizeof p) < 0) return -1;
-    s = authority(bare, &end);
-    if ((int)(strlen(bare) + strlen(u) + strlen(p) + 3) > out_size) return -1;
-    snprintf(out, out_size, "%.*s%s%s%s@%s", (int)(s - bare), bare, u, pass[0] ? ":" : "", p, s);
-    return 0;
+    size_t n = strlen(url);
+    if ((int)n >= out_size) return -1;
+    memmove(out, url, n + 1);
+    return put_login(out, out_size, user, pass) < 0 ? -1 : 0;
 }
 
 int url_referer(const char *page, const char *target, char *out, int out_size)
 {
     Url p, t;
     char *c;
-    if (!page || !url_has_scheme(page) || url_parse(page, &p)) return 0;
+    if (!page || !url_has_scheme(page) || url_parse(page, &p) || !url_is_web(p.scheme)) return 0;
     memset(p.pass, 0, sizeof p.pass);
     /* an https: page's address doesn't go out over plain http: */
     if (p.scheme == SCHEME_HTTPS && (url_parse(target, &t) || t.scheme != SCHEME_HTTPS)) return 0;
@@ -275,42 +316,42 @@ int url_referer(const char *page, const char *target, char *out, int out_size)
     return 1;
 }
 
-/* Remove "." and ".." segments from an absolute path, in place */
+/* Remove "." and ".." segments from an absolute path (and any query after it), in place.
+   It never grows: what's written is never past what's read. */
 static void normalize(char *path)
 {
-    char out[256];
-    long o = 0;
-    const char *p = path;
-    char *q = strchr(path, '?');
-    char query[256] = "";
-    if (q) { strncpy(query, q, sizeof query - 1); *q = 0; }
-    while (*p) {
-        const char *seg = p + 1, *next = strchr(seg, '/');
-        long len = next ? next - seg : (long)strlen(seg);
-        if (len == 1 && seg[0] == '.') { if (!next) out[o++] = '/'; }
+    char *q = path + strcspn(path, "?"), *r = path, *w = path;
+    if (*path != '/') return;
+    while (r < q) {
+        char *seg = r + 1, *e = seg;
+        long len;
+        int last;
+        while (e < q && *e != '/') e++;
+        len = e - seg;
+        last = e >= q;
+        if (len == 1 && seg[0] == '.') { if (last) *w++ = '/'; }
         else if (len == 2 && seg[0] == '.' && seg[1] == '.') {
             /* drop the last segment written */
-            while (o > 0 && out[o - 1] != '/') o--;
-            if (o > 0) o--;
-            if (!next) out[o++] = '/';
+            while (w > path && w[-1] != '/') w--;
+            if (w > path) w--;
+            if (last) *w++ = '/';
         } else {
-            if (o + len + 1 >= (long)sizeof out) break;
-            out[o++] = '/';
-            memcpy(out + o, seg, len);
-            o += len;
+            *w++ = '/';
+            memmove(w, seg, len);
+            w += len;
         }
-        if (!next) break;
-        p = next;
+        r = e;
     }
-    if (o == 0) out[o++] = '/';
-    out[o] = 0;
-    {
-        long ql = strlen(query);
-        if (o + ql > 255) ql = 255 - o;
-        memcpy(path, out, o);
-        memcpy(path + o, query, ql);
-        path[o + ql] = 0;
-    }
+    if (w == path) *w++ = '/';
+    memmove(w, q, strlen(q) + 1);
+}
+
+/* The path of an address made by url_format, to normalize */
+static char *path_of(char *url)
+{
+    const char *end;
+    authority(url, &end);
+    return (char *)end;
 }
 
 /* A colon before any '/', '?' or '#' means a scheme Mill doesn't know */
@@ -346,8 +387,7 @@ int url_member(const char *url, char *path, int size)
 {
     const char *m = member_at(url);
     if (!m) { if (size > 0) path[0] = 0; return 0; }
-    decode(m, (long)strcspn(m, "#"), path, size);
-    return 1;
+    return decode(m, (long)strcspn(m, "#"), path, size) ? 1 : -1;
 }
 
 int url_member_encode(const char *path, char *out, int size)
@@ -374,25 +414,26 @@ int url_member_encode(const char *path, char *out, int size)
    the member, then href's parts; ".." stops at the archive's top, never above it */
 static int member_resolve(const char *base, const char *m, const char *href, char *out, int out_size)
 {
-    char path[300];
+    char *path;
     const char *hash = strchr(href, '#'), *p;
     long n = 0, hlen = hash ? hash - href : (long)strlen(href);
-    int o;
+    int o = (int)(m - base);
     if (hlen == 0) {
         /* "#name": an anchor in the same member */
         size_t d = url_doc_len(base);
-        if ((int)(d + strlen(href) + 1) > out_size) return -1;
+        if ((int)(d + strlen(href) + 1) > out_size || d + strlen(href) >= URL_MAX) return URL_LONG;
         memcpy(out, base, d);
         strcpy(out + d, href);
         return 0;
     }
-    /* the member's folder, then href */
+    /* the member's folder, then href, after the archive's address in out */
     for (p = m; *p && *p != '#'; p++) {}
     while (p > m && p[-1] != '/') p--;
-    if (p - m + hlen + 1 > (long)sizeof path) return -1;
-    memcpy(path, m, p - m);
-    memcpy(path + (p - m), href, hlen);
-    path[(p - m) + hlen] = 0;
+    if ((p - base) + hlen + (hash ? (long)strlen(hash) : 0) >= (out_size < URL_MAX ? out_size : URL_MAX)) return URL_LONG;
+    memcpy(out, base, p - base);
+    memcpy(out + (p - base), href, hlen);
+    out[(p - base) + hlen] = 0;
+    path = out + o;
     /* "." and ".." parts, in place */
     {
         char *r = path, *w = path;
@@ -413,11 +454,7 @@ static int member_resolve(const char *base, const char *m, const char *href, cha
         *w = 0;
         n = w - path;
     }
-    o = (int)(m - base);
-    if (o + n + (hash ? (long)strlen(hash) : 0) + 1 > out_size) return -1;
-    memcpy(out, base, o);
-    memcpy(out + o, path, n);
-    out[o + n] = 0;
+    (void)n;
     if (hash) strcat(out, hash);
     return 0;
 }
@@ -426,56 +463,61 @@ int url_resolve(const char *base, const char *href, char *out, int out_size)
 {
     Url b, r;
     const char *frag = NULL, *m;
+    int e;
     while (*href == ' ') href++;
     if ((m = member_at(base)) != NULL && !url_has_scheme(href) && !other_scheme(href) && href[0] != '/' && href[0] != '?')
         return member_resolve(base, m, href, out, out_size);
     if (url_has_scheme(href)) {
         frag = strchr(href, '#');
-        if (url_parse(href, &r)) return -1;  /* a scheme Mill doesn't know */
-        if (r.scheme != SCHEME_OTHER) normalize(r.path);  /* a Plug-In's paths are its own */
+        if ((e = url_parse(href, &r)) != 0) return e;  /* a scheme Mill doesn't know, or too long */
+        if (url_format(&r, out, out_size) < 0) return URL_LONG;
+        if (r.scheme != SCHEME_OTHER) normalize(path_of(out));  /* a Plug-In's paths are its own */
     } else if (other_scheme(href)) {
         return -1;  /* mailto:, ftp:, javascript: ... */
     } else {
-        if (url_parse(base, &b)) return -1;
+        if ((e = url_parse(base, &b)) != 0) return e;
         r = b;
         r.fragment[0] = 0;
         if (href[0] == '#') {
             frag = href;
+            if (url_format(&r, out, out_size) < 0) return URL_LONG;
         } else if (href[0] == '/' && href[1] == '/') {
-            char tmp[300];
-            if (b.scheme == SCHEME_OTHER) snprintf(tmp, sizeof tmp, "%s:%s", b.name, href);
-            else snprintf(tmp, sizeof tmp, "%.*s%s", (int)(strchr(SCHEMES[(int)b.scheme], ':') + 1 - SCHEMES[(int)b.scheme]),
-                          SCHEMES[(int)b.scheme], href);
-            if (url_parse(tmp, &r)) return -1;
+            /* the base's scheme, then href: made in out, then put in order there */
+            int n;
+            if (b.scheme == SCHEME_OTHER) n = snprintf(out, out_size, "%s:%s", b.name, href);
+            else n = snprintf(out, out_size, "%.*s%s", (int)(strchr(SCHEMES[(int)b.scheme], ':') + 1 - SCHEMES[(int)b.scheme]),
+                              SCHEMES[(int)b.scheme], href);
+            if (n >= out_size) return URL_LONG;
+            if ((e = url_parse(out, &r)) != 0) return e;
+            if (url_format(&r, out, out_size) < 0) return URL_LONG;
         } else {
-            char path[300];
+            /* the new path in out (the base's folder or path, then href), then the rest put before it */
             const char *hash = strchr(href, '#');
-            long hlen = hash ? hash - href : (long)strlen(href);
-            if (href[0] == '/') {
-                snprintf(path, sizeof path, "%.*s", (int)hlen, href);
-            } else if (href[0] == '?') {
-                char *q = strchr(b.path, '?');
-                if (q) *q = 0;
-                snprintf(path, sizeof path, "%s%.*s", b.path, (int)hlen, href);
-            } else {
-                char dir[256];
-                char *q = strchr(b.path, '?'), *slash;
-                if (q) *q = 0;
-                strcpy(dir, b.path);
-                slash = strrchr(dir, '/');
-                if (slash) slash[1] = 0;
-                snprintf(path, sizeof path, "%s%.*s", dir, (int)hlen, href);
+            long hlen = hash ? hash - href : (long)strlen(href), keep;
+            if (href[0] == '/') keep = 0;
+            else {
+                keep = (long)(memchr(b.path, '?', b.path_len) ? (const char *)memchr(b.path, '?', b.path_len) - b.path : b.path_len);
+                if (href[0] != '?') while (keep > 0 && b.path[keep - 1] != '/') keep--;
             }
-            strncpy(r.path, path, sizeof r.path - 1);
-            r.path[sizeof r.path - 1] = 0;
-            normalize(r.path);
+            if (b.path_root && href[0] != '/') keep = 0;
+            if (keep + hlen + 1 >= out_size) return URL_LONG;
+            if (b.path_root && href[0] != '/') out[keep++] = '/';
+            else memmove(out, b.path, keep);
+            memcpy(out + keep, href, hlen);
+            r.path = out;
+            r.path_len = (int)(keep + hlen);
+            r.path_root = 0;
+            if (url_format(&r, out, out_size) < 0) return URL_LONG;
+            normalize(path_of(out));
             frag = hash;
         }
     }
-    url_format(&r, out, out_size);
     /* the fragment as it was written (a member path may be longer than Url's) */
-    if (frag && frag[1] && (int)(strlen(out) + strlen(frag) + 1) < out_size) strcat(out, frag);
-    return 0;
+    if (frag && frag[1]) {
+        if ((int)(strlen(out) + strlen(frag)) >= out_size) return URL_LONG;
+        strcat(out, frag);
+    }
+    return strlen(out) >= URL_MAX ? URL_LONG : 0;
 }
 
 int url_scroll_only(const char *url, const char *shown, int how)

@@ -397,6 +397,155 @@ void plugins_init(void)
     url_schemes(scheme_list);
 }
 
+/* ------------------------------------------------------------ where the settings are */
+
+/* Mill keeps its files in its own folder, which may be on its Program Disk: the settings in
+   "Preferences", and its cookies in "Cookies". Mill 3.1 and earlier kept the settings in
+   "Mill Settings" in the Preferences folder, or the System Folder on System 6. */
+#define IS_FOLDER 0x10
+#define VOL_LOCKED 0x8080              /* ioVAtrb: locked by its switch, or by software */
+
+/* 1 if it's a file, 0 if nothing has its name, or -1 if a folder has it or it can't be told.
+   A file's last change is put in *changed, if that isn't NULL. */
+static short file_there(const FSSpec *spec, unsigned long *changed)
+{
+    CInfoPBRec pb;
+    Str63 name;
+    OSErr err;
+    memcpy(name, spec->name, spec->name[0] + 1);
+    memset(&pb, 0, sizeof pb);
+    pb.hFileInfo.ioNamePtr = name;
+    pb.hFileInfo.ioVRefNum = spec->vRefNum;
+    pb.hFileInfo.ioDirID = spec->parID;
+    err = PBGetCatInfoSync(&pb);
+    if (err == fnfErr) return 0;
+    if (changed) *changed = pb.hFileInfo.ioFlMdDat;
+    return err == noErr && !(pb.hFileInfo.ioFlAttrib & IS_FOLDER) ? 1 : -1;
+}
+
+static Boolean vol_locked(short vref)
+{
+    HParamBlockRec pb;
+    memset(&pb, 0, sizeof pb);
+    pb.volumeParam.ioVRefNum = vref;
+    return PBHGetVInfoSync(&pb) != noErr || (pb.volumeParam.ioVAtrb & VOL_LOCKED);
+}
+
+/* Whether a file that's there can be written (not on a locked disk or a server's read-only folder) */
+static Boolean file_writable(const FSSpec *spec)
+{
+    short ref;
+    if (vol_locked(spec->vRefNum) || file_open(spec, fsRdWrPerm, &ref) != noErr) return false;
+    FSClose(ref);
+    return true;
+}
+
+static OSErr cat_move(const FSSpec *spec, long to_dir)
+{
+    CMovePBRec pb;
+    Str63 name;
+    memcpy(name, spec->name, spec->name[0] + 1);
+    memset(&pb, 0, sizeof pb);
+    pb.ioNamePtr = name;
+    pb.ioVRefNum = spec->vRefNum;
+    pb.ioDirID = spec->parID;
+    pb.ioNewDirID = to_dir;
+    return PBCatMoveSync(&pb);
+}
+
+/* Moves the file from to to. On one disk the File Manager moves it and renames it. From another
+   disk it's copied, and the old one is deleted. noErr once it's in its new place. */
+static OSErr move_file(const FSSpec *from, const FSSpec *to)
+{
+    FSSpec moved = *from;
+    short in, out;
+    long len;
+    char buf[512];
+    OSErr err;
+    if (from->vRefNum == to->vRefNum) {
+        moved.parID = to->parID;
+        if (from->parID == to->parID || cat_move(from, to->parID) == noErr) {
+            if (file_rename(&moved, to->name) == noErr) return noErr;
+            if (from->parID != to->parID) cat_move(&moved, from->parID);
+        }
+    }
+    if ((err = file_open(from, fsRdPerm, &in)) != noErr) return err;
+    if ((err = file_create(to, 'ttxt', 'TEXT')) == noErr) {
+        if ((err = file_open(to, fsWrPerm, &out)) == noErr) {
+            /* a piece at a time, to the end of the file */
+            do {
+                len = sizeof buf;
+                if ((err = FSRead(in, &len, buf)) == eofErr) err = noErr;
+                else if (err != noErr) break;
+                if (len > 0) err = FSWrite(out, &len, buf);
+            } while (err == noErr && len == (long)sizeof buf);
+            FSClose(out);
+            if (err == noErr) err = FlushVol(NULL, to->vRefNum);
+        }
+        if (err != noErr) file_delete(to);
+    }
+    FSClose(in);
+    if (err == noErr) file_delete(from);
+    return err;
+}
+
+/* Finds the settings file, and moves an old one to Mill's folder. If Mill's folder can't
+   take it, the settings stay where they were. When both are there, the one changed last
+   wins. The old one is newer when Mill couldn't save beside itself, and couldn't delete what
+   it had begun to save there, so it saved in the old file. A tie goes to the old one. */
+static void settings_place(void)
+{
+    FSSpec beside, old;
+    short vref, there = -1, was = 0;
+    unsigned long old_at = 0, beside_at = 0;
+    long dir;
+    OSErr err;
+    old.name[0] = 0;
+    if (sys_folder(kPreferencesFolderType, &vref, &dir) == noErr &&
+        ((err = file_spec(vref, dir, "\pMill Settings", &old)) == noErr || err == fnfErr))
+        was = file_there(&old, &old_at);
+    else old.name[0] = 0;
+    if (app_folder(&vref, &dir) == noErr && ((err = file_spec(vref, dir, "\pPreferences", &beside)) == noErr || err == fnfErr)) {
+        there = file_there(&beside, &beside_at);
+        if (((err = file_spec(vref, dir, "\pCookies", &cookies_at)) != noErr && err != fnfErr) || file_there(&cookies_at, NULL) < 0)
+            cookies_at.name[0] = 0;
+    }
+    if (there < 0 || (there == 0 && vol_locked(beside.vRefNum))) {
+        settings_at = old;                  /* Mill on a locked disk, or in a System 7 System Folder, where Preferences is a folder */
+        return;
+    }
+    settings_at = beside;
+    settings_old = old;
+    if (was != 1) return;
+    if (there == 1 && beside_at <= old_at && file_delete(&beside) == noErr) there = 0;
+    if (there == 1) {
+        if (beside_at > old_at && file_writable(&beside)) { file_delete(&old); return; }
+    } else if (move_file(&old, &beside) == noErr) {
+        return;
+    }
+    settings_at = old;
+    settings_old.name[0] = 0;
+}
+
+void cookies_load(Jar *j)
+{
+    short ref;
+    long len;
+    char *text;
+    Boolean cut;
+    if (!cookies_at.name[0]) return;
+    if (file_open(&cookies_at, fsRdPerm, &ref) == noErr) {
+        GetEOF(ref, &len);
+        cut = len > COOKIE_FILE_MAX;
+        if (cut) len = COOKIE_FILE_MAX;
+        if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr)
+            jar_load(j, text, cut ? jar_whole_lines(text, len) : len, sys_gmt_now());
+        free(text);
+        FSClose(ref);
+    }
+    if (vol_locked(cookies_at.vRefNum)) cookies_at.name[0] = 0;    /* it can be read, but not saved */
+}
+
 /* ------------------------------------------------------------ settings */
 
 /* One name=value on each line; lines starting with # are notes */
@@ -407,27 +556,18 @@ void settings_load(void)
     FSSpec spec;
     short ref;
     long len;
-    char *text, *p, *end;
+    char *text = NULL;
+    settings_place();
     if (settings_spec(&spec) != noErr || file_open(&spec, fsRdPerm, &ref) != noErr) return;
     settings_found = true;
     GetEOF(ref, &len);
-    if (len > 16384) len = 16384;
-    if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) {
-        text[len] = 0;
-        for (p = text; *p; p = end + (*end != 0)) {
-            char *eq;
-            long n;
-            for (end = p; *end && *end != '\r' && *end != '\n'; end++) {}
-            n = end - p;
-            while (n > 0 && *p == ' ') { p++; n--; }
-            if (n == 0 || *p == '#' || !(eq = memchr(p, '=', n))) continue;
-            {
-                long nl = eq - p, vs = nl + 1;
-                while (nl > 0 && p[nl - 1] == ' ') nl--;
-                while (vs < n && p[vs] == ' ') vs++;
-                if (nl) put_setting(p, nl, p + vs, n - vs);
-            }
-        }
+    if (len <= SETTINGS_FILE_MAX && (text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) {
+        settings_parse(text, len, put_setting);
+    } else {
+        /* The file is too long, or memory is too short to read all of it. Mill starts with
+           its defaults, and it doesn't save over the file. */
+        settings_found = false;
+        settings_at.name[0] = settings_old.name[0] = 0;
     }
     free(text);
     FSClose(ref);
@@ -465,10 +605,20 @@ static Boolean trap_available(unsigned short trap, TrapType type)
     return NGetTrapAddress(trap, type) != NGetTrapAddress(_Unimplemented, kToolboxTrapType);
 }
 
+/* ReadLocation is glue over _ReadXPRam, which Retro68's interfaces lack: A0 points to the
+   record, and D0 has the count of bytes (12) in its high word and the place in parameter RAM
+   (0xE4) in its low word. Apple's OSUtils.h has the same five words. */
+#define READ_XPRAM 0xA051
+#define LOCATION_XPRAM 0x000C00E4UL
+#pragma parameter read_xpram(__A0, __D0)
+pascal void read_xpram(void *to, unsigned long where) M68K_INLINE(READ_XPRAM);
+
 void sys_init(void)
 {
-    long r;
+    long r, location[3] = { 0, 0, 0 };   /* latitude, longitude, and gmtFlags */
     sys_wne = trap_available(_WaitNextEvent, kToolboxTrapType);
+    if (trap_available(READ_XPRAM, kOSTrapType)) read_xpram(location, LOCATION_XPRAM);
+    sys_gmt_flags = location[2];
     if (!trap_available(GESTALT_TRAP, kOSTrapType)) return;  /* before 6.0.4: none of the rest */
     sys_seven = Gestalt(gestaltSystemVersion, &r) == noErr && r >= 0x0700;
     sys_fsspec = Gestalt(gestaltFSAttr, &r) == noErr && (r & gestaltHasFSSpecCalls);

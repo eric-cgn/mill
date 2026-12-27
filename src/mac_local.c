@@ -106,14 +106,12 @@ long read_mac_file(const char *path, char **data, long max)
 static char *names[MAX_SETTINGS], *values[MAX_SETTINGS];
 static int nsettings;
 
+FSSpec settings_at, settings_old;
+
 OSErr settings_spec(FSSpec *spec)
 {
-    short vref;
-    long dir;
-    OSErr err;
-    if ((err = sys_folder(kPreferencesFolderType, &vref, &dir)) != noErr) return err;
-    err = file_spec(vref, dir, "\pMill Settings", spec);
-    return err == fnfErr ? noErr : err;
+    *spec = settings_at;
+    return settings_at.name[0] ? noErr : fnfErr;
 }
 
 static char *copy(const char *s, long n)
@@ -148,18 +146,17 @@ const char *setting(const char *name, const char *dflt)
     return dflt;
 }
 
-OSErr settings_write(void)
+static OSErr write_settings(const FSSpec *spec)
 {
-    FSSpec spec;
     short ref;
     long n;
     int i;
     OSErr err;
     static const char header[] = "# Mill\325s settings: one name=value per line. Saving from mill://config rewrites this file.\r";
-    if ((err = settings_spec(&spec)) != noErr) return err;
-    err = file_create(&spec, 'ttxt', 'TEXT');  /* SimpleText opens it */
+    if (!spec->name[0]) return fnfErr;
+    err = file_create(spec, 'ttxt', 'TEXT');  /* SimpleText opens it */
     if (err != noErr && err != dupFNErr) return err;
-    if ((err = file_open(&spec, fsWrPerm, &ref)) != noErr) return err;
+    if ((err = file_open(spec, fsWrPerm, &ref)) != noErr) return err;
     SetEOF(ref, 0);
     n = strlen(header);
     err = FSWrite(ref, &n, header);
@@ -170,8 +167,81 @@ OSErr settings_write(void)
         n = 1; if (err == noErr) err = FSWrite(ref, &n, "\r");
     }
     FSClose(ref);
-    FlushVol(NULL, spec.vRefNum);
+    FlushVol(NULL, spec->vRefNum);
     return err;
+}
+
+/* When Mill's folder won't take the file (a locked disk, a full one, or a server's folder
+   that's read-only), the settings go back to where Mill kept them before, and stay there */
+OSErr settings_write(void)
+{
+    OSErr err = write_settings(&settings_at);
+    if (err != noErr && settings_old.name[0]) {
+        file_delete(&settings_at);  /* a full disk may have cut it short */
+        settings_at = settings_old;
+        settings_old.name[0] = 0;
+        err = write_settings(&settings_at);
+    }
+    return err;
+}
+
+/* ------------------------------------------------------------ the Cookies file */
+
+FSSpec cookies_at;
+
+/* jar_save's pieces go out through a small buffer, a block at a time */
+typedef struct {
+    short ref;
+    long n;
+    OSErr err;
+    char buf[512];
+} CookieOut;
+
+static void cookie_flush(CookieOut *o)
+{
+    long n = o->n;
+    if (n && o->err == noErr) o->err = FSWrite(o->ref, &n, o->buf);
+    o->n = 0;
+}
+
+static void cookie_put(void *ref, const char *s, long n)
+{
+    CookieOut *o = ref;
+    while (n > 0) {
+        long k = (long)sizeof o->buf - o->n;
+        if (k > n) k = n;
+        memcpy(o->buf + o->n, s, k);
+        o->n += k;
+        s += k;
+        n -= k;
+        if (o->n == (long)sizeof o->buf) cookie_flush(o);
+    }
+}
+
+static void cookie_count(void *ref, const char *s, long n) { (void)ref; (void)s; (void)n; }
+
+/* A failure is silent: the cookies stay in memory until Mill quits, as they did before.
+   Clear Logins and Cookies empties the file even while Accept cookies is off. */
+void cookies_save(const Jar *j)
+{
+    CookieOut *o;
+    unsigned long now;
+    OSErr err;
+    if (!cookies_at.name[0]) return;
+    now = sys_gmt_now();
+    if (!jar_save(j, now, cookie_count, NULL)) { file_delete(&cookies_at); return; }
+    if (!accept_cookies()) return;
+    err = file_create(&cookies_at, 'ttxt', 'TEXT');
+    if ((err != noErr && err != dupFNErr) || !(o = malloc(sizeof *o))) return;
+    if (file_open(&cookies_at, fsWrPerm, &o->ref) == noErr) {
+        o->n = 0;
+        o->err = SetEOF(o->ref, 0);
+        jar_save(j, now, cookie_put, o);
+        cookie_flush(o);
+        FSClose(o->ref);
+        if (o->err != noErr || FlushVol(NULL, cookies_at.vRefNum) != noErr) file_delete(&cookies_at);
+    }
+    free(o);
 }
 
 long image_memory_k(void)
@@ -260,19 +330,27 @@ int bookmark(int n, char *url, int url_size, char *title, int title_size)
     return 1;
 }
 
-void bookmark_put(int n, const char *url, const char *title)
+/* False if memory was too short to keep it */
+static Boolean put_bookmark(int n, const char *url, const char *title)
 {
-    char v[400], *c;
+    char *v, *c;
+    Boolean kept;
     long ul = strcspn(url ? url : "", " \r\n");
+    if (!(v = malloc(ul + strlen(title ? title : "") + 2))) return false;
     v[0] = 0;
-    if (url && ul) snprintf(v, sizeof v, "%.*s %s", (int)ul, url, title ? title : "");
+    if (url && ul) sprintf(v, "%.*s %s", (int)ul, url, title ? title : "");
     for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one line in the settings file */
     bookmark_save(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n, v);
+    kept = !strcmp(bookmark_get(&settings_io, first_bookmarks, N_FIRST_BOOKMARKS, n), v);
+    free(v);
+    return kept;
 }
+
+void bookmark_put(int n, const char *url, const char *title) { put_bookmark(n, url, title); }
 
 OSErr bookmark_set(int n, const char *url, const char *title)
 {
-    bookmark_put(n, url, title);
+    if (!put_bookmark(n, url, title)) return memFullErr;
     return settings_write();
 }
 

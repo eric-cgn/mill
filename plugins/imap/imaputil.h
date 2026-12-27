@@ -58,7 +58,8 @@ typedef struct {
     unsigned long uid, uidvalidity;
     long before;
 } ImapUrl;
-void imap_url(const char *path, ImapUrl *u);
+/* 0 if the mailbox or the search is too long for it */
+short imap_url(const char *path, ImapUrl *u);
 
 /* s as a quoted string (RFC 2060 4.3), into out: its length, or -1 if it won't go (CR, LF,
    or no room) */

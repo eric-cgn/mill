@@ -636,20 +636,23 @@ OSErr news_request(MillPlugIn *self, MillRequest *r)
     strncpy(me->pass, r->password, NAMEN - 1);
     me->user[NAMEN - 1] = me->pass[NAMEN - 1] = 0;
     if (!me->user[0]) H->SavedLogin(me->key, me->user, sizeof me->user, me->pass, sizeof me->pass);
-    /* the address: /, /group, /group/number, or /message-id (RFC 1738 3.6, 3.7) */
+    /* the address: /, /group, /group/number, or /message-id (RFC 1738 3.6, 3.7). It's
+       decoded from a copy in esc into path, and refused if it won't fit. */
     query = strchr(r->path, '?');
     n = query ? query - r->path : (long)strlen(r->path);
     if (query) query++;
-    if (n >= NAMEN) n = NAMEN - 1;
-    memcpy(path, r->path, n);
-    path[n] = 0;
-    H->UrlDecode(path, path, sizeof path);
+    if (n >= ESC) return millTooLong;
+    memcpy(me->esc, r->path, n);
+    me->esc[n] = 0;
+    if (H->UrlDecode(me->esc, path, sizeof path) < 0) return millTooLong;
     for (q = path; *q; q++) if ((unsigned char)*q <= ' ') {
         outs(me, "HTTP/1.0 404 Not Found" MILL_CRLF "Content-Type: text/html" MILL_CRLF MILL_CRLF "<TITLE>Not found</TITLE><P>No such group.");
         return noErr;
     }
     n = strlen(path);
     if (n > 1 && path[n - 1] == '/') path[--n] = 0;
+    /* a message-id is at most 250 octets with its < > (RFC 3977 3.6) */
+    if (strchr(path, '@') && n - 1 + (path[1] == '<' ? 0 : 2) > 250) return millTooLong;
     /* the connection kept from the last page, as this user: its note is the group it's in */
     n = sizeof note - 1;
     if (H->TcpKept(me->r, me->user, &me->c, note, &n) == noErr) {

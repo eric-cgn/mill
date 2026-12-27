@@ -565,7 +565,7 @@ OSErr imap_request(MillPlugIn *self, MillRequest *r)
     me->tag = me->have = me->at = 0;
     strncpy(me->host, r->host, NAMEN - 1);
     me->host[NAMEN - 1] = 0;
-    imap_url(r->path, &me->u);
+    if (!imap_url(r->path, &me->u)) return millTooLong;
     /* who: the address's user (RFC 2192 3.2: user;AUTH=type, only LOGIN here), with the
        password kept for this server (its key: imap://host:port) if it's the same user;
        else the login kept; else Mill asks */

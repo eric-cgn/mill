@@ -216,7 +216,7 @@ static OSErr file_request(MillPlugIn *self, MillRequest *r)
     me->stopped = 0;
     /* the path ("/Macintosh%20HD/Web/x.html") as a Mac path ("Macintosh HD:Web:x.html") */
     n = strcspn(r->path + 1, "?");
-    if (n >= (long)sizeof path - 2) n = sizeof path - 3;
+    if (n >= (long)sizeof path - 2) return millTooLong;
     memcpy(path, r->path + 1, n);
     path[n] = 0;
     for (q = path; *q; q++) if (*q == '/') *(char *)q = ':';

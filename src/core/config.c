@@ -71,15 +71,19 @@ static void connection_check(const ConfigIO *io, const char *body, long len);
 static void general(const ConfigIO *io, const char *body, long len, char *note, int note_size, char *typed, char *rules,
                     int size)
 {
-    static const char *const boxes[] = { "welcome", "scale_text_only", "full_screen_bars", "load_images", "cookies",
+    static const char *const boxes[] = { "welcome", "scale_text_only", "full_screen_bars", "load_images",
                                          "decode_macbinary", "upload_ext" };
-    char home[256], v[160], *c;
+    char *home = malloc(URL_MAX + 1), v[40];   /* a character more, to tell one too long */
     Url check;
     unsigned k;
-    if (io->field(body, len, "homepage", home, sizeof home)) {
-        if (home[0] && url_parse(home, &check)) snprintf(note, note_size, "That home page isn\325t an address Mill can open.");
+    if (!home) { snprintf(note, note_size, "Not enough memory."); return; }
+    if (io->field(body, len, "homepage", home, URL_MAX + 1)) {
+        int bad = home[0] ? url_parse(home, &check) : 0;
+        if (bad == URL_LONG) snprintf(note, note_size, "%s", URL_TOO_LONG);
+        else if (bad) snprintf(note, note_size, "That home page isn\325t an address Mill can open.");
         else io->put("homepage", home);
     }
+    free(home);
     number(io, body, len, "image_memory", 0, 4096, 1, "Image memory", " K", note, note_size);
     number(io, body, len, "history", 1, io->history_max, 0, "Window history", "", note, note_size);
     number(io, body, len, "keep_alive", 0, io->keep_alive_max, 0, "Keep-alive", " seconds", note, note_size);
@@ -87,10 +91,6 @@ static void general(const ConfigIO *io, const char *body, long len, char *note, 
     if (io->field(body, len, "font_prop", v, 36)) io->put("font_prop", v);
     if (io->field(body, len, "font_fixed", v, 36)) io->put("font_fixed", v);
     for (k = 0; k < sizeof boxes / sizeof boxes[0]; k++) checkbox(io, body, len, boxes[k]);
-    if (io->field(body, len, "user_agent", v, 141)) {
-        for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one header line */
-        io->put("user_agent", v);
-    }
     if (io->field(body, len, "upload_as", v, 20) &&
         (!strcmp(v, "Automatic") || !strcmp(v, "Data fork only") || !strcmp(v, "MacBinary") || !strcmp(v, "BinHex")))
         io->put("upload_as", v);
@@ -123,15 +123,31 @@ static void connection_check(const ConfigIO *io, const char *body, long len)
 static void bookmarks(const ConfigIO *io, const char *body, long len, char *note, int note_size)
 {
     int n;
+    char *url = malloc(URL_MAX + 1);   /* a character more, to tell one too long */
+    if (!url) { snprintf(note, note_size, "Not enough memory."); return; }
     for (n = 0; n < io->bookmarks && !note[0]; n++) {
-        char fname[16], url[300], title[100];
+        char fname[16], title[100];
         Url u;
+        int bad;
         sprintf(fname, "bu%d", n + 1);
-        if (!io->field(body, len, fname, url, sizeof url)) continue;
+        if (!io->field(body, len, fname, url, URL_MAX + 1)) continue;
         sprintf(fname, "bt%d", n + 1);
         if (!io->field(body, len, fname, title, sizeof title)) title[0] = 0;
-        if (url[0] && url_parse(url, &u)) snprintf(note, note_size, "Bookmark %d isn\325t an address Mill can open.", n == 9 ? 0 : n + 1);
+        bad = url[0] ? url_parse(url, &u) : 0;
+        if (bad == URL_LONG) snprintf(note, note_size, "%s", URL_TOO_LONG);
+        else if (bad) snprintf(note, note_size, "Bookmark %d isn\325t an address Mill can open.", n == 9 ? 0 : n + 1);
         else io->bookmark(n, url, title);
+    }
+    free(url);
+}
+
+void config_save_web(const ConfigIO *io, const char *body, long len)
+{
+    char v[141], *c;
+    checkbox(io, body, len, "cookies");
+    if (io->field(body, len, "user_agent", v, sizeof v)) {
+        for (c = v; *c; c++) if ((unsigned char)*c < ' ') *c = ' ';  /* one header line */
+        io->put("user_agent", v);
     }
 }
 

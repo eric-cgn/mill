@@ -1,6 +1,7 @@
 SEGMENT Start
 *mac_start.c.obj
 *mac_init.c.obj
+*cookieload.c.obj
 *migrate.c.obj
 SEGMENT Pages
 *mac_pages.c.obj
@@ -30,6 +31,11 @@ SEGMENT Events
 *mac_events.c.obj
 SEGMENT Color
 *mac_color.c.obj
+SEGMENT Frames
+*mac_frames.c.obj
+*frameset.c.obj
+SEGMENT Areas
+*mac_areas.c.obj
 SEGMENT Pixels
 *pixels.c.obj
 SEGMENT Mill

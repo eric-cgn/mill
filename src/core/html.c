@@ -15,8 +15,9 @@ static const char *const TAG_NAMES[TAG_COUNT] = {
     "CITE", "DFN", "BIG", "SMALL", "SUB", "SUP", "STRIKE", "FONT", "BASEFONT", "NOBR",
     "IMG", "MAP", "AREA",
     "TABLE", "CAPTION", "TR", "TD", "TH",
-    "FORM", "INPUT", "SELECT", "OPTION", "TEXTAREA",
+    "FORM", "INPUT", "SELECT", "OPTION", "TEXTAREA", "BUTTON",
     "BASE", "LINK", "NOSCRIPT", "ISINDEX",
+    "FRAMESET", "FRAME", "NOFRAMES", "IFRAME",
 };
 
 static int upper(int c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
@@ -37,7 +38,7 @@ static int is_void(int t)
 {
     switch (t) {
     case TAG_BR: case TAG_HR: case TAG_IMG: case TAG_META: case TAG_BASE: case TAG_LINK:
-    case TAG_INPUT: case TAG_AREA: case TAG_BASEFONT: return 1;
+    case TAG_INPUT: case TAG_AREA: case TAG_BASEFONT: case TAG_FRAME: return 1;
     }
     return 0;
 }
@@ -169,6 +170,7 @@ typedef struct {
     long stack[64];
     short tags[64];     /* each open node's tag, so closing tags needn't look up the nodes */
     int depth;
+    char button;        /* whether the open node is a BUTTON, whose contents are its label */
 } Parser;
 
 static long current(Parser *p) { return p->stack[p->depth - 1]; }
@@ -282,9 +284,13 @@ static int put_attrs(Parser *p, long node, const char *attrs, long attrs_len)
     return 0;
 }
 
-static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
+/* It stays out of line, since GCC would otherwise copy its first tests into each caller */
+__attribute__((noinline)) static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
 {
     long node;
+    /* Inside a BUTTON, tags are dropped and all its text goes under it, as its label. A P
+       in it can't end it and let the rest of its text out onto the page. */
+    if (p->button) return 0;
     if (tag == TAG_HTML || tag == TAG_HEAD) return 0;  /* structure is implied */
     /* BODY's is too, but its attributes (the page's colors) go on the page's root, once */
     if (tag == TAG_BODY) return NODE_AT(p->doc, 0)->attrs < 0 && attrs_len > 0 ? put_attrs(p, 0, attrs, attrs_len) : 0;
@@ -301,14 +307,15 @@ static int start_tag(Parser *p, int tag, const char *attrs, long attrs_len)
     }
     if ((node = add_node(p->doc, tag, current(p))) < 0) return -1;
     if (attrs_len > 0 && put_attrs(p, node, attrs, attrs_len)) return -1;
-    if (!is_void(tag) && p->depth < 64) { p->tags[p->depth] = tag; p->stack[p->depth++] = node; }
+    if (!is_void(tag) && p->depth < 64) { p->tags[p->depth] = tag; p->stack[p->depth++] = node; p->button = tag == TAG_BUTTON; }
     return 0;
 }
 
 static void end_tag(Parser *p, int tag)
 {
     int i;
-    if (tag == TAG_HTML || tag == TAG_HEAD || tag == TAG_BODY || is_void(tag)) return;
+    if (tag == TAG_HTML || tag == TAG_HEAD || tag == TAG_BODY || is_void(tag) || (p->button && tag != TAG_BUTTON)) return;
+    p->button = 0;      /* only its end tag ends a BUTTON */
     if (tag == TAG_TD || tag == TAG_TH || tag == TAG_TR || tag == TAG_LI) {
         close_within(p, tag, TAG_TABLE, tag == TAG_LI ? TAG_UL : -1);
         return;
@@ -382,7 +389,8 @@ static int named(const char *name, long n, const char *what)
 /* The most text a page can make, which is the room the parse makes for it at the start.
    This loop splits the page into tags and text just as html_parse_charset does: the same
    test for where a tag starts, the same ends for comments and for <! and <?, the same
-   quotes inside a tag, and the same raw text after SCRIPT, STYLE, TITLE, and TEXTAREA. It
+   quotes inside a tag, and the same raw text after SCRIPT, STYLE, TITLE, TEXTAREA, IFRAME
+   and NOFRAMES. It
    counts every byte of text between tags and all of a TEXTAREA's, and 255 for each
    ISINDEX. The parse adds text in two places only. text() takes a stretch of the page
    between tags, or a TEXTAREA's (less at most a line break), and decodes it into at most
@@ -439,6 +447,8 @@ long html_text_bound(const char *src, long len)
         else if (named((const char *)name, name_len, "STYLE")) end_with = "</STYLE";
         else if (named((const char *)name, name_len, "TITLE")) end_with = "</TITLE";
         else if (named((const char *)name, name_len, "TEXTAREA")) { end_with = "</TEXTAREA"; area = 1; }
+        else if (named((const char *)name, name_len, "IFRAME")) end_with = "</IFRAME";
+        else if (named((const char *)name, name_len, "NOFRAMES")) end_with = "</NOFRAMES";
         if (!end_with) continue;
         t = (const unsigned char *)src + find_ci(src, (const char *)p - src, len, end_with);
         if (area) n += t - p;   /* a TEXTAREA's is text */
@@ -519,10 +529,15 @@ __attribute__((optimize("O2"))) int html_parse_charset(Doc *doc, const char *src
         }
         i = text_start = j < len ? j + 1 : len;
         /* Raw text: SCRIPT and STYLE contents are skipped, TITLE's kept as the title, and
-           a TEXTAREA's kept as its text (less the line break after the tag) */
-        if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA)) {
+           a TEXTAREA's kept as its text (less the line break after the tag). IFRAME and
+           NOFRAMES contents are skipped too, since they're only for browsers without frames.
+           Parsed as markup, a P in them would close the paragraph around them and let the
+           rest of their text out onto the page. */
+        if (!closing && (tag == TAG_SCRIPT || tag == TAG_STYLE || tag == TAG_TITLE || tag == TAG_TEXTAREA ||
+                         tag == TAG_IFRAME || tag == TAG_NOFRAMES)) {
             long end = find_ci(src, i, len, tag == TAG_SCRIPT ? "</SCRIPT" : tag == TAG_STYLE ? "</STYLE" :
-                               tag == TAG_TITLE ? "</TITLE" : "</TEXTAREA");
+                               tag == TAG_TITLE ? "</TITLE" : tag == TAG_TEXTAREA ? "</TEXTAREA" :
+                               tag == TAG_IFRAME ? "</IFRAME" : "</NOFRAMES");
             if (tag == TAG_TITLE) set_title(doc, src + i, end - i);
             if (tag == TAG_TEXTAREA) {
                 long from = i;

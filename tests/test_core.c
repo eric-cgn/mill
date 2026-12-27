@@ -11,6 +11,7 @@
 #include "../src/core/fmt.h"
 #include "../src/core/fontsize.h"
 #include "../src/core/form.h"
+#include "../src/core/frameset.h"
 #include "../src/core/html.h"
 #include "../src/core/imagemap.h"
 #include "../src/core/image.h"
@@ -49,7 +50,7 @@ static int failures = 0;
 
 static long fake_width(void *ctx, const MStyle *s, const char *t, long len) { (void)ctx; (void)t; return len * s->size / 2; }
 static void fake_metrics(void *ctx, const MStyle *s, short *a, short *d, short *l) { (void)ctx; *a = s->size * 3 / 4; *d = s->size / 4; *l = 1; }
-static Metrics M = { fake_width, fake_metrics, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL };
+static Metrics M = { fake_width, fake_metrics, NULL, NULL, NULL, NULL, NULL, 0, 0, NULL, 0, 0, 0 };
 
 static char *slurp(const char *path, long *len)
 {
@@ -198,11 +199,12 @@ static void test_parse_room(void)
         "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\">",
         "<isindex><isindex><isindex><isindex><isindex><isindex>", "<scripts>x</scripts>y", "<!--x--y-->z<!-->w", "<!x>y<?z>w",
         "&amp;&lt;&gt;&eacute;\xC3\xA9\xE2\x80\x99", "<a href='x'\"y\">z", "<title>no end", "<script>no end",
+        "<button>no end", "<button>a<b>b</b><img src=x><p>c</button>d", "<BUTTON x=\">\">a&amp;b</BUTTON>", "<button><textarea>x</textarea><isindex><script>y</button>z",
     };
     static const char *const pieces[] = {
         "<", ">", "/", "!", "?", "-", "--", "=", "\"", "'", " ", "\t", "\r\n", "a", "b", "p", "x", "&", ";", "&amp;", "&lt",
         "#", "\xC3\xA9", "\xE2\x80", "<script>", "</script>", "<style>", "</STYLE>", "<title>", "</title>", "<textarea>",
-        "</textarea>", "<isindex>", "<ISINDEX prompt=", "<!--", "-->", "<a ", "<p>", "</a>", "<input ", "<br>",
+        "</textarea>", "<button>", "</button>", "<isindex>", "<ISINDEX prompt=", "<!--", "-->", "<a ", "<p>", "</a>", "<input ", "<br>",
     };
     static const char alphabet[] = "<<<>>/!?-=\"' \tabpIi&;#x";
     char page[400];
@@ -1380,9 +1382,16 @@ static void test_textarea_lines(void)
     html_free(&d);
 }
 
+/* A parsed address's path and query as a string of its own */
+static const char *upath(const Url *u)
+{
+    static char p[URL_MAX];
+    return url_path(u, p, sizeof p) < 0 ? "(too long)" : p;
+}
+
 static void check_resolve(const char *base, const char *href, const char *want)
 {
-    char out[300];
+    char out[URL_MAX];
     int r = url_resolve(base, href, out, sizeof out);
     if (!want) { CHECK(r == -1); return; }
     if (r || strcmp(out, want)) { printf("FAIL resolve %s + %s = %s (want %s)\n", base, href, r ? "ERR" : out, want); failures++; }
@@ -1462,6 +1471,204 @@ static void test_cookies(void)
     CHECK(j.n == 0);
 }
 
+/* jar_save's pieces, gathered into one string */
+static char saved_text[2048];
+static void save_put(void *ref, const char *s, long n)
+{
+    long *at = ref;
+    if (*at + n < (long)sizeof saved_text) { memcpy(saved_text + *at, s, n); *at += n; saved_text[*at] = 0; }
+}
+
+static int save_jar(const Jar *j, unsigned long now)
+{
+    long at = 0;
+    saved_text[0] = 0;
+    return jar_save(j, now, save_put, &at);
+}
+
+/* The Cookies file: cookies with a date go in it and come back out, and the rest don't */
+static void test_cookie_file(void)
+{
+    Jar j, k;
+    unsigned long y2k = 3029529600UL;   /* 2000-01-01 00:00:00 in the Mac's seconds since 1904 */
+    const char *file;
+    memset(&j, 0, sizeof j);
+    memset(&k, 0, sizeof k);
+    set_cookie(&j, "shop.example.com", "/cart/view", "session=1", y2k);                    /* no date: not saved */
+    CHECK(j.changes == 0 && save_jar(&j, y2k) == 0 && !saved_text[0]);
+    set_cookie(&j, "shop.example.com", "/cart/view", "id=42; Max-Age=3600", y2k);
+    CHECK(j.changes == 1);
+    set_cookie(&j, "shop.example.com", "/", "site=a; Domain=.example.com; Expires=Sun, 01 Jan 2023 00:00:00 GMT", y2k);
+    set_cookie_by(&j, "shop.example.com", "/", 1, "s=2; Secure; Max-Age=60", y2k);
+    CHECK(j.changes == 3 && save_jar(&j, y2k) == 3);
+    CHECK(!strcmp(saved_text, "shop.example.com\tFALSE\t/cart\tFALSE\t946688400\tid\t42\r"
+                              ".example.com\tTRUE\t/\tFALSE\t1672531200\tsite\ta\r"
+                              "shop.example.com\tFALSE\t/\tTRUE\t946684860\ts\t2\r"));
+    /* read back: the same cookies go to the same places, and reading isn't a change */
+    jar_load(&k, saved_text, strlen(saved_text), y2k);
+    CHECK(k.n == 3 && k.changes == 0);
+    check_cookies(&k, "shop.example.com", "/cart/view", y2k, "id=42; site=a");
+    check_cookies(&k, "www.example.com", "/", y2k, "site=a");
+    check_cookies_by(&k, "shop.example.com", "/", 1, y2k, "site=a; s=2");
+    jar_free(&k);
+    /* expired ones are left out when it's written and when it's read */
+    CHECK(save_jar(&j, y2k + 3600) == 1 && !strncmp(saved_text, ".example.com\t", 13));
+    file = "shop.example.com\tFALSE\t/\tFALSE\t946684800\told\t1\n"
+           ".example.com\tTRUE\t/\tFALSE\t1672531200\tsite\ta\n";
+    jar_load(&k, file, strlen(file), y2k);
+    CHECK(k.n == 1);
+    jar_free(&k);
+    /* a session cookie that replaces a dated one, or a deletion, is a change to write */
+    {
+        unsigned long c = j.changes;
+        set_cookie(&j, "shop.example.com", "/cart/view", "id=43", y2k);
+        CHECK(j.changes == c + 1 && save_jar(&j, y2k) == 2);
+        set_cookie(&j, "shop.example.com", "/", "site=; Domain=example.com; Max-Age=0", y2k);
+        CHECK(j.changes == c + 2 && save_jar(&j, y2k) == 1);
+        jar_free(&j);
+        CHECK(j.changes > c + 2 && save_jar(&j, y2k) == 0);
+    }
+    /* lines it can't read are skipped, and the good ones around them are kept */
+    file = "# Netscape HTTP Cookie File\r"
+           "\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tgood\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\ttoo\tmany\tfields\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tfew\r"
+           "a.example.com\tFALSE\tnoslash\tFALSE\t1672531200\tpath\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\tsoon\tdate\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t\tnodate\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\t\tnoname\r"
+           "\tFALSE\t/\tFALSE\t1672531200\tnodomain\t1\r"
+           ".\tTRUE\t/\tFALSE\t1672531200\tdot\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t99999999999999999999\tfar\tfuture\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tempty\t\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tlast\t1";
+    jar_load(&k, file, strlen(file), y2k);
+    check_cookies(&k, "a.example.com", "/", y2k, "good=1; far=future; empty=; last=1");
+    jar_free(&k);
+}
+
+/* The Mac's clock keeps local time, and cookie_gmt turns it into GMT with Map's time zone */
+/* A cookie is kept only up to COOKIE_MAX, and a longer one is left out whole */
+static void test_cookie_sizes(void)
+{
+    Jar j;
+    unsigned long y2k = 3029529600UL;
+    static char line[20100];
+    int i;
+    memset(&j, 0, sizeof j);
+    for (i = 0; i < 10; i++) {
+        sprintf(line, "s%d=1; Max-Age=3600", i);
+        set_cookie(&j, "a.example.com", "/", line, y2k);
+    }
+    /* name and value of exactly COOKIE_MAX bytes: kept, and the small ones stay */
+    memset(line, 'v', COOKIE_MAX + 1);
+    memcpy(line, "big=", 4);
+    line[COOKIE_MAX + 1] = 0;
+    set_cookie(&j, "a.example.com", "/", line, y2k);
+    CHECK(j.n == 11 && !strcmp(j.c[10].name, "big") && (long)strlen(j.c[10].value) == COOKIE_MAX - 3);
+    /* a byte more: left out whole, and the one it would replace stays */
+    memset(line, 'w', COOKIE_MAX + 2);
+    memcpy(line, "big=", 4);
+    line[COOKIE_MAX + 2] = 0;
+    set_cookie(&j, "a.example.com", "/", line, y2k);
+    CHECK(j.n == 11 && j.c[10].value[0] == 'v');
+    /* a very long one doesn't empty the jar to make room */
+    memset(line, 'x', 20000);
+    memcpy(line, "huge=", 5);
+    line[20000] = 0;
+    set_cookie(&j, "a.example.com", "/", line, y2k);
+    CHECK(j.n == 11 && !strcmp(j.c[0].name, "s0"));
+    jar_free(&j);
+    /* the same goes for a line of the Cookies file */
+    {
+        static char file[5000];
+        int n = sprintf(file, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tok\t1\r"
+                              "a.example.com\tFALSE\t/\tFALSE\t1672531200\tlong\t");
+        memset(file + n, 'z', COOKIE_MAX - 3);
+        strcpy(file + n + COOKIE_MAX - 3, "\r");
+        jar_load(&j, file, strlen(file), y2k);
+        CHECK(j.n == 1 && !strcmp(j.c[0].name, "ok"));
+        jar_free(&j);
+    }
+}
+
+/* Reading a Cookies file that's longer than Mill reads, or that isn't one Mill wrote */
+static void test_cookie_file_read(void)
+{
+    Jar j;
+    unsigned long y2k = 3029529600UL;
+    static char file[40000];
+    long n = 0;
+    int i;
+    unsigned long before;
+    const char *last;
+    memset(&j, 0, sizeof j);
+    /* notes up to just before the bound, a cookie, one that the bound cuts, and one after it */
+    while (n < COOKIE_FILE_MAX - 120) n += sprintf(file + n, "# a note to fill the file out to its bound\r");
+    n += sprintf(file + n, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tbefore\t1\r");
+    CHECK(n < COOKIE_FILE_MAX - 20);
+    n += sprintf(file + n, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tcut\t");
+    while (n < COOKIE_FILE_MAX + 50) file[n++] = 'c';
+    n += sprintf(file + n, "\ra.example.com\tFALSE\t/\tFALSE\t1672531200\tafter\t1\r");
+    /* as cookies_load reads it: the first COOKIE_FILE_MAX bytes, to the last line break */
+    CHECK(jar_whole_lines(file, COOKIE_FILE_MAX) < COOKIE_FILE_MAX);
+    jar_load(&j, file, jar_whole_lines(file, COOKIE_FILE_MAX), y2k);
+    check_cookies(&j, "a.example.com", "/", y2k, "before=1");
+    jar_free(&j);
+    /* a file whose last line has no line break, read whole: that line is a cookie too */
+    last = "a.example.com\tFALSE\t/\tFALSE\t1672531200\tfirst\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tlast\t1";
+    jar_load(&j, last, strlen(last), y2k);
+    check_cookies(&j, "a.example.com", "/", y2k, "first=1; last=1");
+    jar_free(&j);
+    /* but when the bound ends the text there, the line is left out */
+    jar_load(&j, last, jar_whole_lines(last, strlen(last)), y2k);
+    check_cookies(&j, "a.example.com", "/", y2k, "first=1");
+    jar_free(&j);
+    CHECK(jar_whole_lines("no break", 8) == 0 && jar_whole_lines("a\nb", 3) == 2);
+    /* more cookies than the jar holds: the oldest, which come first, go */
+    before = j.changes;
+    for (n = 0, i = 0; i < 100; i++) n += sprintf(file + n, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tc%d\t1\n", i);
+    jar_load(&j, file, n, y2k);
+    CHECK(j.n == JAR_MAX_COOKIES && !strcmp(j.c[0].name, "c36") && !strcmp(j.c[JAR_MAX_COOKIES - 1].name, "c99"));
+    CHECK(j.changes == before);
+    jar_free(&j);
+}
+
+static void test_cookie_clock(void)
+{
+    Jar j;
+    unsigned long y2k = 3029529600UL;   /* 2000-01-01 00:00:00 in the Mac's seconds since 1904 */
+    unsigned long now;
+    const char *file;
+    CHECK(cookie_gmt(y2k, 0) == y2k);                          /* never set: the clock is GMT */
+    CHECK(cookie_gmt(y2k, 0x00FF8F80L) == y2k + 28800);        /* San Francisco, 8 hours west */
+    CHECK(cookie_gmt(y2k, (long)0x80FF9D90UL) == y2k + 25200); /* and in daylight saving time */
+    CHECK(cookie_gmt(y2k, 0x00000E10L) == y2k - 3600);         /* Copenhagen, an hour east */
+    CHECK(cookie_gmt(y2k, (long)0x80001C20UL) == y2k - 7200);  /* and in daylight saving time */
+    CHECK(cookie_gmt(y2k, 0x7F000E10L) == y2k - 3600);         /* the top byte isn't part of the offset */
+    /* In San Francisco at midnight, it's 8 in the morning in GMT, so a cookie that expired at
+       4 in GMT is gone, though the clock's own reading is earlier */
+    now = cookie_gmt(y2k, 0x00FF8F80L);
+    memset(&j, 0, sizeof j);
+    set_cookie(&j, "shop.example.com", "/", "gone=1; Expires=Sat, 01 Jan 2000 04:00:00 GMT", now);
+    set_cookie(&j, "shop.example.com", "/", "kept=1; Expires=Sat, 01 Jan 2000 09:00:00 GMT", now);
+    set_cookie(&j, "shop.example.com", "/", "hour=1; Max-Age=3600", now);
+    check_cookies(&j, "shop.example.com", "/", now, "kept=1; hour=1");
+    /* the file holds GMT: Max-Age counts from 08:00 GMT, so the hour cookie ends at 09:00 */
+    CHECK(save_jar(&j, now) == 2);
+    CHECK(!strcmp(saved_text, "shop.example.com\tFALSE\t/\tFALSE\t946717200\tkept\t1\r"
+                              "shop.example.com\tFALSE\t/\tFALSE\t946717200\thour\t1\r"));
+    check_cookies(&j, "shop.example.com", "/", cookie_gmt(y2k + 3600, 0x00FF8F80L), "");
+    jar_free(&j);
+    file = "shop.example.com\tFALSE\t/\tFALSE\t946699200\tgone\t1\r"    /* 04:00 GMT */
+           "shop.example.com\tFALSE\t/\tFALSE\t946717200\tkept\t1\r";   /* 09:00 GMT */
+    jar_load(&j, file, strlen(file), now);
+    check_cookies(&j, "shop.example.com", "/", now, "kept=1");
+    jar_free(&j);
+}
+
 /* The HREF of the area at (x, y) of the first IMG, or "" for none */
 static const char *map_at(const Doc *d, short x, short y)
 {
@@ -1484,6 +1691,78 @@ static void test_image_fit(void)
     CHECK(image_fit(100, 100, 100, 3000, &w, &h) == -1);                        /* the page asks for too tall */
     CHECK(image_fit(4000, 3000, 400, 0, &w, &h) == 0 && w == 400 && h == 300);  /* a large file drawn small is fine */
 }
+
+/* A BUTTON is a push button whose label is the text inside it, and its contents never
+   show as page text, even with a P or an image inside */
+static void test_buttons(void)
+{
+    const char *html = "<P>Before <FORM ACTION=go.html><P><INPUT NAME=q VALUE=hi>"
+        "<BUTTON NAME=a VALUE=1>  Go\r\n<B>now</B><IMG SRC=x.gif> </BUTTON>"
+        "<BUTTON TYPE=submit NAME=b VALUE=2>Second</BUTTON>"
+        "<BUTTON TYPE=RESET>Clear</BUTTON><BUTTON TYPE=button NAME=c VALUE=3>Nothing</BUTTON>"
+        "<BUTTON NAME=d VALUE=4 DISABLED>Off</BUTTON><BUTTON NAME=e VALUE=Five><P>Para</BUTTON>"
+        "<BUTTON TYPE=odd NAME=f VALUE=6></BUTTON></FORM><BUTTON NAME=g>Outside</BUTTON> after.";
+    Doc d;
+    Forms F;
+    Layout L;
+    Submission sub;
+    char label[100];
+    long i;
+    int controls = 0, leaked = 0, kept = 0;
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(forms_build(&F, &d) == 0);
+    CHECK(F.n == 9);
+    if (F.n != 9) { forms_free(&F); html_free(&d); return; }
+    forms_option_label(&d, F.fields[1].node, label, sizeof label);
+    CHECK(!strcmp(label, "Go now"));
+    forms_option_label(&d, F.fields[6].node, label, sizeof label);
+    CHECK(!strcmp(label, "Para"));
+    forms_option_label(&d, F.fields[7].node, label, sizeof label);
+    CHECK(!label[0]);   /* empty: the Mac side falls back to VALUE */
+    CHECK(F.fields[0].type == FIELD_TEXT && F.fields[1].type == FIELD_SUBMIT && F.fields[2].type == FIELD_SUBMIT);
+    CHECK(F.fields[3].type == FIELD_RESET && F.fields[4].type == FIELD_BUTTON);
+    CHECK(F.fields[5].type == FIELD_SUBMIT && F.fields[5].disabled);
+    CHECK(F.fields[6].type == FIELD_SUBMIT && F.fields[7].type == FIELD_SUBMIT);
+    CHECK(F.fields[8].type == FIELD_BUTTON && F.fields[8].form == -1);
+    /* only the button pressed is sent */
+    CHECK(forms_submit(&F, &d, F.fields[1].form, 1, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi&a=1"));
+    submission_free(&sub);
+    CHECK(forms_submit(&F, &d, F.fields[2].form, 2, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi&b=2"));
+    submission_free(&sub);
+    CHECK(forms_submit(&F, &d, F.fields[6].form, 6, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi&e=Five"));
+    submission_free(&sub);
+    /* Return in the text field sends no button at all */
+    CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0);
+    CHECK(!strcmp(sub.data, "q=hi"));
+    submission_free(&sub);
+    /* a reset button resets its form, as INPUT TYPE=RESET does */
+    CHECK(forms_set_value(&F.fields[0], "typed") == 0);
+    CHECK(forms_changed(&F, &d));
+    forms_reset(&F, &d, F.fields[3].form);
+    CHECK(!strcmp(F.fields[0].value, "hi") && !forms_changed(&F, &d));
+    /* each BUTTON is one control, and none of their text is on the page */
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    for (i = 0; i < L.nruns; i++) {
+        const Run *r = &L.runs[i];
+        if (r->kind == RUN_CONTROL && NODE(&d, r->text)->tag == TAG_BUTTON) controls++;
+        if (r->kind == RUN_IMAGE) leaked++;
+        if (r->kind == RUN_TEXT) {
+            static const char *const inside[] = { "Go", "now", "Second", "Clear", "Nothing", "Off", "Para", "Outside" };
+            unsigned k;
+            for (k = 0; k < sizeof inside / sizeof inside[0]; k++)
+                if (r->len >= (long)strlen(inside[k]) && !memcmp(d.text + r->text, inside[k], strlen(inside[k]))) leaked++;
+            if ((r->len >= 6 && !memcmp(d.text + r->text, "Before", 6)) || (r->len >= 6 && !memcmp(d.text + r->text, "after.", 6))) kept++;
+        }
+    }
+    CHECK(controls == 8 && leaked == 0 && kept == 2);
+    layout_free(&L);
+    forms_free(&F);
+    html_free(&d);
+}
+
 
 static void test_imagemaps(void)
 {
@@ -1530,6 +1809,149 @@ static void test_isindex(void)
     if (strcmp(sub.data, "old+macs") || sub.post || sub.action[0]) { printf("FAIL isindex: %s\n", sub.data); failures++; }
     submission_free(&sub);
     forms_free(&F);
+    html_free(&d);
+}
+
+static void check_sizes(const char *spec, long total, const char *want)
+{
+    short out[FRAMESET_MAX];
+    char got[200];
+    int n = frameset_sizes(spec, total, out, FRAMESET_MAX), i, o = 0;
+    for (i = 0; i < n; i++) o += sprintf(got + o, "%s%d", i ? "," : "", out[i]);
+    if (strcmp(got, want)) { printf("FAIL frameset_sizes(\"%s\", %ld): %s, not %s\n", spec ? spec : "(null)", total, got, want); failures++; }
+}
+
+/* The items of the page's FRAMESET, as "kind parent nkids" each, with a FRAME's NAME for its kind
+   and G, R, or C for a FRAMESET that's a grid, divides into rows, or into columns */
+static void check_items(const char *html, int max, const char *want)
+{
+    Doc d;
+    FrameItem it[40];
+    char got[400];
+    int n, i, o = 0;
+    if (html_parse(&d, html, strlen(html))) { printf("FAIL parse %s\n", html); failures++; return; }
+    n = frameset_items(&d, frameset_of(&d), it, max);
+    for (i = 0; i < n; i++) {
+        const Node *nd = NODE(&d, it[i].node);
+        const char *name = nd->tag == TAG_FRAME ? html_attr(&d, nd, "name") : it[i].grid ? "G" : it[i].cols ? "C" : "R";
+        o += sprintf(got + o, "%s%s %d %d", i ? ", " : "", name ? name : "?", it[i].parent, it[i].nkids);
+    }
+    got[o] = 0;
+    if (strcmp(got, want)) { printf("FAIL frameset_items(%s): %s, not %s\n", html, got, want); failures++; }
+    html_free(&d);
+}
+
+/* A FRAMESET with both ROWS and COLS is a grid, filled a row at a time, unless one of them has
+   just one size */
+static void test_frame_grids(void)
+{
+    const char *grid = "<FRAMESET ROWS=\"50%,50%\" COLS=\"100,*\"><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c></FRAMESET>";
+    Doc d;
+    FrameItem it[10];
+    check_items(grid, 40, "G -1 2, C 0 2, a 1 0, b 1 0, C 0 1, c 4 0");
+    /* each row is an item for the grid's own node, which has the COLS */
+    CHECK(html_parse(&d, grid, strlen(grid)) == 0);
+    CHECK(frameset_items(&d, frameset_of(&d), it, 10) == 6);
+    CHECK(it[1].node == it[0].node && it[4].node == it[0].node && !it[1].grid && !it[0].cols);
+    html_free(&d);
+    /* more frames than the grid has places for: the rest are left out */
+    check_items("<FRAMESET ROWS=*,* COLS=*,*><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c><FRAME NAME=d><FRAME NAME=e></FRAMESET>", 40,
+                "G -1 2, C 0 2, a 1 0, b 1 0, C 0 2, c 4 0, d 4 0");
+    /* a grid of three columns, a FRAMESET in one of its places */
+    check_items("<FRAMESET ROWS=40,* COLS=*,*,*><FRAME NAME=a><FRAME NAME=b><FRAME NAME=c>"
+                "<FRAMESET ROWS=*,*><FRAME NAME=d><FRAME NAME=e></FRAMESET><FRAME NAME=f></FRAMESET>", 40,
+                "G -1 2, C 0 3, a 1 0, b 1 0, c 1 0, C 0 2, R 5 2, d 6 0, e 6 0, f 5 0");
+    /* ROWS with COLS="*" is just rows (www.ezone.com's), and ROWS="*" with COLS just columns */
+    check_items("<FRAMESET ROWS=\"88,*\" COLS=\"*\" BORDER=0><FRAME NAME=top><FRAME NAME=main></FRAMESET>", 40, "R -1 2, top 0 0, main 0 0");
+    check_items("<FRAMESET ROWS=* COLS=120,*><FRAME NAME=nav><FRAME NAME=main></FRAMESET>", 40, "C -1 2, nav 0 0, main 0 0");
+    check_items("<FRAMESET COLS=120,*><FRAME NAME=nav><FRAME NAME=main><FRAME NAME=x></FRAMESET>", 40, "C -1 2, nav 0 0, main 0 0");
+    /* no more than there's room for, a row's item counted */
+    check_items(grid, 3, "G -1 1, C 0 1, a 1 0");
+    check_items(grid, 5, "G -1 1, C 0 2, a 1 0, b 1 0");
+    check_items(grid, 1, "G -1 0");
+}
+
+static void test_frames(void)
+{
+    const char *html = "<HTML><HEAD><TITLE>Site</TITLE></HEAD>"
+        "<FRAMESET ROWS=\"60,*,40\" BORDER=3><FRAME SRC=top.html NAME=banner SCROLLING=no>"
+        "<FRAMESET COLS=\"25%,*\"><FRAME SRC=nav.html NAME=nav><FRAME SRC=main.html NAME=main></FRAMESET>"
+        "<FRAME SRC=foot.html NAME=foot><FRAME SRC=extra.html NAME=extra></FRAMESET>"
+        "<NOFRAMES><BODY>This site uses <B>frames</B>.</BODY></NOFRAMES></HTML>";
+    const char *plain = "<P>An <IFRAME SRC=x.html WIDTH=120>Fallback <B>text</B><P>Fallback paragraph</IFRAME> in text."
+                        "<P>Before <NOFRAMES><P>no</NOFRAMES> after.";
+    Doc d;
+    Layout L;
+    FrameItem it[20];
+    long i, fs;
+    int n, frames = 0, words = 0, kept = 0;
+    check_sizes("60,*,40", 300, "60,200,40");
+    check_sizes("25%,*", 400, "100,300");
+    check_sizes("*,2*", 300, "100,200");
+    check_sizes("*,2*,*", 301, "75,150,76");
+    check_sizes("100,200", 600, "200,400");          /* no star: scaled to fill */
+    check_sizes("50%,50%", 101, "50,51");
+    check_sizes("300,300,*", 400, "200,200,0");      /* too much asked: the star gets none */
+    check_sizes("", 200, "200");
+    check_sizes(NULL, 200, "200");
+    check_sizes("*,,x", 90, "30,30,30");             /* empty and unreadable sizes are shares */
+    check_sizes(" 20 , 30% ,* ", 100, "20,30,50");
+    check_sizes("0,0", 10, "5,5");
+    check_sizes("10.5,*", 100, "10,90");
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    fs = frameset_of(&d);
+    CHECK(fs > 0 && NODE(&d, fs)->tag == TAG_FRAMESET);
+    n = frameset_items(&d, fs, it, 20);
+    /* the outer FRAMESET takes three of its four children: its ROWS has three sizes */
+    CHECK(n == 6);
+    if (n == 6) {
+        CHECK(it[0].node == fs && it[0].parent == -1 && it[0].nkids == 3 && !it[0].cols);
+        CHECK(NODE(&d, it[1].node)->tag == TAG_FRAME && it[1].parent == 0);
+        CHECK(!strcmp(html_attr(&d, NODE(&d, it[1].node), "name"), "banner"));
+        CHECK(NODE(&d, it[2].node)->tag == TAG_FRAMESET && it[2].cols && it[2].nkids == 2 && it[2].parent == 0);
+        CHECK(it[3].parent == 2 && !strcmp(html_attr(&d, NODE(&d, it[3].node), "name"), "nav"));
+        CHECK(it[4].parent == 2 && !strcmp(html_attr(&d, NODE(&d, it[4].node), "name"), "main"));
+        CHECK(it[5].parent == 0 && !strcmp(html_attr(&d, NODE(&d, it[5].node), "name"), "foot"));
+    }
+    CHECK(frameset_items(&d, fs, it, 3) == 3);      /* no more than there's room for */
+    CHECK(!strcmp(d.title, "Site"));
+    html_free(&d);
+    /* an IFRAME is placed as an image is, 300 by 150 unless it says, its own content hidden */
+    CHECK(html_parse(&d, plain, strlen(plain)) == 0);
+    CHECK(frameset_of(&d) == -1);
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    for (i = 0; i < L.nruns; i++) {
+        const Run *r = &L.runs[i];
+        if (r->kind == RUN_FRAME) { frames++; CHECK(r->width == 122 && r->size == 152 && r->face == 1 && NODE(&d, r->text)->tag == TAG_IFRAME); }
+        if (r->kind == RUN_TEXT && ((r->len >= 8 && !memcmp(d.text + r->text, "Fallback", 8)) ||
+                                    (r->len == 2 && !memcmp(d.text + r->text, "no", 2)))) words++;
+        if (r->kind == RUN_TEXT && ((r->len >= 8 && !memcmp(d.text + r->text, "in text.", 8)) ||
+                                    (r->len >= 6 && !memcmp(d.text + r->text, "after.", 6)))) kept++;
+    }
+    CHECK(frames == 1 && words == 0 && kept == 2);
+    layout_free(&L);
+    html_free(&d);
+    /* an IFRAME without its end tag holds the rest of the page, which doesn't show */
+    plain = "<IFRAME SRC=x.html FRAMEBORDER=0 HEIGHT=40>After";
+    CHECK(html_parse(&d, plain, strlen(plain)) == 0);
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    frames = words = 0;
+    for (i = 0; i < L.nruns; i++) {
+        if (L.runs[i].kind == RUN_FRAME) { frames++; CHECK(L.runs[i].width == 300 && L.runs[i].size == 40 && L.runs[i].face == 0); }
+        if (L.runs[i].kind == RUN_TEXT && !memcmp(d.text + L.runs[i].text, "After", 5)) words++;
+    }
+    CHECK(frames == 1 && words == 0);
+    layout_free(&L);
+    html_free(&d);
+    test_frame_grids();
+    /* a frame's margins */
+    plain = "<P>x";
+    CHECK(html_parse(&d, plain, strlen(plain)) == 0);
+    M.margins = 1; M.margin_w = 2; M.margin_h = 0;
+    CHECK(layout_doc(&L, &d, &M, 480) == 0);
+    CHECK(L.nruns > 0 && L.runs[0].x == 2 && L.lines[0].y == 0);
+    M.margins = 0;
+    layout_free(&L);
     html_free(&d);
 }
 
@@ -1638,8 +2060,107 @@ static void test_member_urls(void)
     CHECK(url_member("http://h/k.zip#/", path, sizeof path) && !strcmp(path, ""));
     CHECK(!url_member("http://h/k.zip#top", path, sizeof path) && !path[0]);
     CHECK(!url_member("http://h/k.zip", path, sizeof path));
+    CHECK(url_member("http://h/k.zip#/abc%20", path, 5) == 1 && !strcmp(path, "abc "));
+    CHECK(url_member("http://h/k.zip#/abcd%20", path, 5) == -1);
     CHECK(url_member_encode("a b/c#d%e.txt", path, sizeof path) > 0 && !strcmp(path, "a%20b/c%23d%25e.txt"));
     CHECK(url_member_encode("x", path, 1) == -1);
+}
+
+/* Addresses up to URL_MAX - 1 characters, path, query and all, go through whole; longer
+   ones are refused, never cut (FrogFind's news links are about 600) */
+static void test_long_urls(void)
+{
+    static char path[700], url[URL_MAX + 64], out[URL_MAX], want[URL_MAX + 64];
+    Url u;
+    int i, n;
+    /* a 600-character path and query, as FrogFind's news links are */
+    strcpy(path, "/news?a=https%3A%2F%2Fnews.google.com%2Frss%2Farticles%2F");
+    for (i = (int)strlen(path); i < 560; i++) path[i] = (char)('A' + i % 26);
+    path[i] = 0;
+    strcat(path, "%3Foc%3D5&k=");
+    for (i = (int)strlen(path); i < 600; i++) path[i] = (char)('0' + i % 10);
+    path[i] = 0;
+    CHECK(strlen(path) == 600);
+    sprintf(url, "http://frogfind.com%s", path);
+    CHECK(url_parse(url, &u) == 0 && !strcmp(u.host, "frogfind.com") && !strcmp(upath(&u), path));
+    CHECK(url_format(&u, out, sizeof out) == (int)strlen(url) && !strcmp(out, url));
+    CHECK(url_format(&u, out, 8) == -1);
+    check_resolve("http://frogfind.com/news", path, url);
+    check_resolve("http://other.example/", url, url);
+    /* with its fragment too */
+    strcpy(want, url);
+    strcat(want, "#end");
+    check_resolve(url, "#end", want);
+    /* a relative link against a long base: the base's folder, with its query gone */
+    sprintf(url, "http://frogfind.com/a/b%s", path);
+    check_resolve(url, "c.html", "http://frogfind.com/a/b/c.html");
+    check_resolve(url, "../d?x=1", "http://frogfind.com/a/d?x=1");
+    sprintf(want, "http://frogfind.com/a/b/news?k=1");
+    check_resolve(url, "?k=1", want);
+    /* exactly URL_MAX - 1 characters is opened; URL_MAX is refused, not cut */
+    strcpy(url, "http://h.example/?q=");
+    for (n = (int)strlen(url); n < URL_MAX - 1; n++) url[n] = 'x';
+    url[n] = 0;
+    CHECK(strlen(url) == URL_MAX - 1);
+    CHECK(url_parse(url, &u) == 0 && u.path_len == URL_MAX - 1 - (int)strlen("http://h.example"));
+    CHECK(url_resolve("http://h.example/", url, out, sizeof out) == 0 && !strcmp(out, url));
+    CHECK(url_resolve("http://h.example/", url + strlen("http://h.example"), out, sizeof out) == 0 && !strcmp(out, url));
+    url[n++] = 'x';
+    url[n] = 0;
+    CHECK(strlen(url) == URL_MAX);
+    CHECK(url_parse(url, &u) == URL_LONG);
+    CHECK(url_resolve("http://h.example/", url, out, sizeof out) == URL_LONG);
+    CHECK(url_resolve("http://h.example/", url + strlen("http://h.example"), out, sizeof out) == URL_LONG);
+    /* a link that only becomes too long once resolved against its page */
+    CHECK(url_resolve("http://h.example/folder/", url + strlen("http://h.example/"), out, sizeof out) == URL_LONG);
+    /* a fragment that makes it too long */
+    url[n - 3] = 0;
+    CHECK(url_resolve(url, "#ab", out, sizeof out) == URL_LONG);
+    CHECK(url_resolve(url, "#a", out, sizeof out) == 0 && strlen(out) == URL_MAX - 1);
+    /* a buffer smaller than the address is too small, not filled with part of it */
+    CHECK(url_resolve("http://h.example/", "/a-long-path", out, 16) == URL_LONG);
+    /* a name and password that don't fit leave no cut address */
+    CHECK(url_with_login("http://h.example/a", "joe", "pw", out, 20) == -1);
+    CHECK(url_with_login("http://h.example/a", "joe", "pw", out, 26) == 0 && !strcmp(out, "http://joe:pw@h.example/a"));
+    /* the old fixed sizes are gone: a long path keeps its "." and ".." work */
+    sprintf(url, "http://h.example/x/./y/../%s", path + 1);
+    sprintf(want, "http://h.example/x/%s", path + 1);
+    check_resolve("http://h.example/", url, want);
+}
+
+/* A form sent with GET: its fields become the query, as long as the whole address fits */
+static void test_long_form(void)
+{
+    Doc d;
+    Forms F;
+    Submission sub;
+    static char page[URL_MAX], target[URL_MAX], value[URL_MAX];
+    const char *html = "<FORM ACTION=\"/search\"><INPUT NAME=q><INPUT TYPE=hidden NAME=k VALUE=tok></FORM>";
+    int i;
+    Url u;
+    CHECK(html_parse(&d, html, strlen(html)) == 0);
+    CHECK(forms_build(&F, &d) == 0 && F.n == 2);
+    if (F.n != 2) { forms_free(&F); html_free(&d); return; }
+    for (i = 0; i < 800; i++) value[i] = (char)('a' + i % 26);
+    value[i] = 0;
+    forms_set_value(&F.fields[0], value);
+    CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0 && !sub.post && sub.len == 2 + 800 + 6);
+    strcpy(page, "http://frogfind.com/?q=old#top");
+    CHECK(url_resolve(page, "/search", target, sizeof target) == 0 && !strcmp(target, "http://frogfind.com/search"));
+    CHECK(url_set_query(target, sizeof target, sub.data) == 0);
+    CHECK(strlen(target) == strlen("http://frogfind.com/search?") + sub.len && !strcmp(target + strlen(target) - 6, "&k=tok"));
+    CHECK(url_parse(target, &u) == 0 && u.path_len == (int)strlen("/search?") + (int)sub.len);
+    submission_free(&sub);
+    /* one too long for an address is refused, and the address stays as it was */
+    for (i = 0; i < URL_MAX - 20; i++) value[i] = 'z';
+    value[i] = 0;
+    forms_set_value(&F.fields[0], value);
+    CHECK(forms_submit(&F, &d, F.fields[0].form, -1, 0, 0, &sub) == 0);
+    strcpy(target, "http://frogfind.com/search");
+    CHECK(url_set_query(target, sizeof target, sub.data) == URL_LONG && !strcmp(target, "http://frogfind.com/search"));
+    submission_free(&sub);
+    forms_free(&F);
+    html_free(&d);
 }
 
 static void test_urls(void)
@@ -1664,12 +2185,12 @@ static void test_urls(void)
     check_resolve("http://www.example.com/", "file:///Macintosh%20HD/", "file:///Macintosh%20HD/");
     {
         Url u;
-        CHECK(url_parse("mill://about", &u) == 0 && u.scheme == SCHEME_MILL && !strcmp(u.host, "about") && !strcmp(u.path, "/"));
+        CHECK(url_parse("mill://about", &u) == 0 && u.scheme == SCHEME_MILL && !strcmp(u.host, "about") && !strcmp(upath(&u), "/"));
         CHECK(url_parse("file:///Macintosh%20HD/x.html", &u) == 0 && u.scheme == SCHEME_FILE && !u.host[0]);
         CHECK(url_parse("www.example.com", &u) == 0 && u.scheme == SCHEME_HTTP);
         CHECK(url_parse("gopher://x", &u) == -1);
         CHECK(url_parse("HTTPS://Secure.example/a", &u) == 0 && u.scheme == SCHEME_HTTPS && u.port == 0 && url_port(&u) == 443 &&
-              !strcmp(u.host, "Secure.example") && !strcmp(u.path, "/a"));
+              !strcmp(u.host, "Secure.example") && !strcmp(upath(&u), "/a"));
         CHECK(url_parse("https://h:8443/", &u) == 0 && u.port == 8443);
         CHECK(url_parse("proxy.example:5001", &u) == 0 && u.scheme == SCHEME_HTTP && u.port == 5001 && !strcmp(u.host, "proxy.example"));
         CHECK(url_is_web(SCHEME_HTTP) && url_is_web(SCHEME_HTTPS) && !url_is_web(SCHEME_FILE) && !url_is_web(SCHEME_MILL));
@@ -1702,7 +2223,7 @@ static void test_urls(void)
         CHECK(url_scroll_only("http://h/k.zip#/a.html", "http://h/k.zip#/a.html#p", URL_OPEN_HISTORY));
         url_schemes("gopher ftp");
         CHECK(url_parse("Gopher://Floodgap.com/1/world", &u) == 0 && u.scheme == SCHEME_OTHER && !strcmp(u.name, "gopher") &&
-              !strcmp(u.host, "Floodgap.com") && u.port == 0 && url_port(&u) == 0 && !strcmp(u.path, "/1/world"));
+              !strcmp(u.host, "Floodgap.com") && u.port == 0 && url_port(&u) == 0 && !strcmp(upath(&u), "/1/world"));
         CHECK(url_parse("ftp://joe:pw@ftp.example:2121/pub/", &u) == 0 && u.scheme == SCHEME_OTHER && u.port == 2121 &&
               !strcmp(u.user, "joe") && !strcmp(u.pass, "pw"));
         url_format(&u, out, sizeof out);
@@ -1729,11 +2250,11 @@ static void test_urls(void)
         Url u;
         char out[300];
         CHECK(url_parse(q, &u) == 0 && u.scheme == SCHEME_HTTP && !strcmp(u.host, "www.example.com") &&
-              !strcmp(u.path, "/get?url=http://example.org/a&b=1"));
+              !strcmp(upath(&u), "/get?url=http://example.org/a&b=1"));
         CHECK(url_parse("https://www.example.com/r?to=https://example.org/", &u) == 0 &&
               u.scheme == SCHEME_HTTPS && !strcmp(u.host, "www.example.com"));
         CHECK(url_parse("http://www.example.com/a#see:http://example.org/", &u) == 0 &&
-              !strcmp(u.path, "/a") && !strcmp(u.fragment, "see:http://example.org/"));
+              !strcmp(upath(&u), "/a") && !strcmp(u.fragment, "see:http://example.org/"));
         CHECK(url_parse("www.example.com/get?url=http://example.org/", &u) == 0 && u.scheme == SCHEME_HTTP &&
               !strcmp(u.host, "www.example.com"));
         CHECK(url_parse("gopher://example.org/?u=http://example.com/", &u) == -1);
@@ -1917,6 +2438,15 @@ static void test_auth(void)
     c.qop = c.sess = 1;
     auth_header(&c, "Mufasa", "Circle Of Life", 2, "GET", "/dir/index.html", "0a4f113b", out, sizeof out);
     CHECK(strstr(out, "response=\"d16df0df0d92cef8935129145e21b5e1\"") && strstr(out, "algorithm=MD5-sess"));
+    {
+        /* a uri as long as Mill takes: its own memory, not cut */
+        static char uri[2048], big[2600];
+        memset(uri, 'a', sizeof uri - 1);
+        uri[0] = '/';
+        CHECK(auth_header(&c, "Mufasa", "Circle Of Life", 1, "GET", uri, "0a4f113b", big, sizeof big) > 2047 &&
+              strstr(big, uri) != NULL);
+        CHECK(auth_header(&c, "Mufasa", "Circle Of Life", 1, "GET", uri, "0a4f113b", big, 2000) == 0);
+    }
 
     /* Basic's header; the keyring by keys */
     c = challenge("Basic realm=\"WallyWorld\"");
@@ -1941,9 +2471,9 @@ static void test_logins(void)
     char out[300];
     CHECK(url_parse("http://joe:p%40ss:w@Host.example:8080/a?b", &u) == 0);
     CHECK(!strcmp(u.user, "joe") && !strcmp(u.pass, "p@ss:w") && !strcmp(u.host, "Host.example") && u.port == 8080 &&
-          !strcmp(u.path, "/a?b"));
+          !strcmp(upath(&u), "/a?b"));
     CHECK(url_parse("http://joe@host/", &u) == 0 && !strcmp(u.user, "joe") && !u.pass[0] && !strcmp(u.host, "host"));
-    CHECK(url_parse("host/a@b", &u) == 0 && !u.user[0] && !strcmp(u.host, "host") && !strcmp(u.path, "/a@b"));
+    CHECK(url_parse("host/a@b", &u) == 0 && !u.user[0] && !strcmp(u.host, "host") && !strcmp(upath(&u), "/a@b"));
     strcpy(out, "http://joe:secret@host:81/a@b#c");
     url_strip_login(out);
     CHECK(!strcmp(out, "http://host:81/a@b#c"));
@@ -1970,9 +2500,20 @@ static void test_referer(void)
     CHECK(url_referer("https://example.com/s", "http://example.org/", out, sizeof out) == 0);
     CHECK(url_referer("https://example.com/s", "mill://about", out, sizeof out) == 0);
     CHECK(url_referer("http://example.com/s", "https://example.org/", out, sizeof out) == 1);
-    /* Mill's own pages and files may be the referrer */
-    CHECK(url_referer("mill://config", "http://example.org/", out, sizeof out) == 1 && !strcmp(out, "mill://config"));
-    CHECK(url_referer("file:///Disk/page.html", "http://example.org/", out, sizeof out) == 1 && !strcmp(out, "file:///Disk/page.html"));
+    /* only a web page is a referrer: not Mill's own pages, files or other schemes */
+    CHECK(url_referer("mill://config", "http://example.org/", out, sizeof out) == 0);
+    CHECK(url_referer("file:///Disk/page.html", "http://example.org/", out, sizeof out) == 0);
+    CHECK(url_referer("ftp://ftp.example.com/pub/", "http://example.org/", out, sizeof out) == 0);
+    /* a long address goes whole, in a buffer of its own length */
+    {
+        static char page[1600], want[1600], big[1600];
+        memset(page, 'a', 1500);
+        memcpy(page, "http://u:p@example.com/", 23);
+        strcpy(page + 1500, "#frag");
+        sprintf(want, "http://example.com/%s", page + 23);
+        want[strlen(want) - 5] = 0;
+        CHECK(url_referer(page, "http://example.org/", big, (int)strlen(page) + 1) == 1 && !strcmp(big, want));
+    }
     /* not whole addresses Mill knows */
     CHECK(url_referer("", "http://example.org/", out, sizeof out) == 0);
     CHECK(url_referer(NULL, "http://example.org/", out, sizeof out) == 0);
@@ -2472,13 +3013,13 @@ static void test_refresh(void)
     long s = -2;
     Doc d;
     const char *m;
-#define RP(str) refresh_parse(str, strlen(str), &s, u, sizeof u)
+#define RP(str) (refresh_parse(str, strlen(str), &s, u, sizeof u) == 1)
     CHECK(RP("30") && s == 30 && !u[0]);
     CHECK(RP(" 5 ;URL=next.html") && s == 5 && !strcmp(u, "next.html"));
     CHECK(RP("0; url = \"/a b\" ") && s == 0 && !strcmp(u, "/a b"));
     CHECK(RP("10, URL='x'") && s == 10 && !strcmp(u, "x"));
     CHECK(RP("2.5; other.html") && s == 2 && !strcmp(u, "other.html"));
-    CHECK(RP("1; URL=a-long-address-cut-short") && !strcmp(u, "a-long-address-"));
+    CHECK(refresh_parse("1; URL=a-long-address-not-cut", (long)strlen("1; URL=a-long-address-not-cut"), &s, u, sizeof u) == -1);
     CHECK(RP("7;") && s == 7 && !u[0]);
     CHECK(!RP("") && !RP("soon") && !RP("5 minutes") && !RP("; URL=x"));
     CHECK(RP("99999999999") && s >= 100000L && s < 1000000L);
@@ -2565,8 +3106,16 @@ int main(void)
     test_filetypes();
     test_imagemaps();
     test_isindex();
+    test_buttons();
+    test_frames();
     test_cookies();
+    test_cookie_file();
+    test_cookie_clock();
+    test_cookie_sizes();
+    test_cookie_file_read();
     test_urls();
+    test_long_urls();
+    test_long_form();
     test_member_urls();
     test_auth();
     test_logins();

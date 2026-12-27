@@ -154,15 +154,21 @@ OSErr gopher_request(MillPlugIn *self, MillRequest *r)
     short kept = 0;
     me->r = r->ref;
     me->stopped = 0;
-    /* /Tselector, %-encoded; a search's words come after '?' (from ISINDEX) or a tab */
-    if (r->path[1]) { type = r->path[1]; strncpy(sel, r->path + 2, LINE - 3); sel[LINE - 3] = 0; }
-    else sel[0] = 0;
-    if (type == '7' && (p = strchr(sel, '?'))) { *p = 0; query = p + 1; }
-    H->UrlDecode(sel, sel, LINE);
+    /* /Tselector, %-encoded; a search's words come after '?' (from ISINDEX) or a tab.
+       Decoded, the line sent must fit in me->line with its CR LF, or it's refused. The
+       address fits in me->esc, which isn't used until the reply comes. */
+    strcpy(me->esc, r->path[1] ? r->path + 2 : "");
+    if (r->path[1]) type = r->path[1];
+    if (type == '7' && (p = strchr(me->esc, '?'))) {
+        for (*p++ = 0, query = p; *p; p++) if (*p == '+') *p = ' ';
+    }
+    if ((n = H->UrlDecode(me->esc, sel, LINE - 2)) < 0) return millTooLong;
     if (query) {
-        for (p = query; *p; p++) if (*p == '+') *p = ' ';
-        H->UrlDecode(query, query, LINE);
-    } else if (type == '7' && (p = strchr(sel, '\t'))) { *p = 0; query = p + 1; }
+        p = query;
+        query = sel + n + 1;
+        if (H->UrlDecode(p, query, LINE - 3 - n) < 0) return millTooLong;
+    }
+    if (!query && type == '7' && (p = strchr(sel, '\t'))) { *p = 0; query = p + 1; }
     if (type == '7' && !query) {
         /* ask for the words, and come back here with them */
         H->PlugInPage(me->r);
@@ -176,7 +182,7 @@ OSErr gopher_request(MillPlugIn *self, MillRequest *r)
         (err = H->ProxyRequest(me->r)) != millNoProxy) return err;
     if ((err = H->TcpOpen(me->r, r->host, r->port ? r->port : 70, &c)) != noErr) return err;
     n = strlen(sel);
-    if (query) { sel[n++] = '\t'; strcpy(sel + n, query); n += strlen(query); }
+    if (query) { sel[n++] = '\t'; n += strlen(query); }
     sel[n++] = '\r';
     sel[n++] = '\n';
     if ((err = H->TcpSend(c, sel, n)) != noErr) { H->TcpClose(c); return err; }

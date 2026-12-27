@@ -5,10 +5,10 @@
 #include "html.h"
 
 enum { FIELD_TEXT, FIELD_PASSWORD, FIELD_HIDDEN, FIELD_CHECKBOX, FIELD_RADIO, FIELD_SUBMIT, FIELD_RESET,
-       FIELD_IMAGE, FIELD_FILE, FIELD_TEXTAREA, FIELD_SELECT };
+       FIELD_IMAGE, FIELD_FILE, FIELD_TEXTAREA, FIELD_SELECT, FIELD_BUTTON };
 
 typedef struct {
-    long node;          /* the INPUT, SELECT or TEXTAREA */
+    long node;          /* the INPUT, SELECT, TEXTAREA or BUTTON */
     long form;          /* its FORM, or -1 for a control outside any form */
     char type;
     char checked;       /* checkboxes and radio buttons */
@@ -19,7 +19,7 @@ typedef struct {
     char *selected;     /* SELECT: whether each option is chosen */
     short noptions;
     short size, maxlength, rows, cols;
-    long scroll;        /* TEXTAREA: how far its text is scrolled up, in pixels (the Mac side's) */
+    long scroll;        /* TEXTAREA: how far its text is scrolled up, in lines (the Mac side's), so it holds at every zoom */
 } Field;
 
 typedef struct { Field *fields; long n; } Forms;

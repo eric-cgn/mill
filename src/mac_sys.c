@@ -2,6 +2,7 @@
 
 #include "mac_sys.h"
 #include "mac_memreport.h"
+#include "core/cookie.h"
 
 #define ROOT_DIR 2          /* fsRtDirID: a volume's root folder */
 #define ROOT_PARENT 1       /* fsRtParID: what the root folder is in */
@@ -11,6 +12,14 @@
 #define ON_SYSTEM_DISK ((short)0x8000)   /* kOnSystemDisk */
 
 Boolean sys_fsspec, sys_new_sf, sys_find_folder, sys_wne, sys_outlines, sys_seven;
+long sys_gmt_flags;
+
+unsigned long sys_gmt_now(void)
+{
+    unsigned long now;
+    ReadDateTime(&now);  /* the trap: GetDateTime is a low-memory read GCC flags */
+    return cookie_gmt(now, sys_gmt_flags);
+}
 
 /* ------------------------------------------------------------ files */
 
