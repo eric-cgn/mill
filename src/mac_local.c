@@ -228,7 +228,7 @@ void cookies_save(const Jar *j)
     unsigned long now;
     OSErr err;
     if (!cookies_at.name[0]) return;
-    ReadDateTime(&now);
+    now = sys_gmt_now();
     if (!jar_save(j, now, cookie_count, NULL)) { file_delete(&cookies_at); return; }
     if (!accept_cookies()) return;
     err = file_create(&cookies_at, 'ttxt', 'TEXT');

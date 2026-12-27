@@ -109,12 +109,20 @@ unsigned long cookie_date(const char *s, long len)
     return days * 86400UL + (unsigned long)(hh * 3600L + mm * 60L + ss);
 }
 
+unsigned long cookie_gmt(unsigned long local, long gmt_flags)
+{
+    long delta = gmt_flags & 0x00FFFFFFL;
+    if (delta & 0x00800000L) delta -= 0x01000000L;   /* west of GMT */
+    return local - (unsigned long)delta;
+}
+
 /* The same name, domain, and path replaces it, or an expired one deletes it */
 void jar_add(Jar *j, const char *name, long nlen, const char *value, long vlen, char *domain, char *cpath,
                 unsigned long expires, int host_only, int secure, unsigned long now)
 {
     Cookie *c;
     int k;
+    if (nlen + vlen > COOKIE_MAX) goto out;
     for (k = 0; k < j->n; k++)
         if (eq_ci(j->c[k].domain, strlen(j->c[k].domain), domain) && !strcmp(j->c[k].path, cpath) &&
             (long)strlen(j->c[k].name) == nlen && !memcmp(j->c[k].name, name, nlen)) { drop(j, k); break; }
@@ -164,7 +172,7 @@ void jar_set(Jar *j, const char *host, const char *path, int https, const char *
     }
     trim(&name, &nlen);
     trim(&value, &vlen);
-    if (!nlen || nlen + vlen > 4096) return;
+    if (!nlen) return;
     while (p < end) {
         const char *a = ++p, *v = NULL;
         long alen, avlen = 0;

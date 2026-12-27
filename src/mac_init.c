@@ -532,13 +532,14 @@ void cookies_load(Jar *j)
     short ref;
     long len;
     char *text;
-    unsigned long now;
+    Boolean cut;
     if (!cookies_at.name[0]) return;
     if (file_open(&cookies_at, fsRdPerm, &ref) == noErr) {
         GetEOF(ref, &len);
-        if (len > 24576) len = 24576;
-        ReadDateTime(&now);
-        if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) jar_load(j, text, len, now);
+        cut = len > COOKIE_FILE_MAX;
+        if (cut) len = COOKIE_FILE_MAX;
+        if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr)
+            jar_load(j, text, cut ? jar_whole_lines(text, len) : len, sys_gmt_now());
         free(text);
         FSClose(ref);
     }
@@ -604,10 +605,20 @@ static Boolean trap_available(unsigned short trap, TrapType type)
     return NGetTrapAddress(trap, type) != NGetTrapAddress(_Unimplemented, kToolboxTrapType);
 }
 
+/* ReadLocation is glue over _ReadXPRam, which Retro68's interfaces lack: A0 points to the
+   record, and D0 has the count of bytes (12) in its high word and the place in parameter RAM
+   (0xE4) in its low word. Apple's OSUtils.h has the same five words. */
+#define READ_XPRAM 0xA051
+#define LOCATION_XPRAM 0x000C00E4UL
+#pragma parameter read_xpram(__A0, __D0)
+pascal void read_xpram(void *to, unsigned long where) M68K_INLINE(READ_XPRAM);
+
 void sys_init(void)
 {
-    long r;
+    long r, location[3] = { 0, 0, 0 };   /* latitude, longitude, and gmtFlags */
     sys_wne = trap_available(_WaitNextEvent, kToolboxTrapType);
+    if (trap_available(READ_XPRAM, kOSTrapType)) read_xpram(location, LOCATION_XPRAM);
+    sys_gmt_flags = location[2];
     if (!trap_available(GESTALT_TRAP, kOSTrapType)) return;  /* before 6.0.4: none of the rest */
     sys_seven = Gestalt(gestaltSystemVersion, &r) == noErr && r >= 0x0700;
     sys_fsspec = Gestalt(gestaltFSAttr, &r) == noErr && (r & gestaltHasFSSpecCalls);

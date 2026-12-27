@@ -32,6 +32,9 @@ extern Boolean sys_find_folder; /* FindFolder, and so a Preferences folder */
 extern Boolean sys_wne;         /* WaitNextEvent (System 7, or MultiFinder on System 6) */
 extern Boolean sys_outlines;    /* TrueType: the Font Manager's outline calls */
 extern Boolean sys_seven;       /* System 7 or later, whose System file has the Finder's generic icons */
+extern long sys_gmt_flags;      /* the time zone set in the Map control panel, as cookie_gmt takes it, or 0 */
+/* The time now in seconds since 1904 in GMT, as cookie dates count it */
+unsigned long sys_gmt_now(void);
 /* Apple Events (mac_events.c): sys_init installs the handlers where System 7 has them */
 void ae_install(void);
 void ae_go(const char *url);    /* mac_main.c: open an address, as Open Location does */
