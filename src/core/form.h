@@ -19,7 +19,7 @@ typedef struct {
     char *selected;     /* SELECT: whether each option is chosen */
     short noptions;
     short size, maxlength, rows, cols;
-    long scroll;        /* TEXTAREA: how far its text is scrolled up, in pixels (the Mac side's) */
+    long scroll;        /* TEXTAREA: how far its text is scrolled up, in lines (the Mac side's), so it holds at every zoom */
 } Field;
 
 typedef struct { Field *fields; long n; } Forms;

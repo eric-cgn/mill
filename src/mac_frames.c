@@ -153,6 +153,7 @@ static Page *page_new(Frame *f)
 {
     Page *p = calloc(1, sizeof(Page));
     if (!p) return NULL;
+    p->page_url = p->refresh_url = no_url;
     p->frame = f;
     p->scroll_scale = 1;
     p->scrolling = SCROLL_AUTO;
@@ -172,6 +173,8 @@ static void page_free(Page *p)
     if (p->vscroll) DisposeControl(p->vscroll);
     if (p->hscroll) DisposeControl(p->hscroll);
     p->frame->page = NULL;
+    url_set(&p->page_url, "");
+    url_set(&p->refresh_url, "");
     free(p);
     pg = was == p ? NULL : was;
 }
@@ -300,7 +303,6 @@ void frames_activate(Boolean on)
 static Boolean frame_from(Frame *f, const Doc *d, const Node *n, const char *base)
 {
     const char *v;
-    char url[300];
     Page *p = page_new(f);
     if (!p) return false;
     v = html_attr(d, n, "scrolling");
@@ -317,7 +319,7 @@ static Boolean frame_from(Frame *f, const Doc *d, const Node *n, const char *bas
     f->name = copy_of(html_attr(d, n, "name"));
     f->noresize = html_attr(d, n, "noresize") != NULL;
     f->no_border = says_no(html_attr(d, n, "frameborder"));
-    if ((v = html_attr(d, n, "src")) && !url_resolve(base, v, url, sizeof url)) f->src = copy_of(url);
+    if ((v = html_attr(d, n, "src")) && !url_resolve(base, v, url_scratch, URL_MAX)) f->src = copy_of(url_scratch);
     return true;
 }
 
@@ -692,9 +694,10 @@ static Boolean load_leaves(Frame *f, const char *from)
     if (!f->page || !f->src) return true;
     pg = f->page;
     {
-        char url[300];
-        strcpy(url, f->src);
+        char *url = copy_of(f->src);    /* the frame's own may go */
+        if (!url) { out_of_memory(); return false; }
         load(url, false, from, NULL, NULL);
+        free(url);
     }
     return !stopped;
 }
@@ -704,9 +707,10 @@ static Boolean load_leaves(Frame *f, const char *from)
 static void load_kids(Frame *f)
 {
     Page *was = pg;
-    char from[300];
-    strcpy(from, f->page ? f->page->page_url : "");
+    char *from = copy_of(f->page ? f->page->page_url : "");
+    if (!from) { out_of_memory(); return; }
     load_leaves(f, from[0] ? from : NULL);
+    free(from);
     pg = was;
 }
 
@@ -823,18 +827,20 @@ void frames_draw_iframe(const Run *r, short top)
 static void load_iframes(void)
 {
     Page *holder = pg;
-    char from[300];
+    char *from = copy_of(holder->page_url);
     short i;
-    strcpy(from, holder->page_url);
+    if (!from) { out_of_memory(); return; }
     for (i = 0; i < holder->niframes && !stopped; i++) {
         Frame *f = &holder->iframes[i];
-        char url[300];
+        char *url;
         if (!f->page || !f->src) continue;
-        strcpy(url, f->src);
+        if (!(url = copy_of(f->src))) { out_of_memory(); break; }
         pg = f->page;
         load(url, false, from, NULL, NULL);
+        free(url);
         pg = holder;
     }
+    free(from);
 }
 
 /* The page just read (pg) has a FRAMESET or an IFRAME (Page.targets): a FRAMESET becomes its
@@ -941,17 +947,18 @@ static Page *elsewhere(const char *name)
    as its root frame's name, so the next link with that TARGET loads there too. */
 void frames_go(const char *url, const Run *r, long node, const char *content_type, struct Body *body)
 {
-    char from[300], name[64];
+    char *from, name[64];
     Page *to;
     frames_in_use = 1;
-    strcpy(from, pg->page_url);
+    if (!(from = copy_of(pg->page_url))) { out_of_memory(); return; }
     if ((to = target(r, node, name)) || (strcmp(name, "_blank") && (to = elsewhere(name)))) pg = to;
     else {
-        if (!new_window()) return;
+        if (!new_window()) { free(from); return; }
         if (strcmp(name, "_blank")) br->root.name = copy_of(name);
     }
     if (content_type) load(url, true, from, content_type[0] ? content_type : NULL, body);
     else go(url, true, from);
+    free(from);
     pg = br->cur;
 }
 
@@ -1056,18 +1063,33 @@ static void replay(short from, short to, short at, short top)
         const char *where = WHERE(i), *url = NULL;
         Frame *f;
         Page *p;
-        char go_to[300];
+        char *go_to;
         for (k = from + 1; k < i; k++) if (!strcmp(WHERE(k), where)) break;
         if (k < i || !*where) continue;    /* that frame's done already */
         for (k = at; k > top; k--) if (!strcmp(WHERE(k), where)) { url = br->history[k]; break; }
         if (!(f = frame_of(where)) || !(p = page_of(f))) continue;
         if (!url) url = f->src;
         if (!url) continue;
-        snprintf(go_to, sizeof go_to, "%s", url);
+        if (!(go_to = copy_of(url))) { out_of_memory(); break; }
         pg = p;
         coming_back = true;
         load(go_to, false, NULL, NULL, NULL);
+        free(go_to);
     }
+}
+
+/* The page that Back or Forward to history entry to (a step from this one) loads into, as
+   frames_history does: the window's own, if it goes to another of the window's pages, or else
+   the frame of the entry it steps over. NULL if that frame has no page now. */
+Page *frames_history_page(short to)
+{
+    short from = br->hist_pos;
+    Frame *f;
+    frames_in_use = 1;
+    if (whole(from) != whole(to) && whole(to) >= 0) return &br->top;
+    f = frame_of(WHERE(to > from ? to : from));
+    if (f == &br->root) return &br->top;
+    return f ? f->page : NULL;
 }
 
 /* Back or Forward to history entry to, once the window has had frames: each frame that
@@ -1079,11 +1101,12 @@ void frames_history(short to)
     frames_in_use = 1;
     br->hist_pos = to;
     if (now != then && then >= 0) {
-        char url[300];
-        snprintf(url, sizeof url, "%s", br->history[then]);
+        char *url = copy_of(br->history[then]);
+        if (!url) { out_of_memory(); return; }
         pg = &br->top;
         coming_back = true;
         load(url, false, NULL, NULL, NULL);
+        free(url);
         if (!stopped) replay(then, to, to, then);
     } else {
         replay(from < to ? from : to, from < to ? to : from, to, then);

@@ -104,6 +104,23 @@ static void test_url(void)
     CHECK(!strcmp(u.mailbox, "INBOX"));
     imap_url("/", &u);
     CHECK(!u.mailbox[0]);
+    {
+        /* a mailbox or a search that doesn't fit is refused, not cut */
+        char path[700];
+        int k;
+        path[0] = '/';
+        for (k = 1; k <= 199; k++) path[k] = 'm';
+        path[k] = 0;
+        CHECK(imap_url(path, &u) && strlen(u.mailbox) == 199);
+        strcpy(path + k, "m");
+        CHECK(!imap_url(path, &u));
+        strcpy(path, "/INBOX?");
+        for (k = 7; k < 7 + 199 * 3; k += 3) memcpy(path + k, "%41", 3);
+        path[k] = 0;
+        CHECK(imap_url(path, &u) && strlen(u.search) == 199 && u.search[198] == 'A');
+        strcpy(path + k, "A");
+        CHECK(!imap_url(path, &u));
+    }
     CHECK(imap_quote("a\"b\\c", q, sizeof q) == 9 && !strcmp(q, "\"a\\\"b\\\\c\""));
     CHECK(imap_quote("a\rb", q, sizeof q) == -1 && imap_quote("abcdef", q, 6) == -1);
 }

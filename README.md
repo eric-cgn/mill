@@ -95,14 +95,14 @@ In color, an image takes about 8 times the memory it takes in black and white.
 
 ## Capabilities
 
-- HTML 3.2: text, lists, tables, images (incl. maps), and forms
+- HTML 3.2: text, lists, tables, images (incl. maps), and forms, plus frames and buttons from HTML 4.0
 - Non-standard common extensions: bgcolor, font face
 - Character sets: UTF-8, ISO 8859-1, and Mac Roman
 - Image formats: GIF (static) and JPEG (baseline), dithered for one-bit screens, or to the 216
   web-safe colors in color
 - Color and grayscale, chosen at launch: page colors, the System's color icons in listings on
   System 7, smooth Web Fonts from 14 point up, and color printing on a color printer
-- Cookies (session only)
+- Cookies
 - Basic and Digest logins
 - Downloads, optional MacBinary decoding
 - HTTP proxy support

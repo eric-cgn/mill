@@ -96,6 +96,7 @@ enum {
    versions of Mill can add selectors without breaking older Plug-Ins. */
 enum { millUnknown = -4 };     /* unimpErr */
 enum { millNoProxy = -30000 };  /* ProxyRequest with no proxy set */
+enum { millTooLong = -30004 };  /* millRequest: the path doesn't fit (see MillRequest) */
 
 /* The entry point, at byte 0 of the code resource. self is the Plug-In's own
    pointer: set by millOpen, then passed back on every call. */
@@ -701,7 +702,11 @@ typedef struct MillOpenParams {
 
 /* millRequest. The request is complete when MillMain returns. An address the
    protocol can't use (a port it doesn't take, a path it doesn't understand)
-   gets an error page in the response, such as 400 Bad Request. */
+   gets an error page in the response, such as 400 Bad Request. A path longer
+   than the Plug-In or its protocol can hold is refused, never cut: return
+   millTooLong before sending or writing anything. Mill then says the address
+   is too long, as it does for one too long for itself, and the page stays as
+   it was. Mill 3.0 shows it as a MacTCP error. */
 typedef struct MillRequest {
     MillReqRef ref;         /* for host calls */
     short protocol;         /* which of the Plug-In's protocols, from 0, in MillInfo's

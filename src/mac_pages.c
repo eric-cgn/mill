@@ -191,12 +191,12 @@ static void about(Out *o, int check)
         "<LI>700K free RAM"
         "<LI>Recommended: System 6.0.8, 2 MB RAM</UL>"
         "<H3>What Mill reads</H3><UL>"
-        "<LI>HTML 3.2, which included text, lists, tables, images (and maps), and forms, as well as a few extras "
-        "like bgcolor and font face. No applets, JavaScript, style sheets, or frames."
+        "<LI>HTML 3.2, with text, lists, tables, images (and maps), and forms, plus a few extras like bgcolor "
+        "and font face, and frames and buttons from HTML 4.0. No applets, JavaScript, or style sheets."
         "<LI>URL schemes: http://, https:// (through a proxy), file://, mill://, and more with Plug-Ins"
         "<LI>Character sets: UTF-8, ISO 8859-1, and Mac Roman"
         "<LI>Formats: GIF (static) and JPEG (baseline); more with Plug-Ins"
-        "<LI>Cookies: kept until you quit Mill</UL>"
+        "<LI>Cookies</UL>"
         "<H3>Built-in pages</H3><UL>"
         "<LI><A HREF=\"mill://about\">mill://about</A>, this page"
         "<LI><A HREF=\"mill://config\">mill://config</A>, settings"
@@ -413,6 +413,15 @@ static void plugin_settings_form(Out *o, const PlugProto *pp, const char *saved)
     out_s(o, plugin_enabled(pp->scheme) ? ".enable\" CHECKED>" : ".enable\">");
     if (pp->description[0]) { out_s(o, " "); out_text(o, pp->description); }
     setting_rows(o, pp->scheme, pp->sets, pp->nset);
+    if (!strcmp(pp->scheme, "http")) {
+        /* Mill's own settings for web pages, saved by config_save_web */
+        out_s(o, "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
+        if (accept_cookies()) out_s(o, " CHECKED");
+        out_s(o, "> Lets sites remember you, as after signing in."
+                 "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
+        out_text(o, user_agent());
+        out_s(o, "\"><BR>Empty sends none.");
+    }
     out_s(o, "</TABLE>");
     section_end(o);
 }
@@ -718,7 +727,7 @@ static Boolean has_about_text(const Plug *p)
 Boolean font_file_request(const Url *u, net_sink sink, void *ref)
 {
     short k;
-    Boolean about = !strcmp(u->path, "/about");
+    Boolean about = u->path_len == 6 && !memcmp(u->path, "/about", 6);
     for (k = 0; k < nplugs; k++) {
         const Plug *p = &plugs[k];
         short res;
@@ -739,7 +748,7 @@ Boolean font_file_request(const Url *u, net_sink sink, void *ref)
         if (!strcmp(u->host, anchor)) {
             Out o;
             out_start(&o, sink, ref);
-            if (about || !strcmp(u->path, "/") || !u->path[0]) text_about(&o, pack_files[k].file, pack_files[k].ref);
+            if (about || (u->path_root ? !u->path_len : u->path_len == 1)) text_about(&o, pack_files[k].file, pack_files[k].ref);
             else {
                 head(&o, 404, HTML_MAC);
                 out_s(&o, "<TITLE>Not Found</TITLE><H2>Not Found</H2><P>A font file has only an About page.");
@@ -751,7 +760,10 @@ Boolean font_file_request(const Url *u, net_sink sink, void *ref)
     return false;
 }
 
-/* A font setting's row: a list of the fonts to choose from */
+/* A font setting's row: a list of the fonts to choose from. When neither the setting's font nor
+   the default is installed, the list starts with a blank entry. It sends an empty name, which
+   fonts_choose takes as the default, so saving the page doesn't change the font that pages are
+   drawn in. */
 static void font_row(Out *o, const char *label, const char *key, int fixed, const char *note)
 {
     static char names[40][FONT_NAME_MAX];
@@ -767,7 +779,11 @@ static void font_row(Out *o, const char *label, const char *key, int fixed, cons
         const char *cur = setting(name, font_default(fixed));
         int found = 0;
         for (i = 0; i < n; i++) if (!strcmp(names[i], cur)) found = 1;
-        if (!found) cur = font_default(fixed);
+        if (!found) {
+            cur = font_default(fixed);
+            for (i = 0; i < n; i++) if (!strcmp(names[i], cur)) found = 1;
+            if (!found) out_s(o, "<OPTION VALUE=\"\" SELECTED>");
+        }
         for (i = 0; i < n; i++) {
             out_s(o, strcmp(names[i], cur) ? "<OPTION>" : "<OPTION SELECTED>");
             out_text(o, names[i]);
@@ -815,12 +831,6 @@ static void general_page(Out *o, const char *saved, const char *shown)
                                                           : "<OPTION>Automatic<OPTION SELECTED>Off");
     out_s(o, "</SELECT><BR>Automatic draws pages and images in color on a color or gray screen. Off draws them "
              "in black and white. The change takes effect the next time Mill starts."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>Accept cookies</B><TD><INPUT TYPE=checkbox NAME=cookies VALUE=yes");
-    if (accept_cookies()) out_s(o, " CHECKED");
-    out_s(o, "> Lets sites remember you, as after signing in; kept until you quit."
-             "<TR><TD VALIGN=TOP WIDTH=110><B>User agent</B><TD><INPUT NAME=user_agent SIZE=36 VALUE=\"");
-    out_text(o, user_agent());
-    out_s(o, "\"><BR>Empty sends none."
              "<TR><TD VALIGN=TOP WIDTH=110><B>File types</B><TD>Mac type and creator for saved files, so the Finder knows "
              "what opens them. One rule per line: MIME type, file name, TYPE/CREATOR; * matches anything, and "
              "the first match wins. Empty uses Mill\325s defaults.<BR><TEXTAREA NAME=file_types ROWS=8 COLS=36>");
@@ -876,9 +886,11 @@ static void bookmarks_page(Out *o, const char *saved)
     out_s(o, SETTINGS_TABLE "<TR><TH><TH>Title<TH>Address");
     {
         int n;
+        char *url = malloc(URL_MAX);
+        if (!url) { o->stopped = 1; return; }
         for (n = 0; n < BOOKMARKS; n++) {
-            char url[300], title[100], line[80];
-            if (!bookmark(n, url, sizeof url, title, sizeof title)) url[0] = title[0] = 0;
+            char title[100], line[80];
+            if (!bookmark(n, url, URL_MAX, title, sizeof title)) url[0] = title[0] = 0;
             sprintf(line, "<TR><TD ALIGN=CENTER><TT>%d</TT><TD><INPUT NAME=bt%d SIZE=16 VALUE=\"", n == 9 ? 0 : n + 1, n + 1);
             out_s(o, line);
             out_text(o, title);
@@ -887,6 +899,7 @@ static void bookmarks_page(Out *o, const char *saved)
             out_text(o, url);
             out_s(o, "\">");
         }
+        free(url);
     }
     out_s(o, "</TABLE>");
     section_end(o);
@@ -979,12 +992,12 @@ static void config_sorted(Out *o, Boolean formats)
    mill://config?NAME opens it at page NAME. A page is mill://config/NAME, and mill://config/list
    is the list. A page's form is sent to the page, which saves it and then asks for the page again with ?saved=NAME,
    so it says so and Reload doesn't send it again. */
-static void config(Out *o, const Url *u, const char *body, long len)
+static void config(Out *o, const char *upath, const char *body, long len)
 {
     static char typed[2048], rules[2048];
     char note[120] = "", where[300], name[32], saved[32] = "";
     const char *shown = NULL;   /* rules typed with a mistake in them, shown again to fix */
-    const char *path = u->path + 1;
+    const char *path = upath + 1;
     ConfigPage c;
     FSSpec spec;
     {
@@ -994,7 +1007,9 @@ static void config(Out *o, const Url *u, const char *body, long len)
     if (!body && (!path[0] || path[0] == '?')) {
         c = config_page(path[0] ? path + 1 : "");
         head(o, 200, HTML_MAC);
-        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"90,*\">"
+        /* The list is 102 pixels wide so that its widest line, MacBinary in Geneva, fits beside
+           its scroll bar at normal size without a horizontal scroll bar. */
+        out_s(o, "<TITLE>Mill Settings</TITLE><FRAMESET COLS=\"102,*\">"
                  "<FRAME SRC=\"mill://config/list\" MARGINWIDTH=4><FRAME NAME=page SRC=\"mill://config/");
         out_text(o, config_name(&c));
         out_s(o, "\"></FRAMESET>");
@@ -1024,6 +1039,7 @@ static void config(Out *o, const Url *u, const char *body, long len)
                 if (typed[0]) shown = typed;
                 if (!strcmp(sec, CONFIG_GENERAL)) { fonts_choose(); net_keep_secs = keep_alive_secs(); }
             } else if (!plugin_settings_save(sec, body, len, note, sizeof note)) sec[0] = 0;
+            else if (!strcmp(sec, "http")) config_save_web(&io, body, len);
             if (sec[0] && !note[0]) {
                 OSErr err = settings_write();
                 if (err == noErr) {
@@ -1059,10 +1075,10 @@ static void config(Out *o, const Url *u, const char *body, long len)
     out_s(o, ", which you can also edit with a text editor.");
 }
 
-static void mill_request(const Url *u, const char *body, long len, Out *o)
+static void mill_request(const Url *u, const char *path, const char *body, long len, Out *o)
 {
-    if (!strcmp(u->host, "about")) about(o, strstr(u->path, "check=1") != NULL);
-    else if (!strcmp(u->host, "config")) config(o, u, body, len);
+    if (!strcmp(u->host, "about")) about(o, strstr(path, "check=1") != NULL);
+    else if (!strcmp(u->host, "config")) config(o, path, body, len);
     else if (!strcmp(u->host, "plugins")) plugins_page(o);
     else if (!strcmp(u->host, "license")) license_page(o);
     else {
@@ -1074,8 +1090,12 @@ static void mill_request(const Url *u, const char *body, long len, Out *o)
 OSErr local_request(const Url *u, const char *content_type, const char *body, long body_len, net_sink sink, void *ref)
 {
     Out o;
+    char *path = malloc(u->path_len + 2);   /* the path as a string of its own */
+    if (!path) return memFullErr;
+    url_path(u, path, u->path_len + 2);
     out_start(&o, sink, ref);
-    mill_request(u, content_type ? body : NULL, body_len, &o);
+    mill_request(u, path, content_type ? body : NULL, body_len, &o);
     out_end(&o);
+    free(path);
     return noErr;
 }

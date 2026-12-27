@@ -1,11 +1,12 @@
-/* Host tests for bringing an older Mill's settings up to this one's (src/core/migrate.c), and
-   for the bookmark slots in the settings (src/core/bookmarks.c). Each upgrade case is a settings
+/* Host tests for bringing an older Mill's settings up to this one's and reading the settings
+   file (src/core/migrate.c), and for the bookmark slots in the settings (src/core/bookmarks.c). Each upgrade case is a settings
    file's lines, what Web Fonts makes the defaults, and what settings_upgrade should leave. */
 #include <stdio.h>
 #include <string.h>
 
 #include "../src/core/bookmarks.h"
 #include "../src/core/migrate.h"
+#include "../src/core/url.h"
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
@@ -104,6 +105,57 @@ static int is(const char *name, const char *want)
     const char *v = get(name, NULL);
     if (!want) return v == NULL;
     return v && !strcmp(v, want);
+}
+
+/* settings_parse's names and values, as it gave them */
+static int parsed;
+static long parsed_len[200];
+static char parsed_last[64];
+
+static void parse_put(const char *name, long nlen, const char *value, long vlen)
+{
+    if (parsed < 200) parsed_len[parsed] = vlen;
+    parsed++;
+    snprintf(parsed_last, sizeof parsed_last, "%.*s=%.*s", (int)nlen, name, vlen > 20 ? 20 : (int)vlen, value);
+}
+
+/* A settings file as long as Mill's can be: a home page and ten bookmarks with the longest
+   addresses, each with a long title, and many more settings. All of it fits in
+   SETTINGS_FILE_MAX, and all of it is read, past the 16 KB that Mill once read. */
+static void test_parse(void)
+{
+    static char text[SETTINGS_FILE_MAX + 1];
+    long len = 0;
+    int i, j;
+    len += sprintf(text, "# Mill\325s settings\rhomepage=http://example.com/");
+    for (j = (int)strlen("http://example.com/"); j < URL_MAX - 1; j++) text[len++] = 'h';
+    text[len++] = '\r';
+    for (i = 1; i <= 10; i++) {
+        len += sprintf(text + len, "bookmark%d=http://example.com/", i);
+        for (j = (int)strlen("http://example.com/"); j < URL_MAX - 1; j++) text[len++] = 'a' + i;
+        text[len++] = ' ';
+        for (j = 0; j < 140; j++) text[len++] = 'T';
+        text[len++] = '\r';
+    }
+    for (i = 0; i < 140; i++) len += sprintf(text + len, "plugin.setting%d=%064d\r", i, i);
+    len += sprintf(text + len, "  last = one");
+    CHECK(len > 16384);
+    CHECK(len <= SETTINGS_FILE_MAX);
+    parsed = 0;
+    settings_parse(text, len, parse_put);
+    CHECK(parsed == 1 + 10 + 140 + 1);
+    CHECK(parsed_len[0] == URL_MAX - 1);
+    CHECK(parsed_len[10] == URL_MAX - 1 + 1 + 140);
+    CHECK(!strcmp(parsed_last, "last=one"));
+
+    /* notes, blank lines, lines without =, and line ends of each kind */
+    parsed = 0;
+    {
+        static const char lines[] = "#a=b\r\n\r= x\nnone\r k =v \r";
+        settings_parse(lines, sizeof lines - 1, parse_put);
+    }
+    CHECK(parsed == 1);
+    CHECK(!strcmp(parsed_last, "k=v "));
 }
 
 int main(void)
@@ -292,6 +344,8 @@ int main(void)
         upgrade(v30, 1);
         CHECK(is("bookmark1", NULL));
     }
+
+    test_parse();
 
     if (failures) { printf("%d failures\n", failures); return 1; }
     printf("migrate: all passed\n");
