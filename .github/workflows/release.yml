@@ -97,7 +97,7 @@ jobs:
           gh release list --limit 200 --json tagName,createdAt -q 'map(select(.tagName | test("^v[0-9.]+b[0-9]+$"))) | sort_by(.createdAt) | reverse | .[:3][] | .tagName' | while read -r tag; do
             gh release download "$tag" --dir site/prerelease/download --pattern 'Install-Mill-*' --pattern 'Mill-*'
           done
-          python3 tools/site.py prerelease site
+          python3 tools/site.py prerelease site "$(gh release view --json tagName -q .tagName | sed 's/^v//')"
       - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
         with:
           path: site
