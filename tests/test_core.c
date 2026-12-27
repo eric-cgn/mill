@@ -1548,6 +1548,40 @@ static void test_cookie_file(void)
     jar_free(&k);
 }
 
+/* The Mac's clock keeps local time, and cookie_gmt turns it into GMT with Map's time zone */
+static void test_cookie_clock(void)
+{
+    Jar j;
+    unsigned long y2k = 3029529600UL;   /* 2000-01-01 00:00:00 in the Mac's seconds since 1904 */
+    unsigned long now;
+    const char *file;
+    CHECK(cookie_gmt(y2k, 0) == y2k);                          /* never set: the clock is GMT */
+    CHECK(cookie_gmt(y2k, 0x00FF8F80L) == y2k + 28800);        /* San Francisco, 8 hours west */
+    CHECK(cookie_gmt(y2k, (long)0x80FF9D90UL) == y2k + 25200); /* and in daylight saving time */
+    CHECK(cookie_gmt(y2k, 0x00000E10L) == y2k - 3600);         /* Copenhagen, an hour east */
+    CHECK(cookie_gmt(y2k, (long)0x80001C20UL) == y2k - 7200);  /* and in daylight saving time */
+    CHECK(cookie_gmt(y2k, 0x7F000E10L) == y2k - 3600);         /* the top byte isn't part of the offset */
+    /* In San Francisco at midnight, it's 8 in the morning in GMT, so a cookie that expired at
+       4 in GMT is gone, though the clock's own reading is earlier */
+    now = cookie_gmt(y2k, 0x00FF8F80L);
+    memset(&j, 0, sizeof j);
+    set_cookie(&j, "shop.example.com", "/", "gone=1; Expires=Sat, 01 Jan 2000 04:00:00 GMT", now);
+    set_cookie(&j, "shop.example.com", "/", "kept=1; Expires=Sat, 01 Jan 2000 09:00:00 GMT", now);
+    set_cookie(&j, "shop.example.com", "/", "hour=1; Max-Age=3600", now);
+    check_cookies(&j, "shop.example.com", "/", now, "kept=1; hour=1");
+    /* the file holds GMT: Max-Age counts from 08:00 GMT, so the hour cookie ends at 09:00 */
+    CHECK(save_jar(&j, now) == 2);
+    CHECK(!strcmp(saved_text, "shop.example.com\tFALSE\t/\tFALSE\t946717200\tkept\t1\r"
+                              "shop.example.com\tFALSE\t/\tFALSE\t946717200\thour\t1\r"));
+    check_cookies(&j, "shop.example.com", "/", cookie_gmt(y2k + 3600, 0x00FF8F80L), "");
+    jar_free(&j);
+    file = "shop.example.com\tFALSE\t/\tFALSE\t946699200\tgone\t1\r"    /* 04:00 GMT */
+           "shop.example.com\tFALSE\t/\tFALSE\t946717200\tkept\t1\r";   /* 09:00 GMT */
+    jar_load(&j, file, strlen(file), now);
+    check_cookies(&j, "shop.example.com", "/", now, "kept=1");
+    jar_free(&j);
+}
+
 /* The HREF of the area at (x, y) of the first IMG, or "" for none */
 static const char *map_at(const Doc *d, short x, short y)
 {
@@ -2989,6 +3023,7 @@ int main(void)
     test_frames();
     test_cookies();
     test_cookie_file();
+    test_cookie_clock();
     test_urls();
     test_long_urls();
     test_long_form();

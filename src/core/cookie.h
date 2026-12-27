@@ -2,7 +2,7 @@
    it came from, until it expires. One without an expiry date goes when Mill quits. Those with
    a date are saved in the Cookies file beside Mill (jar_save) and read back when Mill starts
    (jar_load). A cookie marked Secure is only kept from an https reply and only sent back over
-   https. Times are seconds since 1904, as the Mac counts them. */
+   https. Times are seconds since 1904 in GMT (see cookie_gmt), and now is the time now. */
 #ifndef MILL_COOKIE_H
 #define MILL_COOKIE_H
 
@@ -53,5 +53,13 @@ void jar_load(Jar *j, const char *text, long len, unsigned long now);
 /* An HTTP date ("Sun, 06 Nov 1994 08:49:37 GMT", also with dashes or a two-digit year)
    in seconds since 1904; 0 if it isn't one */
 unsigned long cookie_date(const char *s, long len);
+
+/* The Mac's clock keeps local time, but cookie dates are in GMT. This turns the clock's time
+   (local) into GMT, given the gmtFlags long of the Map control panel's location record
+   (Inside Macintosh: Operating System Utilities, "ReadLocation"). Its low three bytes are a
+   signed offset in seconds east of GMT, and they already count the daylight saving hour when
+   it's in effect. Its top byte is dlsDelta, which only says whether daylight saving time is
+   on. A location that was never set is all zeros, and then the clock is taken to be GMT. */
+unsigned long cookie_gmt(unsigned long local, long gmt_flags);
 
 #endif

@@ -109,6 +109,13 @@ unsigned long cookie_date(const char *s, long len)
     return days * 86400UL + (unsigned long)(hh * 3600L + mm * 60L + ss);
 }
 
+unsigned long cookie_gmt(unsigned long local, long gmt_flags)
+{
+    long delta = gmt_flags & 0x00FFFFFFL;
+    if (delta & 0x00800000L) delta -= 0x01000000L;   /* west of GMT */
+    return local - (unsigned long)delta;
+}
+
 /* The same name, domain, and path replaces it, or an expired one deletes it */
 void jar_add(Jar *j, const char *name, long nlen, const char *value, long vlen, char *domain, char *cpath,
                 unsigned long expires, int host_only, int secure, unsigned long now)

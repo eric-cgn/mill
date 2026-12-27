@@ -2652,9 +2652,7 @@ static void read_head(Response *r)
         }
         if (line == 0 && e > 12 && !memcmp(r->buf, "HTTP/", 5)) r->code = atoi(r->buf + 9);
         if (e - line > 11 && prefix_ci(r->buf + line, "Set-Cookie:", 11) && r->req && url_is_web(r->req->scheme) && accept_cookies()) {
-            unsigned long now;
-            ReadDateTime(&now);  /* the trap: GetDateTime is a low-memory read GCC flags */
-            jar_set(&jar, r->req->host, r->req->path_root ? "/" : r->req->path, r->req->scheme == SCHEME_HTTPS, r->buf + line + 11, e - line - 11, now);
+            jar_set(&jar, r->req->host, r->req->path_root ? "/" : r->req->path, r->req->scheme == SCHEME_HTTPS, r->buf + line + 11, e - line - 11, sys_gmt_now());
         }
         if (e - line > 15 && prefix_ci(r->buf + line, "Content-Length:", 15)) length = atol(r->buf + line + 15);
         if (e - line > 17 && prefix_ci(r->buf + line, "Content-Encoding:", 17)) {
@@ -3725,7 +3723,7 @@ static Handle request_headers(const Url *u, const char *from, const char *target
     int k;
     if (!hb) return NULL;
     h = *hb;
-    ReadDateTime(&now);  /* the trap: GetDateTime is a low-memory read GCC flags */
+    now = sys_gmt_now();
     h[0] = 0;
     if (user_agent()[0]) n = sprintf(h, "User-Agent: %.140s", user_agent());
     if (from && url_referer(from, target, h + n + (n ? 11 : 9), (int)ref)) {
