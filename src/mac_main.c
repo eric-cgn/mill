@@ -1694,7 +1694,14 @@ static void draw_page(short only)
     draw_status();  /* the message stays over the page */
 }
 
-static void draw_view(void) { draw_page(-1); }
+/* Draw the whole view again. Every scroll ends here, and the field being typed in moves
+   with the page even when it isn't drawn, as when it's scrolled out of view. Then what's
+   typed goes to where the field is now, or nowhere when it's out of sight. */
+static void draw_view(void)
+{
+    draw_page(-1);
+    fit_focus();
+}
 
 /* Draw page p, an IFRAME's in the page being drawn */
 void draw_page_in(Page *p)
