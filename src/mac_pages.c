@@ -995,11 +995,10 @@ static void config_sorted(Out *o, Boolean formats)
 static void config(Out *o, const char *upath, const char *body, long len)
 {
     static char typed[2048], rules[2048];
-    char note[120] = "", where[300], name[32], saved[32] = "";
+    char note[120] = "", name[32], saved[32] = "";
     const char *shown = NULL;   /* rules typed with a mistake in them, shown again to fix */
     const char *path = upath + 1;
     ConfigPage c;
-    FSSpec spec;
     {
         const char *q = strstr(path, "saved=");
         if (q) snprintf(saved, sizeof saved, "%.*s", (int)strcspn(q + 6, "&"), q + 6);
@@ -1063,16 +1062,6 @@ static void config(Out *o, const char *upath, const char *body, long len)
     else if (c.own == 0) general_page(o, saved, shown);
     else if (c.own == 1) printing_page(o, saved);
     else bookmarks_page(o, saved);
-    out_s(o, "<HR><P>Settings are saved in ");
-    if (settings_spec(&spec) == noErr) {
-        spec_to_path(&spec, where, sizeof where);
-        out_s(o, "<TT>");
-        out_text(o, where);
-        out_s(o, "</TT>");
-    } else {
-        out_s(o, "the Preferences folder");
-    }
-    out_s(o, ", which you can also edit with a text editor.");
 }
 
 static void mill_request(const Url *u, const char *path, const char *body, long len, Out *o)
