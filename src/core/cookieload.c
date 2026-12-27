@@ -15,6 +15,12 @@ static char *copy(const char *s, long n, int lowercase)
     return c;
 }
 
+long jar_whole_lines(const char *text, long len)
+{
+    while (len > 0 && text[len - 1] != '\r' && text[len - 1] != '\n') len--;
+    return len;
+}
+
 void jar_load(Jar *j, const char *text, long len, unsigned long now)
 {
     const char *p = text, *end = text + len;

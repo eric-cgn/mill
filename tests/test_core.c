@@ -1549,6 +1549,93 @@ static void test_cookie_file(void)
 }
 
 /* The Mac's clock keeps local time, and cookie_gmt turns it into GMT with Map's time zone */
+/* A cookie is kept only up to COOKIE_MAX, and a longer one is left out whole */
+static void test_cookie_sizes(void)
+{
+    Jar j;
+    unsigned long y2k = 3029529600UL;
+    static char line[20100];
+    int i;
+    memset(&j, 0, sizeof j);
+    for (i = 0; i < 10; i++) {
+        sprintf(line, "s%d=1; Max-Age=3600", i);
+        set_cookie(&j, "a.example.com", "/", line, y2k);
+    }
+    /* name and value of exactly COOKIE_MAX bytes: kept, and the small ones stay */
+    memset(line, 'v', COOKIE_MAX + 1);
+    memcpy(line, "big=", 4);
+    line[COOKIE_MAX + 1] = 0;
+    set_cookie(&j, "a.example.com", "/", line, y2k);
+    CHECK(j.n == 11 && !strcmp(j.c[10].name, "big") && (long)strlen(j.c[10].value) == COOKIE_MAX - 3);
+    /* a byte more: left out whole, and the one it would replace stays */
+    memset(line, 'w', COOKIE_MAX + 2);
+    memcpy(line, "big=", 4);
+    line[COOKIE_MAX + 2] = 0;
+    set_cookie(&j, "a.example.com", "/", line, y2k);
+    CHECK(j.n == 11 && j.c[10].value[0] == 'v');
+    /* a very long one doesn't empty the jar to make room */
+    memset(line, 'x', 20000);
+    memcpy(line, "huge=", 5);
+    line[20000] = 0;
+    set_cookie(&j, "a.example.com", "/", line, y2k);
+    CHECK(j.n == 11 && !strcmp(j.c[0].name, "s0"));
+    jar_free(&j);
+    /* the same goes for a line of the Cookies file */
+    {
+        static char file[5000];
+        int n = sprintf(file, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tok\t1\r"
+                              "a.example.com\tFALSE\t/\tFALSE\t1672531200\tlong\t");
+        memset(file + n, 'z', COOKIE_MAX - 3);
+        strcpy(file + n + COOKIE_MAX - 3, "\r");
+        jar_load(&j, file, strlen(file), y2k);
+        CHECK(j.n == 1 && !strcmp(j.c[0].name, "ok"));
+        jar_free(&j);
+    }
+}
+
+/* Reading a Cookies file that's longer than Mill reads, or that isn't one Mill wrote */
+static void test_cookie_file_read(void)
+{
+    Jar j;
+    unsigned long y2k = 3029529600UL;
+    static char file[40000];
+    long n = 0;
+    int i;
+    unsigned long before;
+    const char *last;
+    memset(&j, 0, sizeof j);
+    /* notes up to just before the bound, a cookie, one that the bound cuts, and one after it */
+    while (n < COOKIE_FILE_MAX - 120) n += sprintf(file + n, "# a note to fill the file out to its bound\r");
+    n += sprintf(file + n, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tbefore\t1\r");
+    CHECK(n < COOKIE_FILE_MAX - 20);
+    n += sprintf(file + n, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tcut\t");
+    while (n < COOKIE_FILE_MAX + 50) file[n++] = 'c';
+    n += sprintf(file + n, "\ra.example.com\tFALSE\t/\tFALSE\t1672531200\tafter\t1\r");
+    /* as cookies_load reads it: the first COOKIE_FILE_MAX bytes, to the last line break */
+    CHECK(jar_whole_lines(file, COOKIE_FILE_MAX) < COOKIE_FILE_MAX);
+    jar_load(&j, file, jar_whole_lines(file, COOKIE_FILE_MAX), y2k);
+    check_cookies(&j, "a.example.com", "/", y2k, "before=1");
+    jar_free(&j);
+    /* a file whose last line has no line break, read whole: that line is a cookie too */
+    last = "a.example.com\tFALSE\t/\tFALSE\t1672531200\tfirst\t1\r"
+           "a.example.com\tFALSE\t/\tFALSE\t1672531200\tlast\t1";
+    jar_load(&j, last, strlen(last), y2k);
+    check_cookies(&j, "a.example.com", "/", y2k, "first=1; last=1");
+    jar_free(&j);
+    /* but when the bound ends the text there, the line is left out */
+    jar_load(&j, last, jar_whole_lines(last, strlen(last)), y2k);
+    check_cookies(&j, "a.example.com", "/", y2k, "first=1");
+    jar_free(&j);
+    CHECK(jar_whole_lines("no break", 8) == 0 && jar_whole_lines("a\nb", 3) == 2);
+    /* more cookies than the jar holds: the oldest, which come first, go */
+    before = j.changes;
+    for (n = 0, i = 0; i < 100; i++) n += sprintf(file + n, "a.example.com\tFALSE\t/\tFALSE\t1672531200\tc%d\t1\n", i);
+    jar_load(&j, file, n, y2k);
+    CHECK(j.n == JAR_MAX_COOKIES && !strcmp(j.c[0].name, "c36") && !strcmp(j.c[JAR_MAX_COOKIES - 1].name, "c99"));
+    CHECK(j.changes == before);
+    jar_free(&j);
+}
+
 static void test_cookie_clock(void)
 {
     Jar j;
@@ -3024,6 +3111,8 @@ int main(void)
     test_cookies();
     test_cookie_file();
     test_cookie_clock();
+    test_cookie_sizes();
+    test_cookie_file_read();
     test_urls();
     test_long_urls();
     test_long_form();

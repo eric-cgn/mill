@@ -122,6 +122,7 @@ void jar_add(Jar *j, const char *name, long nlen, const char *value, long vlen, 
 {
     Cookie *c;
     int k;
+    if (nlen + vlen > COOKIE_MAX) goto out;
     for (k = 0; k < j->n; k++)
         if (eq_ci(j->c[k].domain, strlen(j->c[k].domain), domain) && !strcmp(j->c[k].path, cpath) &&
             (long)strlen(j->c[k].name) == nlen && !memcmp(j->c[k].name, name, nlen)) { drop(j, k); break; }
@@ -171,7 +172,7 @@ void jar_set(Jar *j, const char *host, const char *path, int https, const char *
     }
     trim(&name, &nlen);
     trim(&value, &vlen);
-    if (!nlen || nlen + vlen > 4096) return;
+    if (!nlen) return;
     while (p < end) {
         const char *a = ++p, *v = NULL;
         long alen, avlen = 0;

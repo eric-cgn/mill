@@ -532,11 +532,14 @@ void cookies_load(Jar *j)
     short ref;
     long len;
     char *text;
+    Boolean cut;
     if (!cookies_at.name[0]) return;
     if (file_open(&cookies_at, fsRdPerm, &ref) == noErr) {
         GetEOF(ref, &len);
-        if (len > 24576) len = 24576;
-        if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr) jar_load(j, text, len, sys_gmt_now());
+        cut = len > COOKIE_FILE_MAX;
+        if (cut) len = COOKIE_FILE_MAX;
+        if ((text = malloc(len + 1)) && FSRead(ref, &len, text) == noErr)
+            jar_load(j, text, cut ? jar_whole_lines(text, len) : len, sys_gmt_now());
         free(text);
         FSClose(ref);
     }

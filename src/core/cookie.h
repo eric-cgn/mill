@@ -22,6 +22,9 @@ typedef struct {
 
 #define JAR_MAX_COOKIES 64
 #define JAR_MAX_BYTES (16L * 1024)
+/* The longest cookie Mill keeps, counting its name and value, as Netscape's cookie spec asks.
+   A longer one is left out whole, so it can't push every other cookie out of the jar. */
+#define COOKIE_MAX 4096
 
 /* Take a Set-Cookie header's value (line, len bytes) from a response from host for path
    (https if it came by https) */
@@ -32,7 +35,8 @@ void jar_set(Jar *j, const char *host, const char *path, int https, const char *
    in out (0 if none); cookies that don't fit are left out */
 int jar_header(Jar *j, const char *host, const char *path, int https, unsigned long now, char *out, int size);
 /* Puts a cookie in the jar, as jar_set and jar_load do. The jar takes domain (in lowercase)
-   and cpath, both malloc'd, and frees them if it doesn't keep the cookie. */
+   and cpath, both malloc'd, and frees them if it doesn't keep the cookie. When the jar is
+   full, the oldest cookies go first. */
 void jar_add(Jar *j, const char *name, long nlen, const char *value, long vlen, char *domain, char *cpath,
              unsigned long expires, int host_only, int secure, unsigned long now);
 /* Forgets every cookie (and counts it as a change, so the saved file empties too) */
@@ -49,6 +53,12 @@ int jar_save(const Jar *j, unsigned long now, void (*put)(void *ref, const char 
 /* Reads a file jar_save wrote (text, len bytes) into the jar. It skips expired cookies and
    lines it can't read, and it doesn't count as a change. It's in cookieload.c. */
 void jar_load(Jar *j, const char *text, long len, unsigned long now);
+/* The most of the Cookies file Mill reads. A file jar_save writes from a full jar stays well
+   under it. When a file is longer, Mill reads only its first COOKIE_FILE_MAX bytes, and
+   jar_whole_lines says how much of those to give jar_load: up to the last line break, so a
+   line cut at the bound is never read as a cookie. */
+#define COOKIE_FILE_MAX 32768L
+long jar_whole_lines(const char *text, long len);
 
 /* An HTTP date ("Sun, 06 Nov 1994 08:49:37 GMT", also with dashes or a two-digit year)
    in seconds since 1904; 0 if it isn't one */
