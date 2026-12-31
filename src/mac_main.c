@@ -1810,10 +1810,18 @@ static Boolean stop_asked(void);
 Boolean stopped;            /* loading was stopped (see below) */
 static Boolean layout_stops;
 
+/* The status shows how far the layout is at most every PROGRESS_TICKS, and Stop is asked about
+   then too: each new message is drawn, which costs a Plus or a Classic about 11 ms, 17 ms with the
+   asking, and a message every percent was over a second of each layout */
+#define PROGRESS_TICKS 15
 static int laying_out(void *ctx, int percent)
 {
+    static unsigned long shown;
+    unsigned long now = TickCount();
     char msg[32];
     (void)ctx;
+    if (now - shown < PROGRESS_TICKS) return 0;
+    shown = now;
     sprintf(msg, "Laying out\311 %d%%", percent);
     set_status(msg);
     return layout_stops && stop_asked();

@@ -570,15 +570,19 @@ void html_free(Doc *doc)
     memset(doc, 0, sizeof *doc);
 }
 
-const char *html_attr(const Doc *doc, const Node *n, const char *name)
+/* The layout asks for attributes a node mostly doesn't have, many times a cell: so each name is
+   compared as it's passed over, once, rather than measured, compared, and measured again with
+   its value (strlen and strcmp, twice the walk on a 68000) */
+__attribute__((optimize("O2"))) const char *html_attr(const Doc *doc, const Node *n, const char *name)
 {
-    const char *a;
+    const char *a, *q;
     if (n->attrs < 0) return NULL;
     a = ATTRS(doc, n->attrs);
     while (*a) {
-        const char *v = a + strlen(a) + 1;
-        if (!strcmp(a, name)) return v;
-        a = v + strlen(v) + 1;
+        for (q = name; *a && *a == *q; a++, q++) {}
+        if (!*a && !*q) return a + 1;   /* the whole name: its value follows */
+        while (*a++) {}                 /* the rest of the name */
+        while (*a++) {}                 /* and its value */
     }
     return NULL;
 }
