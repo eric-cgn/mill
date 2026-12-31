@@ -93,6 +93,7 @@ typedef struct {
     short extent;           /* right edge of the widest line so far */
     Float fl[MAX_FLOATS]; int nfl;      /* this flow's floats (a table cell has its own) */
     Waiting wait[MAX_FLOATS]; int nwait;
+    long before;            /* the sibling walked just before the node walk is given (-1: none), for a DD's DT */
     int oom;
 } State;
 
@@ -687,8 +688,11 @@ static int is_compact(const Doc *d, const Node *n) { return html_attr(d, n, "com
 
 static void children(State *S, long node, const Ctx *c)
 {
-    long k;
-    for (k = NODE_AT(S->d, node)->first; k >= 0 && !S->oom; k = NODE_AT(S->d, k)->next) walk(S, k, *c);
+    long k, before = -1;
+    for (k = NODE_AT(S->d, node)->first; k >= 0 && !S->oom; before = k, k = NODE_AT(S->d, k)->next) {
+        S->before = before;
+        walk(S, k, *c);
+    }
 }
 
 /* Lay out a node's children in a box of their own (a table cell, a caption) starting
@@ -1409,6 +1413,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
     const Doc *d = S->d;
     const Node *n = NODE_AT(d, node);
     const char *v;
+    long before = S->before;    /* (before walking anything inside, which changes it) */
     short save_left = S->left, save_right = S->right;
     char save_align = S->align, save_lstyle = S->lstyle;
     int block = 0;
@@ -1565,9 +1570,9 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
             S->left += ZS(S, compact ? ind - 8 : ind);
         }
         if (n->tag == TAG_OL) {
-            long k, num = (v = html_attr(d, n, "start")) ? atol(v) : 1;
+            long k, num = (v = html_attr(d, n, "start")) ? atol(v) : 1, prev = -1;
             S->lstyle = ol_style(html_attr(d, n, "type"), '1');
-            for (k = n->first; k >= 0 && !S->oom; k = NODE(d, k)->next) {
+            for (k = n->first; k >= 0 && !S->oom; prev = k, k = NODE(d, k)->next) {
                 if (NODE(d, k)->tag == TAG_LI) {
                     /* TYPE and VALUE on an item hold for it and the items after it */
                     S->lstyle = ol_style(html_attr(d, NODE(d, k), "type"), S->lstyle);
@@ -1577,6 +1582,7 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
                     block_break(S, 0, &c);
                     children(S, k, &c);
                 } else {
+                    S->before = prev;
                     walk(S, k, c);
                 }
             }
@@ -1599,10 +1605,8 @@ __attribute__((optimize("no-tree-sra"))) static void walk(State *S, long node, C
     case TAG_DD: {
         /* DL COMPACT: the definition starts beside a term that's shorter than the indent */
         const Node *dl = n->parent >= 0 ? NODE(d, n->parent) : NULL;
-        long prev = dl ? dl->first : -1;
         short ind = ZS(S, INDENT);
-        while (prev >= 0 && NODE(d, prev)->next != node) prev = NODE(d, prev)->next;
-        if (dl && dl->tag == TAG_DL && is_compact(d, dl) && prev >= 0 && NODE(d, prev)->tag == TAG_DT &&
+        if (dl && dl->tag == TAG_DL && is_compact(d, dl) && before >= 0 && NODE(d, before)->tag == TAG_DT &&
             S->L->nruns > S->line_first && S->x + ZS(S, 4) <= S->left + ind) {
             S->left += ind;
             S->x = S->left;
@@ -1765,6 +1769,7 @@ int layout_doc_room(Layout *L, const Doc *d, const Metrics *m, short width, cons
     S.L = L; S.d = d; S.m = m; S.sh = &sh;
     S.basefont = 3;
     S.lstyle = 'd';
+    S.before = -1;
     S.zt = m->zoom ? m->zoom : 9;
     S.zn = m->text_only ? 9 : S.zt;
     mw = ZS(&S, m->margins ? m->margin_w : MARGIN);
